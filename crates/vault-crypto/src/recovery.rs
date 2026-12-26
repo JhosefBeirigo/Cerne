@@ -5,7 +5,7 @@ use std::fmt;
 
 use rand::RngCore;
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{Rkw, VaultCryptoError};
 
@@ -14,10 +14,10 @@ const RECOVERY_KEY_BYTES: usize = 32;
 const CHECKSUM_BYTES: usize = 2;
 const TOTAL_BITS_LEN: usize = RECOVERY_KEY_BYTES + CHECKSUM_BYTES; // 34 bytes = 272 bits
 const ENCODED_CHARS: usize = 55; // ceil(272 / 5) = 55 (55 * 5 = 275 -> 3 bits de padding)
+const MAX_RECOVERY_INPUT_CHARS: usize = 256;
 
 /// Chave de recuperação de 256 bits (zeroizada no `Drop`, `Debug` redigido).
-#[derive(Zeroize)]
-#[zeroize(drop)]
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct RecoveryKey([u8; RECOVERY_KEY_BYTES]);
 
 impl fmt::Debug for RecoveryKey {
@@ -110,7 +110,7 @@ pub fn encode_recovery_key(key: &RecoveryKey) -> Zeroizing<String> {
     let mut out_idx = 0usize;
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
-    for b in *payload {
+    for &b in payload.iter() {
         acc = (acc << 8) | u32::from(b);
         bits += 8;
         while bits >= 5 {
@@ -125,6 +125,7 @@ pub fn encode_recovery_key(key: &RecoveryKey) -> Zeroizing<String> {
         raw_chars[out_idx] = CROCKFORD_ALPHABET[idx];
         out_idx += 1;
     }
+    acc.zeroize();
 
     debug_assert_eq!(out_idx, ENCODED_CHARS);
     let mut formatted = Zeroizing::new(String::with_capacity(ENCODED_CHARS + 10));
@@ -137,9 +138,13 @@ pub fn encode_recovery_key(key: &RecoveryKey) -> Zeroizing<String> {
     formatted
 }
 
-/// Decodifica uma string Crockford Base32 (ignora hífens, espaços e caixa; mapeia `O->0`, `I/L->1`).
-/// Não aloca memória proporcional à entrada. Valida os 3 bits finais de padding (zero) e checksum em tempo constante.
+/// Decodifica uma string Crockford Base32 (ignora hífens `'-'`, espaços ASCII e caixa; mapeia `O->0`, `I/L->1`).
+/// Não aloca memória proporcional à entrada e limita o comprimento total contra strings gigantes de separadores.
+/// Valida os 3 bits finais de padding (zero) e checksum em tempo constante.
 pub fn decode_recovery_key(input: &str) -> Result<RecoveryKey, VaultCryptoError> {
+    if input.len() > MAX_RECOVERY_INPUT_CHARS {
+        return Err(VaultCryptoError::InvalidRecoveryKey("comprimento inválido"));
+    }
     let mut symbols = Zeroizing::new([0u8; ENCODED_CHARS]);
     let mut count = 0usize;
     for c in input.chars() {
@@ -166,6 +171,7 @@ pub fn decode_recovery_key(input: &str) -> Result<RecoveryKey, VaultCryptoError>
         if bits >= 8 {
             bits -= 8;
             if b_idx == TOTAL_BITS_LEN {
+                acc.zeroize();
                 return Err(VaultCryptoError::InvalidRecoveryKey("payload inválido"));
             }
             bytes[b_idx] = ((acc >> bits) & 0xFF) as u8;
@@ -173,7 +179,9 @@ pub fn decode_recovery_key(input: &str) -> Result<RecoveryKey, VaultCryptoError>
         }
     }
     // Os 3 bits remanescentes de padding devem ser obrigatoriamente zero.
-    if bits != 3 || (acc & 0x07) != 0 {
+    let bad_pad = bits != 3 || (acc & 0x07) != 0;
+    acc.zeroize();
+    if bad_pad {
         return Err(VaultCryptoError::InvalidRecoveryKey("bits de padding não-zero"));
     }
     if b_idx != TOTAL_BITS_LEN {

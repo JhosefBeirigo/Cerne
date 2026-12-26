@@ -5,12 +5,12 @@
 //!  || dek_id u32(4=1) || chunk_size u32(4=65536) || nonce_base(24)
 //!  || object_id(16) || seq u64(8)`
 
-use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::aead::{Aead, AeadInPlace, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use rand::RngCore;
 use zeroize::Zeroizing;
 
-use crate::{Dek, VaultCryptoError, derive_staging_key};
+use crate::{DEK_ID_V1, Dek, VaultCryptoError, derive_staging_key};
 
 pub const CONTAINER_HEADER_LEN: usize = 64;
 pub const CONTAINER_FORMAT_VERSION: u16 = 1;
@@ -20,7 +20,6 @@ pub const MIN_PLAINTEXT_LEN: u64 = 4_096;
 pub const CHUNK_STRIDE: usize = DEFAULT_CHUNK_SIZE as usize + POLY1305_TAG_LEN; // 65 552 B
 pub const MIN_CONTAINER_LEN: usize =
     CONTAINER_HEADER_LEN + MIN_PLAINTEXT_LEN as usize + POLY1305_TAG_LEN; // 4 176 B
-const DEK_ID_V1: u32 = 1;
 
 /// Tetos da Seção 7.5 para `Catalog` e `Reading`.
 pub const CATALOG_MAX_PLAINTEXT_LEN: u64 = 30 * 1024 * 1024;
@@ -318,27 +317,41 @@ pub fn encrypt_container(
     let file_key = derive_file_key(dek, &header, &header_bytes);
     let cipher = XChaCha20Poly1305::new(file_key.as_ref().into());
 
-    let mut logical = Zeroizing::new(vec![0u8; padded_len]);
-    logical[0..8].copy_from_slice(&content_len.to_le_bytes());
-    logical[8..8 + plaintext.len()].copy_from_slice(plaintext);
-
-    let mut out = Vec::with_capacity(total_out);
+    let mut out = Vec::new();
+    out.try_reserve_exact(total_out)
+        .map_err(|_| VaultCryptoError::Overflow)?;
     out.extend_from_slice(&header_bytes);
 
-    for (idx, chunk) in logical.chunks(chunk_size).enumerate() {
+    let total_needed = content_len
+        .checked_add(8)
+        .ok_or(VaultCryptoError::Overflow)?;
+    let mut chunk_buf = Zeroizing::new([0u8; DEFAULT_CHUNK_SIZE as usize]);
+
+    for idx in 0..chunk_count {
+        let logical_start = idx * chunk_size;
+        let logical_end = (logical_start + chunk_size).min(padded_len);
+        let chunk_len = logical_end - logical_start;
+        chunk_buf[..chunk_len].fill(0);
+
+        if idx == 0 {
+            chunk_buf[0..8].copy_from_slice(&content_len.to_le_bytes());
+            let copy_len = plaintext.len().min(chunk_len - 8);
+            chunk_buf[8..8 + copy_len].copy_from_slice(&plaintext[..copy_len]);
+        } else if (logical_start as u64) < total_needed {
+            let pt_start = logical_start - 8;
+            let pt_end = plaintext.len().min(pt_start + chunk_len);
+            let copy_len = pt_end - pt_start;
+            chunk_buf[..copy_len].copy_from_slice(&plaintext[pt_start..pt_end]);
+        }
+
         let is_final = idx + 1 == chunk_count;
         let nonce = chunk_nonce(&header.nonce_base, idx as u64);
         let aad = chunk_aad(&header_bytes, idx as u64, is_final);
-        let ct = cipher
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: chunk,
-                    aad: &aad,
-                },
-            )
+        let tag = cipher
+            .encrypt_in_place_detached(XNonce::from_slice(&nonce), &aad, &mut chunk_buf[..chunk_len])
             .map_err(|_| VaultCryptoError::AuthenticationFailed)?;
-        out.extend_from_slice(&ct);
+        out.extend_from_slice(&chunk_buf[..chunk_len]);
+        out.extend_from_slice(&tag);
     }
     Ok((header, out))
 }
@@ -428,7 +441,11 @@ pub fn decrypt_container(
     verify_chunk_padding(&chunk0, 0, total_needed)?;
 
     let content_cap = usize::try_from(content_len).map_err(|_| VaultCryptoError::Overflow)?;
-    let mut content = Zeroizing::new(Vec::with_capacity(content_cap));
+    let mut content_buf = Vec::new();
+    content_buf
+        .try_reserve_exact(content_cap)
+        .map_err(|_| VaultCryptoError::Overflow)?;
+    let mut content = Zeroizing::new(content_buf);
     let c0_end = (total_needed as usize).min(chunk0.len());
     content.extend_from_slice(&chunk0[8..c0_end]);
 

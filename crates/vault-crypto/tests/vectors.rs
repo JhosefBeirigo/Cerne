@@ -1,15 +1,15 @@
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
-use zeroize::Zeroizing;
 
 use vault_crypto::{
     ARGON2_MAX_M_KIB, ARGON2_MAX_P, ARGON2_MAX_T, ARGON2_MIN_M_KIB, ARGON2_MIN_P, ARGON2_MIN_T,
     Argon2Params, CHUNK_STRIDE, CONTAINER_HEADER_LEN, ContainerHeader, ContainerKind,
-    DEFAULT_CHUNK_SIZE, Dek, HEADER_LEN, MIN_PLAINTEXT_LEN, POLY1305_TAG_LEN,
-    READING_MAX_PLAINTEXT_LEN, RecoveryKey, VaultCryptoError, VaultHeader, decode_recovery_key,
-    decrypt_container, derive_device_object_name, derive_name_key, derive_staging_key,
-    derive_state_key, derive_vault_conflict_entry_id, encode_recovery_key, encrypt_container,
-    padme_len, padded_plaintext_len, parse_header_filename_version, read_plaintext_range,
+    DEFAULT_CHUNK_SIZE, Dek, DeviceObjectKind, HEADER_LEN, Kek, MIN_PLAINTEXT_LEN,
+    POLY1305_TAG_LEN, READING_MAX_PLAINTEXT_LEN, RecoveryKey, VaultCryptoError, VaultHeader,
+    decode_recovery_key, decrypt_container, derive_device_object_name, derive_name_key,
+    derive_staging_key, derive_state_key, derive_vault_conflict_entry_id, encode_recovery_key,
+    encrypt_container, padme_len, padded_plaintext_len, parse_header_filename_version,
+    read_plaintext_range,
 };
 
 fn fast_params() -> Argon2Params {
@@ -117,17 +117,25 @@ fn kat_deterministic_vectors() {
         "624f74aecd6d5eedd2c4960751e211f9eab84120c5e0a100bf9b8c7f62c2b332"
     );
     assert_eq!(
-        to_hex(&derive_device_object_name(&name_key, &dev, true)),
+        to_hex(&derive_device_object_name(&name_key, &dev, DeviceObjectKind::Catalog)),
         "e011fa1b6c69fd636768744ee744452e"
     );
     assert_eq!(
-        to_hex(&derive_device_object_name(&name_key, &dev, false)),
+        to_hex(&derive_device_object_name(&name_key, &dev, DeviceObjectKind::Reading)),
         "84746eca7393257117337c435e83f36e"
     );
     let cid = derive_vault_conflict_entry_id(&[0xAA; 16], &[0xBB; 16]);
     assert_eq!(to_hex(&cid), "04c330f1a9784172b244eda9b38e7689");
     assert_eq!(cid[6] & 0xF0, 0x40);
     assert_eq!(cid[8] & 0xC0, 0x80);
+
+    // Debug redigido em todos os newtypes de chave.
+    assert_eq!(format!("{dek:?}"), "Dek(<redacted>)");
+    assert_eq!(format!("{:?}", Kek::from_bytes([0x03; 32])), "Kek(<redacted>)");
+    assert_eq!(format!("{:?}", rk.derive_rkw()), "Rkw(<redacted>)");
+    assert_eq!(format!("{name_key:?}"), "NameKey(<redacted>)");
+    assert_eq!(format!("{:?}", derive_state_key(&dek)), "StateKey(<redacted>)");
+    assert_eq!(format!("{:?}", derive_staging_key(&dek)), "StagingKey(<redacted>)");
 }
 
 #[test]
@@ -181,6 +189,11 @@ fn recovery_key_roundtrip_canonicalization_and_rejections() {
         decode_recovery_key(&huge),
         Err(VaultCryptoError::InvalidRecoveryKey("comprimento inválido"))
     ));
+    let many_hyphens = "-".repeat(300);
+    assert!(matches!(
+        decode_recovery_key(&many_hyphens),
+        Err(VaultCryptoError::InvalidRecoveryKey("comprimento inválido"))
+    ));
 
     // Checksum adulterado.
     let mut chars: Vec<char> = encoded.chars().collect();
@@ -221,10 +234,16 @@ fn header_create_unlock_aad_tamper_and_rotations() {
     let parsed = VaultHeader::from_bytes(&raw).expect("from_bytes");
     assert_eq!(parsed, hdr);
 
-    // Tamanho != 226, magic, format_version, header_version == 0.
+    // Tamanho != 226 (curto e longo), magic, format_version, header_version == 0.
     assert!(matches!(
         VaultHeader::from_bytes(&raw[..225]),
         Err(VaultCryptoError::InvalidHeaderLength(225))
+    ));
+    let mut too_long_hdr = raw.to_vec();
+    too_long_hdr.push(0);
+    assert!(matches!(
+        VaultHeader::from_bytes(&too_long_hdr),
+        Err(VaultCryptoError::InvalidHeaderLength(227))
     ));
     let mut bad_magic = raw;
     bad_magic[0] = b'X';
@@ -318,15 +337,19 @@ fn header_create_unlock_aad_tamper_and_rotations() {
     assert_eq!(u2.dek.as_bytes(), dek.as_bytes());
     assert_eq!(hdr2.unlock_with_recovery(&rk).unwrap().dek.as_bytes(), dek.as_bytes());
 
-    // rotate_recovery_key exige session_kek.
+    // rotate_recovery_key exige session_kek e mantém salt/params consistentes com session_kek.
     assert!(matches!(
-        hdr.rotate_recovery_key(&unlocked_rk, &other_rk, fast_params()),
+        hdr.rotate_recovery_key(&unlocked_rk, &other_rk),
         Err(VaultCryptoError::MissingSessionKek)
     ));
     let hdr3 = hdr2
-        .rotate_recovery_key(&u2, &other_rk, fast_params())
+        .rotate_recovery_key(&u2, &other_rk)
         .expect("rotate_recovery_key");
     assert_eq!(hdr3.header_version, 3);
+    assert_eq!(hdr3.salt, hdr2.salt);
+    assert_eq!(hdr3.params, hdr2.params);
+    assert_ne!(hdr3.nonce_kek, hdr2.nonce_kek);
+    assert_ne!(hdr3.nonce_rec, hdr2.nonce_rec);
     assert!(hdr3.unlock_with_recovery(&rk).is_err());
     assert_eq!(
         hdr3.unlock_with_recovery(&other_rk).unwrap().dek.as_bytes(),
@@ -375,6 +398,18 @@ fn header_filename_hwm_and_argon2_confirmation_gate() {
     ));
 
     // Gate de confirmação para m > 64 MiB ou t > 5.
+    let high_m = Argon2Params {
+        m_kib: 65_537,
+        t: 2,
+        p: 1,
+    };
+    assert!(high_m.requires_confirmation());
+    let boundary_ok = Argon2Params {
+        m_kib: 65_536,
+        t: 5,
+        p: 4,
+    };
+    assert!(!boundary_ok.requires_confirmation());
     let high_t = Argon2Params {
         m_kib: ARGON2_MIN_M_KIB,
         t: 6,
@@ -482,7 +517,9 @@ fn container_roundtrip_range_and_security_checks() {
     let dek = Dek::from_bytes([0x5A; 32]);
     let object_id = [0x11; 16];
 
-    for size in [0usize, 4088, 4089, 65_535, 65_536, 65_537, 140_000] {
+    for size in [
+        0usize, 4088, 4089, 65_528, 65_535, 65_536, 65_537, 131_064, 140_000,
+    ] {
         let data: Vec<u8> = (0..size).map(|i| (i.wrapping_mul(31) ^ 0xA5) as u8).collect();
         let (hdr, ct) = encrypt_container(&dek, ContainerKind::Blob, object_id, 0, &data)
             .expect("encrypt_container");
@@ -651,17 +688,29 @@ fn container_roundtrip_range_and_security_checks() {
         Err(VaultCryptoError::AuthenticationFailed)
     ));
 
-    // Header flags != 0 e truncamento/byte extra.
-    let mut bad_hdr = ct.clone();
-    bad_hdr[7] = 1;
-    assert!(matches!(
-        ContainerHeader::from_bytes(&bad_hdr),
-        Err(VaultCryptoError::InvalidHeaderFlags(1))
-    ));
+    // Roundtrips felizes de Catalog, Reading e Staging.
+    for (kind, seq) in [
+        (ContainerKind::Catalog, 1u64),
+        (ContainerKind::Reading, 42u64),
+        (ContainerKind::Staging, 0u64),
+    ] {
+        let (_kh, kct) = encrypt_container(&dek, kind, object_id, seq, b"payload").unwrap();
+        let (kh2, kpt) = decrypt_container(&dek, kind, &object_id, &kct).unwrap();
+        assert_eq!(kh2.kind, kind);
+        assert_eq!(kh2.seq, seq);
+        assert_eq!(kpt.as_slice(), b"payload");
+    }
+
+    // Adulteração em qualquer byte do cabeçalho de 64 B falha parse ou autenticação.
+    for i in 0..CONTAINER_HEADER_LEN {
+        let mut tampered = ct.clone();
+        tampered[i] ^= 0x01;
+        let ok = decrypt_container(&dek, ContainerKind::Blob, &object_id, &tampered).is_ok();
+        assert!(!ok, "byte {i} do ContainerHeader não foi rejeitado");
+    }
+
+    // Truncamento.
     let mut truncated = ct.clone();
     truncated.pop();
     assert!(decrypt_container(&dek, ContainerKind::Blob, &object_id, &truncated).is_err());
-
-    // Mantém compilação/uso de Zeroizing explícito.
-    let _z: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
 }

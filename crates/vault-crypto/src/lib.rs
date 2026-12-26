@@ -163,21 +163,27 @@ pub fn derive_staging_key(dek: &Dek) -> StagingKey {
     StagingKey::from_bytes(blake3::derive_key("cerne-vault-staging-v1", dek.as_bytes()))
 }
 
-/// Deriva o nome ofuscado (16 B) de `catalog/` (`is_catalog = true`) ou `reading/` (`false`).
+/// Tipo de objeto ofuscado derivado de `name_key` + `vault_device_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceObjectKind {
+    Catalog,
+    Reading,
+}
+
+/// Deriva o nome ofuscado (16 B) de `catalog/` ou `reading/`.
 pub fn derive_device_object_name(
     name_key: &NameKey,
     vault_device_id: &[u8; 16],
-    is_catalog: bool,
+    kind: DeviceObjectKind,
 ) -> [u8; 16] {
-    let ctx = if is_catalog {
-        "cerne-vault-cat-name-v1"
-    } else {
-        "cerne-vault-read-name-v1"
+    let ctx = match kind {
+        DeviceObjectKind::Catalog => "cerne-vault-cat-name-v1",
+        DeviceObjectKind::Reading => "cerne-vault-read-name-v1",
     };
     let mut material = Zeroizing::new([0u8; 48]);
     material[..32].copy_from_slice(name_key.as_bytes());
     material[32..].copy_from_slice(vault_device_id);
-    let derived = blake3::derive_key(ctx, material.as_ref());
+    let derived = Zeroizing::new(blake3::derive_key(ctx, material.as_ref()));
     let mut out = [0u8; 16];
     out.copy_from_slice(&derived[..16]);
     out
@@ -192,7 +198,7 @@ pub fn derive_vault_conflict_entry_id(
     let mut material = Zeroizing::new([0u8; 32]);
     material[..16].copy_from_slice(entry_uuid);
     material[16..].copy_from_slice(loser_blob_uuid);
-    let derived = blake3::derive_key("cerne-vault-conflict-id-v1", material.as_ref());
+    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-conflict-id-v1", material.as_ref()));
     let mut id = [0u8; 16];
     id.copy_from_slice(&derived[..16]);
     id[6] = (id[6] & 0x0F) | 0x40;
