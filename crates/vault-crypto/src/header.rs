@@ -103,7 +103,12 @@ impl Argon2Params {
             .map_err(|_| VaultCryptoError::InvalidArgon2Params("parâmetros rejeitados pelo argon2"))?;
         let block_count = params.block_count();
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-        let mut memory = ZeroizedBlocks(vec![Block::new(); block_count]);
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(block_count)
+            .map_err(|_| VaultCryptoError::AllocationFailed)?;
+        blocks.resize(block_count, Block::new());
+        let mut memory = ZeroizedBlocks(blocks);
         let mut kek = Zeroizing::new([0u8; 32]);
         argon2
             .hash_password_into_with_memory(password, salt, kek.as_mut(), &mut memory.0)
@@ -512,6 +517,7 @@ impl VaultHeader {
 
     /// Destranca com senha-mestra no caminho automático (rejeita `m > 64 MiB` ou `t > 5`).
     pub fn unlock_with_password(&self, password: &[u8]) -> Result<UnlockedHeader, VaultCryptoError> {
+        self.validate_structure()?;
         if self.params.requires_confirmation() {
             return Err(VaultCryptoError::Argon2ConfirmationRequired {
                 m_kib: self.params.m_kib,
@@ -526,6 +532,7 @@ impl VaultHeader {
         &self,
         password: &[u8],
     ) -> Result<UnlockedHeader, VaultCryptoError> {
+        self.validate_structure()?;
         let kek = self.params.derive_kek(password, &self.salt)?;
         let aad = build_aad(&self.prefix_bytes(), ROLE_PASSWORD);
         let (dek_id, dek, vault_id) =
@@ -567,12 +574,17 @@ impl VaultHeader {
     }
 
     /// Nome canônico do arquivo: `<header_version:020>_<rand8>.hdr`.
-    pub fn canonical_filename(&self) -> String {
+    pub fn canonical_filename(&self) -> Result<String, VaultCryptoError> {
+        if self.header_version == 0 {
+            return Err(VaultCryptoError::InvalidHeaderVersion);
+        }
         let mut r = [0u8; 4];
-        rand::rngs::OsRng.fill_bytes(&mut r);
-        format!(
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut r)
+            .map_err(|_| VaultCryptoError::KeyDerivationFailed)?;
+        Ok(format!(
             "{:020}_{:02x}{:02x}{:02x}{:02x}.hdr",
             self.header_version, r[0], r[1], r[2], r[3]
-        )
+        ))
     }
 }

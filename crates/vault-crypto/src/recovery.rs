@@ -28,10 +28,12 @@ impl fmt::Debug for RecoveryKey {
 
 impl RecoveryKey {
     /// Gera uma nova Recovery Key com CSPRNG do SO.
-    pub fn generate() -> Self {
+    pub fn generate() -> Result<Self, VaultCryptoError> {
         let mut key = [0u8; RECOVERY_KEY_BYTES];
-        rand::rngs::OsRng.fill_bytes(&mut key);
-        Self(key)
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut key)
+            .map_err(|_| VaultCryptoError::KeyDerivationFailed)?;
+        Ok(Self(key))
     }
 
     /// Constrói a partir de 32 bytes crus.
@@ -46,7 +48,8 @@ impl RecoveryKey {
 
     /// Deriva `RKW` (256 bits) via BLAKE3 com separação de domínio.
     pub fn derive_rkw(&self) -> Rkw {
-        Rkw::from_bytes(blake3::derive_key("cerne-vault-recovery-wrap-v1", &self.0))
+        let derived = Zeroizing::new(blake3::derive_key("cerne-vault-recovery-wrap-v1", &self.0));
+        Rkw::from_bytes(*derived)
     }
 
     /// Codifica em Crockford Base32 com checksum de 16 bits (11 grupos de 5 caracteres).
@@ -56,7 +59,7 @@ impl RecoveryKey {
 }
 
 fn recovery_checksum(key: &[u8; RECOVERY_KEY_BYTES]) -> [u8; CHECKSUM_BYTES] {
-    let derived = blake3::derive_key("cerne-vault-recovery-chk-v1", key);
+    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-recovery-chk-v1", key));
     [derived[0], derived[1]]
 }
 

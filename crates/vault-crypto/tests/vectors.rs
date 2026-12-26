@@ -140,7 +140,7 @@ fn kat_deterministic_vectors() {
 
 #[test]
 fn recovery_key_roundtrip_canonicalization_and_rejections() {
-    let rk = RecoveryKey::generate();
+    let rk = RecoveryKey::generate().unwrap();
     assert_eq!(format!("{rk:?}"), "RecoveryKey(<redacted>)");
     assert_eq!(format!("{:?}", rk.derive_rkw()), "Rkw(<redacted>)");
 
@@ -219,7 +219,7 @@ fn recovery_key_roundtrip_canonicalization_and_rejections() {
 
 #[test]
 fn header_create_unlock_aad_tamper_and_rotations() {
-    let rk = RecoveryKey::generate();
+    let rk = RecoveryKey::generate().unwrap();
     let password = b"senha-mestra-bem-forte";
     let (hdr, dek, vault_id) =
         VaultHeader::create_new(password, &rk, fast_params()).expect("create_new");
@@ -281,7 +281,7 @@ fn header_create_unlock_aad_tamper_and_rotations() {
     let rkw = unlocked_rk.session_rkw.as_ref().expect("session_rkw");
     assert!(parsed.verify_rkw(rkw));
 
-    // Swap ct_kek <-> ct_rec deve falhar (role no AAD).
+    // Swap ct_kek <-> ct_rec deve falhar (role no AAD) em ambos senha e recovery.
     let mut swapped = parsed.clone();
     swapped.nonce_kek = parsed.nonce_rec;
     swapped.ct_kek = parsed.ct_rec;
@@ -291,13 +291,17 @@ fn header_create_unlock_aad_tamper_and_rotations() {
         swapped.unlock_with_recovery(&rk),
         Err(VaultCryptoError::AuthenticationFailed)
     ));
+    assert!(matches!(
+        swapped.unlock_with_password(password),
+        Err(VaultCryptoError::AuthenticationFailed)
+    ));
 
     // Senha/RK errada falha.
     assert!(matches!(
         parsed.unlock_with_password(b"senha-errada"),
         Err(VaultCryptoError::AuthenticationFailed)
     ));
-    let other_rk = RecoveryKey::generate();
+    let other_rk = RecoveryKey::generate().unwrap();
     assert!(matches!(
         parsed.unlock_with_recovery(&other_rk),
         Err(VaultCryptoError::AuthenticationFailed)
@@ -363,11 +367,11 @@ fn header_create_unlock_aad_tamper_and_rotations() {
 
 #[test]
 fn header_filename_hwm_and_argon2_confirmation_gate() {
-    let rk = RecoveryKey::generate();
+    let rk = RecoveryKey::generate().unwrap();
     let (hdr, _, _) = VaultHeader::create_new(b"pw", &rk, fast_params()).unwrap();
     let raw = hdr.to_bytes();
 
-    let fname = hdr.canonical_filename();
+    let fname = hdr.canonical_filename().unwrap();
     assert_eq!(parse_header_filename_version(&fname).unwrap(), 1);
     assert!(VaultHeader::from_bytes_checked(&fname, &raw, Some(1)).is_ok());
     assert!(matches!(
@@ -395,6 +399,36 @@ fn header_filename_hwm_and_argon2_confirmation_gate() {
     assert!(matches!(
         parse_header_filename_version("00000000000000000000_deadbeef.hdr"),
         Err(VaultCryptoError::InvalidHeaderVersion)
+    ));
+    assert_eq!(
+        parse_header_filename_version(&format!("{:020}_deadbeef.hdr", u64::MAX)).unwrap(),
+        u64::MAX
+    );
+    assert!(matches!(
+        parse_header_filename_version("99999999999999999999_deadbeef.hdr"),
+        Err(VaultCryptoError::Overflow)
+    ));
+    assert!(matches!(
+        parse_header_filename_version("00000000000000000001_deadbeef.hdr\n"),
+        Err(VaultCryptoError::InvalidHeaderFilename)
+    ));
+    assert!(matches!(
+        parse_header_filename_version("../00000000000000000001_deadbeef.hdr"),
+        Err(VaultCryptoError::InvalidHeaderFilename)
+    ));
+
+    // unlock_with_password e confirmed validam estrutura antes do Argon2id / gate.
+    let mut bad_m = hdr.clone();
+    bad_m.params.m_kib = u32::MAX;
+    assert!(matches!(
+        bad_m.unlock_with_password(b"pw"),
+        Err(VaultCryptoError::InvalidArgon2Params(_))
+    ));
+    let mut bad_fv = hdr.clone();
+    bad_fv.format_version = 2;
+    assert!(matches!(
+        bad_fv.unlock_with_password_confirmed(b"pw"),
+        Err(VaultCryptoError::UnsupportedFormatVersion(2))
     ));
 
     // Gate de confirmação para m > 64 MiB ou t > 5.
@@ -630,7 +664,87 @@ fn container_roundtrip_range_and_security_checks() {
     with_extra_chunk.extend_from_slice(&vec![0u8; CHUNK_STRIDE]);
     assert!(matches!(
         decrypt_container(&dek, ContainerKind::Blob, &object_id, &with_extra_chunk),
-        Err(VaultCryptoError::InvalidPadding | VaultCryptoError::AuthenticationFailed)
+        Err(VaultCryptoError::InvalidPadding)
+    ));
+
+    // Geometria inválida (< MIN_CONTAINER_LEN, chunk final vazio e resto 1..=15).
+    assert!(matches!(
+        decrypt_container(&dek, ContainerKind::Blob, &object_id, &ct[..4175]),
+        Err(VaultCryptoError::InvalidContainerGeometry)
+    ));
+    let empty_final = vec![0u8; CONTAINER_HEADER_LEN + CHUNK_STRIDE + POLY1305_TAG_LEN];
+    let mut empty_final_buf = ct[..CONTAINER_HEADER_LEN].to_vec();
+    empty_final_buf.extend_from_slice(&empty_final[CONTAINER_HEADER_LEN..]);
+    assert!(matches!(
+        decrypt_container(&dek, ContainerKind::Blob, &object_id, &empty_final_buf),
+        Err(VaultCryptoError::InvalidContainerGeometry)
+    ));
+
+    // Fronteiras exatas de read_plaintext_range em contêiner multi-chunk.
+    let (_, r1) = read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct_multi, 65_528, 65_536).unwrap();
+    assert_eq!(r1.as_slice(), &multi_data[65_528..65_536]);
+    let (_, r2) = read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct_multi, 65_536, 65_544).unwrap();
+    assert_eq!(r2.as_slice(), &multi_data[65_536..65_544]);
+    let (_, r3) = read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct_multi, 65_520, 65_540).unwrap();
+    assert_eq!(r3.as_slice(), &multi_data[65_520..65_540]);
+    let (_, r4) = read_plaintext_range(
+        &dek,
+        ContainerKind::Blob,
+        &object_id,
+        &ct_multi,
+        multi_data.len() as u64,
+        multi_data.len() as u64,
+    )
+    .unwrap();
+    assert!(r4.is_empty());
+
+    // Validação direta de ContainerHeader::from_bytes (curto, flags, dek_id, chunk_size, kind, format_version, seq).
+    assert!(matches!(
+        ContainerHeader::from_bytes(&ct[..63]),
+        Err(VaultCryptoError::InvalidHeaderLength(63))
+    ));
+    let mut bad_h = [0u8; CONTAINER_HEADER_LEN];
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[0] = b'X';
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::InvalidMagic)
+    ));
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[4] = 2;
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::UnsupportedFormatVersion(2))
+    ));
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[6] = 5;
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::InvalidContainerKind(5))
+    ));
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[7] = 1;
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::InvalidHeaderFlags(1))
+    ));
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[8] = 2;
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::UnsupportedDekId(2))
+    ));
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[12] = 1;
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::InvalidChunkSize(_))
+    ));
+    bad_h.copy_from_slice(&ct[..CONTAINER_HEADER_LEN]);
+    bad_h[56] = 1;
+    assert!(matches!(
+        ContainerHeader::from_bytes(&bad_h),
+        Err(VaultCryptoError::InvalidSequence(1))
     ));
 
     // Padding não-zero (1 chunk e multi-chunk) rejeitado tanto em decrypt_container quanto read_plaintext_range.
@@ -663,18 +777,14 @@ fn container_roundtrip_range_and_security_checks() {
     ));
 
     // content_len forjado (> logical_len, u64::MAX, incompatível com Padmé).
-    for forged_len in [5000u64, u64::MAX, 10] {
-        let ct_forged = if forged_len == 10 {
-            // logical_len = 4352 exige content_len > 4088.
-            forge_container(&dek, ContainerKind::Blob, object_id, 0, forged_len, 4352, None)
-        } else {
-            forge_container(&dek, ContainerKind::Blob, object_id, 0, forged_len, 4096, None)
-        };
+    for (forged_len, log_len, expected) in [
+        (5000u64, 4096usize, VaultCryptoError::InvalidPadding),
+        (u64::MAX, 4096usize, VaultCryptoError::Overflow),
+        (10u64, 4352usize, VaultCryptoError::InvalidPadding),
+    ] {
+        let ct_forged = forge_container(&dek, ContainerKind::Blob, object_id, 0, forged_len, log_len, None);
         let err = decrypt_container(&dek, ContainerKind::Blob, &object_id, &ct_forged).unwrap_err();
-        assert!(matches!(
-            err,
-            VaultCryptoError::InvalidPadding | VaultCryptoError::Overflow
-        ));
+        assert_eq!(err, expected, "forged_len={forged_len}");
     }
 
     // Staging usa domínio de chave distinto de Blob.

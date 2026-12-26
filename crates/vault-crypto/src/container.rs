@@ -109,7 +109,9 @@ impl ContainerHeader {
     ) -> Result<Self, VaultCryptoError> {
         kind.check_seq(seq)?;
         let mut nonce_base = [0u8; 24];
-        rand::rngs::OsRng.fill_bytes(&mut nonce_base);
+        rand::rngs::OsRng
+            .try_fill_bytes(&mut nonce_base)
+            .map_err(|_| VaultCryptoError::KeyDerivationFailed)?;
         Ok(Self {
             kind,
             format_version: CONTAINER_FORMAT_VERSION,
@@ -137,12 +139,17 @@ impl ContainerHeader {
     }
 
     /// Valida `magic`, `kind`, `format_version`, `flags`, `dek_id`, `chunk_size` e `seq` **antes de alocar**.
+    /// Aceita `bytes.len() >= 64` para permitir validação do prefixo de um contêiner completo.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, VaultCryptoError> {
         if bytes.len() < CONTAINER_HEADER_LEN {
             return Err(VaultCryptoError::InvalidHeaderLength(bytes.len()));
         }
+        let magic = &bytes[0..4];
+        if !matches!(magic, b"CVLT" | b"CVCT" | b"CVRD" | b"CVSG") {
+            return Err(VaultCryptoError::InvalidMagic);
+        }
         let kind = ContainerKind::from_u8(bytes[6])?;
-        if &bytes[0..4] != kind.magic() {
+        if magic != kind.magic() {
             return Err(VaultCryptoError::InvalidMagic);
         }
         let format_version = u16::from_le_bytes([bytes[4], bytes[5]]);
@@ -319,13 +326,18 @@ pub fn encrypt_container(
 
     let mut out = Vec::new();
     out.try_reserve_exact(total_out)
-        .map_err(|_| VaultCryptoError::Overflow)?;
+        .map_err(|_| VaultCryptoError::AllocationFailed)?;
     out.extend_from_slice(&header_bytes);
 
     let total_needed = content_len
         .checked_add(8)
         .ok_or(VaultCryptoError::Overflow)?;
-    let mut chunk_buf = Zeroizing::new([0u8; DEFAULT_CHUNK_SIZE as usize]);
+    let mut chunk_vec = Vec::new();
+    chunk_vec
+        .try_reserve_exact(chunk_size)
+        .map_err(|_| VaultCryptoError::AllocationFailed)?;
+    chunk_vec.resize(chunk_size, 0);
+    let mut chunk_buf = Zeroizing::new(chunk_vec);
 
     for idx in 0..chunk_count {
         let logical_start = idx * chunk_size;
@@ -411,6 +423,9 @@ fn validate_content_len(
     chunk0: &[u8],
     logical_len: u64,
 ) -> Result<(u64, u64), VaultCryptoError> {
+    if chunk0.len() < 8 {
+        return Err(VaultCryptoError::InvalidContainerGeometry);
+    }
     let content_len = u64::from_le_bytes(chunk0[0..8].try_into().unwrap());
     kind.check_plaintext_limit(content_len)?;
     let total_needed = content_len
@@ -441,12 +456,14 @@ pub fn decrypt_container(
     verify_chunk_padding(&chunk0, 0, total_needed)?;
 
     let content_cap = usize::try_from(content_len).map_err(|_| VaultCryptoError::Overflow)?;
+    let total_needed_usize =
+        usize::try_from(total_needed).map_err(|_| VaultCryptoError::Overflow)?;
     let mut content_buf = Vec::new();
     content_buf
         .try_reserve_exact(content_cap)
-        .map_err(|_| VaultCryptoError::Overflow)?;
+        .map_err(|_| VaultCryptoError::AllocationFailed)?;
     let mut content = Zeroizing::new(content_buf);
-    let c0_end = (total_needed as usize).min(chunk0.len());
+    let c0_end = total_needed_usize.min(chunk0.len());
     content.extend_from_slice(&chunk0[8..c0_end]);
 
     for idx in 1..chunk_count {
@@ -500,7 +517,11 @@ pub fn read_plaintext_range(
     let first_chunk = abs_begin / cs;
     let last_chunk = (abs_end - 1) / cs;
 
-    let mut out = Zeroizing::new(Vec::with_capacity(abs_end - abs_begin));
+    let mut out_buf = Vec::new();
+    out_buf
+        .try_reserve_exact(abs_end - abs_begin)
+        .map_err(|_| VaultCryptoError::AllocationFailed)?;
+    let mut out = Zeroizing::new(out_buf);
     for idx in first_chunk..=last_chunk {
         let owned;
         let pt: &[u8] = if idx == 0 {

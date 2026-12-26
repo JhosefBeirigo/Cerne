@@ -99,6 +99,7 @@ pub enum VaultCryptoError {
     Overflow,
     ObjectIdMismatch,
     RangeOutOfBounds,
+    AllocationFailed,
 }
 
 impl fmt::Display for VaultCryptoError {
@@ -142,6 +143,7 @@ impl fmt::Display for VaultCryptoError {
             Self::Overflow => write!(f, "overflow aritmético"),
             Self::ObjectIdMismatch => write!(f, "object_id diverge do esperado"),
             Self::RangeOutOfBounds => write!(f, "intervalo de leitura fora dos limites"),
+            Self::AllocationFailed => write!(f, "falha ao alocar memória"),
         }
     }
 }
@@ -150,17 +152,20 @@ impl std::error::Error for VaultCryptoError {}
 
 /// Deriva `NameKey` da `DEK` para nomes de catálogo/leitura desvinculados de `vault_device_id`.
 pub fn derive_name_key(dek: &Dek) -> NameKey {
-    NameKey::from_bytes(blake3::derive_key("cerne-vault-name-key-v1", dek.as_bytes()))
+    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-name-key-v1", dek.as_bytes()));
+    NameKey::from_bytes(*derived)
 }
 
 /// Deriva `StateKey` para `vault_state.enc`.
 pub fn derive_state_key(dek: &Dek) -> StateKey {
-    StateKey::from_bytes(blake3::derive_key("cerne-vault-state-v1", dek.as_bytes()))
+    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-state-v1", dek.as_bytes()));
+    StateKey::from_bytes(*derived)
 }
 
 /// Deriva `StagingKey` para arquivos locais em `vault_staging/`.
 pub fn derive_staging_key(dek: &Dek) -> StagingKey {
-    StagingKey::from_bytes(blake3::derive_key("cerne-vault-staging-v1", dek.as_bytes()))
+    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-staging-v1", dek.as_bytes()));
+    StagingKey::from_bytes(*derived)
 }
 
 /// Tipo de objeto ofuscado derivado de `name_key` + `vault_device_id`.
