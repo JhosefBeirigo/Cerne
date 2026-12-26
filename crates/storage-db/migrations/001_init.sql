@@ -1,0 +1,151 @@
+-- Migração v1 — Cerne (Zona Pública exclusivamente)
+-- Invariante: nenhum dado do Cofre pode ser gravado neste banco.
+
+CREATE TABLE drive_folders (
+    drive_folder_id  TEXT PRIMARY KEY,
+    parent_drive_id  TEXT REFERENCES drive_folders(drive_folder_id) ON UPDATE CASCADE,
+    name             TEXT NOT NULL,
+    logical_path     TEXT NOT NULL,
+    role             TEXT NOT NULL CHECK (role IN (
+        'ROOT','PUBLIC','META','INDEX_CACHE','READING_STATE',
+        'VAULT','VAULT_HEADER','VAULT_CATALOG','VAULT_READING','VAULT_BLOBS','USER'
+    )),
+    created_time_ms  INTEGER NOT NULL,
+    is_deleted       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_folders_parent ON drive_folders(parent_drive_id);
+CREATE INDEX idx_folders_path   ON drive_folders(logical_path);
+
+CREATE TABLE files (
+    seq                  INTEGER PRIMARY KEY AUTOINCREMENT, -- rowid de files_fts_meta e files_fts_body
+    id                   TEXT NOT NULL UNIQUE,                -- app_uuid (UUIDv7)
+    drive_file_id        TEXT UNIQUE,
+    parent_folder_id     TEXT REFERENCES drive_folders(drive_folder_id) ON UPDATE CASCADE,
+    relative_path        TEXT NOT NULL,                       -- NFC
+    filename             TEXT NOT NULL,
+    extension            TEXT NOT NULL,
+    mime_type            TEXT NOT NULL,
+    size_bytes           INTEGER NOT NULL,
+    local_sha256         TEXT,                                -- NULL quando is_downloaded = 0
+    base_sha256          TEXT,
+    base_rev_id          TEXT,
+    remote_sha256        TEXT,
+    local_mtime_ms       INTEGER,
+    remote_mtime_ms      INTEGER,
+    created_time_ms      INTEGER,                             -- createdTime do Drive (regra CREATE_VS_CREATE)
+    index_cache_drive_id TEXT,
+    index_cache_sha256   TEXT,
+    is_downloaded        INTEGER NOT NULL DEFAULT 1,
+    pinned_offline       INTEGER NOT NULL DEFAULT 0,
+    last_access_ms       INTEGER,
+    is_deleted           INTEGER NOT NULL DEFAULT 0,
+    deleted_at_ms        INTEGER,
+    sync_status          TEXT NOT NULL DEFAULT 'PENDING_UPLOAD'
+                         CHECK (sync_status IN ('SYNCED','PENDING_UPLOAD','PENDING_DOWNLOAD','CONFLICT','ERROR')),
+    CHECK (is_deleted = 0 OR deleted_at_ms IS NOT NULL)
+);
+CREATE UNIQUE INDEX idx_files_active_path ON files(relative_path) WHERE is_deleted = 0;
+CREATE INDEX idx_files_sync_status ON files(sync_status);
+CREATE INDEX idx_files_parent      ON files(parent_folder_id);
+
+CREATE TABLE outbox (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    op                    TEXT NOT NULL CHECK (op IN (
+        'UPLOAD','UPLOAD_INDEX_CACHE','UPLOAD_READING_STATE','TRASH','UNTRASH',
+        'MOVE_RENAME','CREATE_FOLDER','MOVE_FOLDER','TRASH_FOLDER','UNTRASH_FOLDER','UNPIN_REVISION'
+    )),
+    file_id               TEXT REFERENCES files(id) ON DELETE CASCADE,
+    folder_id             TEXT,
+    uploaded_sha256       TEXT,
+    uploaded_size         INTEGER,
+    payload_json          TEXT,
+    resumable_session_uri TEXT,
+    status                TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','IN_FLIGHT','DONE','FAILED')),
+    claimed_at_ms         INTEGER,
+    attempts              INTEGER NOT NULL DEFAULT 0,
+    next_attempt_ms       INTEGER NOT NULL DEFAULT 0,
+    last_error            TEXT,
+    created_at_ms         INTEGER NOT NULL,
+    CHECK (
+        (op IN ('CREATE_FOLDER','MOVE_FOLDER','TRASH_FOLDER','UNTRASH_FOLDER') AND folder_id IS NOT NULL AND file_id IS NULL)
+        OR (op = 'UPLOAD_READING_STATE' AND file_id IS NULL AND folder_id IS NULL)
+        OR (op NOT IN ('CREATE_FOLDER','MOVE_FOLDER','TRASH_FOLDER','UNTRASH_FOLDER','UPLOAD_READING_STATE') AND file_id IS NOT NULL AND folder_id IS NULL)
+    )
+);
+CREATE INDEX idx_outbox_ready ON outbox(status, next_attempt_ms);
+CREATE UNIQUE INDEX idx_outbox_readstate ON outbox(op)            WHERE status = 'PENDING' AND op = 'UPLOAD_READING_STATE';
+CREATE UNIQUE INDEX idx_outbox_folder    ON outbox(folder_id, op) WHERE status = 'PENDING' AND folder_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_outbox_unpin     ON outbox(file_id)       WHERE status = 'PENDING' AND op = 'UNPIN_REVISION';
+CREATE UNIQUE INDEX idx_outbox_idxcache  ON outbox(file_id)       WHERE status = 'PENDING' AND op = 'UPLOAD_INDEX_CACHE';
+
+CREATE VIRTUAL TABLE files_fts_meta USING fts5(
+    filename,
+    relative_path,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE VIRTUAL TABLE files_fts_body USING fts5(
+    extracted_text,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE indexing_rules (
+    extension   TEXT PRIMARY KEY,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    ocr_enabled INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE index_queue (
+    file_id         TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    content_sha256  TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'PENDING'
+                    CHECK (status IN ('PENDING','INDEXING','INDEXED','SKIPPED_BY_RULE','SKIPPED_BY_BUDGET','FAILED')),
+    is_truncated    INTEGER NOT NULL DEFAULT 0,
+    extract_source  TEXT NOT NULL DEFAULT 'native' CHECK (extract_source IN ('native','ocr')),
+    extracted_chars INTEGER,
+    needs_ocr       INTEGER NOT NULL DEFAULT 0,
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    retry_after_ms  INTEGER NOT NULL DEFAULT 0,
+    claimed_at_ms   INTEGER,
+    last_error      TEXT,
+    updated_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE reading_progress (
+    file_id       TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    position_ref  TEXT NOT NULL,
+    percent       REAL NOT NULL DEFAULT 0.0,
+    updated_at_ms INTEGER NOT NULL,
+    device_id     TEXT NOT NULL
+);
+
+CREATE TABLE conflicts (
+    id               TEXT PRIMARY KEY,
+    original_file_id TEXT NOT NULL REFERENCES files(id) ON DELETE RESTRICT,
+    conflict_file_id TEXT REFERENCES files(id) ON DELETE RESTRICT,
+    conflict_type    TEXT NOT NULL CHECK (conflict_type IN (
+        'EDIT_VS_EDIT','EDIT_VS_DELETE','CREATE_VS_CREATE','RENAME_VS_RENAME','RENAME_VS_EDIT'
+    )),
+    detected_at_ms   INTEGER NOT NULL,
+    resolved         INTEGER NOT NULL DEFAULT 0,
+    CHECK (conflict_file_id IS NULL OR conflict_file_id <> original_file_id)
+);
+
+CREATE TABLE sync_cursors (
+    provider         TEXT PRIMARY KEY,
+    start_page_token TEXT,
+    last_sync_ms     INTEGER,
+    last_gc_ms       INTEGER
+);
+
+CREATE TABLE external_open_sessions (
+    file_id         TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    pre_open_sha256 TEXT NOT NULL,
+    opened_at_ms    INTEGER NOT NULL,
+    session_dir     TEXT NOT NULL
+);

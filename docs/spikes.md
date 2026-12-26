@@ -15,9 +15,10 @@ Registro vivo dos *spikes* técnicos exigidos pela Seção 10 de [arquitetura_bi
 ## Checklist de Spikes
 
 - [ ] **S1 — Build Tauri v2 Linux + Android (NDK r28+) + `rusqlite bundled`/FTS5 + `pdfium`**
-  - Verificar `readelf -l` (alinhamento `0x4000` nas ABIs 64 bits `arm64-v8a` e `x86_64`) + `zipalign -c -P 16 -v 4` no APK final.
-  - Medir espaço de endereçamento virtual (VA) real do `libpdfium.so` (PartitionAlloc).
-  - Confirmar `PR_SET_DUMPABLE = 0` no Linux com `WebKitWebProcess`, `libsecret`, `xdg-open` e AppImage.
+  - [x] **Linux `rusqlite` *bundled* (`0.32.1`, `libsqlite3-sys 0.30.1`) + FTS5 (`unicode61 remove_diacritics 2`)**: compilado sem warnings; `001_init.sql`, `auto_vacuum = 2 (INCREMENTAL)`, `WAL`, `snippet()`/`bm25()`, `merge` com coluna `rank`, `ON UPDATE CASCADE`, `CHECK` exclusivo da `outbox` e `claim` da `index_queue` validados em `cargo +1.100.1-x86_64-unknown-linux-gnu test --workspace` (7/7 testes OK).
+  - [ ] Android NDK r28+ + `pdfium` (`scripts/fetch-pdfium.sh`) + `readelf -l` (`0x4000` nas ABIs 64 bits `arm64-v8a` e `x86_64`) + `zipalign -c -P 16 -v 4` no APK final.
+  - [ ] Medir espaço de endereçamento virtual (VA) real do `libpdfium.so` (PartitionAlloc).
+  - [ ] Confirmar `PR_SET_DUMPABLE = 0` no Linux com `WebKitWebProcess`, `libsecret`, `xdg-open` e AppImage.
 - [ ] **S2 — Processo de extração isolado (`ExtractorService` + `cerne-indexer-worker`)**
   - Android: `android:isolatedProcess="true"` + `ParcelFileDescriptor.createPipe()` (drenagem concorrente > 64 KiB) + fallback API 26–28 (`getProcessName()`).
   - Linux: Landlock + seccomp *allowlist* (decidir zero `openat` pós-init vs Landlock estático) + `systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0`.
