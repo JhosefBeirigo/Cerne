@@ -612,9 +612,13 @@ impl StorageDb {
         Ok(())
     }
 
-    /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5
-    /// (aceita `off-line`, `arquivo.pdf`, `c++`, `12:30`, aspas e frases > 16 palavras sem erro).
+    /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5 (`AND` implícito;
+    /// ordem livre). Aceita `off-line`, `arquivo.pdf`, `c++`, `12:30`, aspas e até `MAX_LITERAL_TERMS`.
     pub fn search_body_literal(&self, user_input: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
+        const MAX_LITERAL_TERMS: usize = 64;
+        if user_input.len() > MAX_QUERY_BYTES * 2 {
+            return Err(StorageError::InvalidQuery);
+        }
         let trimmed = user_input.trim();
         if trimmed.is_empty() || trimmed.len() > MAX_QUERY_BYTES {
             return Err(StorageError::InvalidQuery);
@@ -625,10 +629,13 @@ impl StorageDb {
         {
             return Err(StorageError::InvalidQuery);
         }
-        let terms: Vec<String> = trimmed
-            .split_whitespace()
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
+        let mut terms = Vec::new();
+        for t in trimmed.split_whitespace() {
+            if terms.len() >= MAX_LITERAL_TERMS {
+                return Err(StorageError::InvalidQuery);
+            }
+            terms.push(format!("\"{}\"", t.replace('"', "\"\"")));
+        }
         let query = terms.join(" ");
         self.execute_fts_body_query(&query, limit)
     }
@@ -771,6 +778,7 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
     let mut paren_depth = 0usize;
     let mut wildcard_count = 0usize;
     let mut term_count = 0usize;
+    let mut expect_near_distance = false;
     let mut term = String::new();
     let mut last_quoted_alnum: Option<usize> = None;
     let mut current_quoted_alnum = 0usize;
@@ -792,8 +800,19 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
     let flush_term = |t: &mut String,
                       quoted_alnum: &mut Option<usize>,
                       wildcards: &mut usize,
-                      terms: &mut usize|
+                      terms: &mut usize,
+                      near_dist: &mut bool|
      -> Result<(), StorageError> {
+        if *near_dist && !t.is_empty() {
+            // Protege contra signed int overflow (UB) em sqlite3Fts5ParseSetDistance (SQLite 3.46.0).
+            let dist = t
+                .parse::<u32>()
+                .map_err(|_| StorageError::InvalidQuery)?;
+            if dist > 1000 {
+                return Err(StorageError::InvalidQuery);
+            }
+            *near_dist = false;
+        }
         if let Some(qlen) = quoted_alnum.take() {
             *terms += 1;
             if *terms > MAX_TERMS {
@@ -862,12 +881,12 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
         }
         match c {
             '"' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
                 in_quotes = true;
                 current_quoted_alnum = 0;
             }
             '(' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
                 paren_depth += 1;
                 if paren_depth > MAX_PAREN_DEPTH {
                     return Err(StorageError::InvalidQuery);
@@ -875,14 +894,17 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
                 prev_non_ws = Some('(');
             }
             ')' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
                 paren_depth = paren_depth
                     .checked_sub(1)
                     .ok_or(StorageError::InvalidQuery)?;
                 prev_non_ws = Some(')');
             }
             ' ' | '\t' | '\n' | '\r' | '+' | '^' | ',' | '{' | '}' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+                if c == ',' {
+                    expect_near_distance = true;
+                }
                 if !matches!(c, ' ' | '\t' | '\n' | '\r') {
                     prev_non_ws = Some(c);
                 }
@@ -891,7 +913,7 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
                 return Err(StorageError::InvalidQuery);
             }
             '-' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
                 prev_non_ws = Some('-');
             }
             _ => {
@@ -900,7 +922,7 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
             }
         }
     }
-    flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+    flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
     if in_quotes || paren_depth != 0 {
         return Err(StorageError::InvalidQuery);
     }
@@ -1314,6 +1336,9 @@ mod tests {
         assert!(matches!(db.search_body("NEAR(a*, 10)", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("NEAR(\"a\"*, 10)", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("NEAR(foo bar, abc)", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("NEAR(a b, 99999999999999999999)", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("NEAR(a b, 1001)", 10), Err(StorageError::InvalidQuery)));
+        assert!(db.search_body("NEAR(educacao brasileira, 5)", 10).is_ok());
         assert!(matches!(db.search_body("\"a \"*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("a\u{0301}*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("\"foo a\"*", 10), Err(StorageError::InvalidQuery)));
@@ -1425,7 +1450,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status, "FAILED");
+        assert!(saved_err.starts_with("err  é"));
         assert!(saved_err.len() <= 512);
+        assert!(saved_err.len() > 500);
         assert!(!saved_err.contains('\0'));
         assert!(db.claim_next_index_job(500).unwrap().is_none());
 

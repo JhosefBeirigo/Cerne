@@ -81,11 +81,12 @@ impl Hlc {
         now_ms: u64,
         local_node: VaultDeviceId,
     ) -> Result<(Self, bool), HlcOverflowError> {
-        let max_allowed = now_ms.saturating_add(Self::MAX_FUTURE_DRIFT_MS);
-        let (remote_wall, remote_counter, clamped) = if remote.wall_ms > max_allowed
-            || (remote.wall_ms == max_allowed && remote.counter == u32::MAX)
+        let max_allowed_u128 = u128::from(now_ms) + u128::from(Self::MAX_FUTURE_DRIFT_MS);
+        let remote_u128 = u128::from(remote.wall_ms);
+        let (remote_wall, remote_counter, clamped) = if remote_u128 > max_allowed_u128
+            || (remote_u128 == max_allowed_u128 && remote.counter == u32::MAX)
         {
-            (max_allowed, None, true)
+            (max_allowed_u128.min(u128::from(u64::MAX)) as u64, None, true)
         } else {
             (remote.wall_ms, Some(remote.counter), false)
         };
