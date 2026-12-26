@@ -370,6 +370,22 @@ mod tests {
         let (merged, clamped) = local.merge_remote(&peer_same, 500, node).unwrap();
         assert!(!clamped);
         assert_eq!((merged.wall_ms, merged.counter), (1_000, 11));
+
+        // now_ms strictly dominates both local and remote
+        let (merged, clamped) = local.merge_remote(&peer_same, 5_000, node).unwrap();
+        assert!(!clamped);
+        assert_eq!((merged.wall_ms, merged.counter), (5_000, 0));
+
+        // Near u64::MAX must NOT falsely trigger drift clamp (u128 comparison)
+        let near_max = Hlc {
+            wall_ms: u64::MAX,
+            counter: u32::MAX,
+            node,
+        };
+        assert_eq!(
+            near_max.merge_remote(&near_max, u64::MAX, node),
+            Err(HlcOverflowError)
+        );
     }
 
     #[test]
@@ -396,6 +412,26 @@ mod tests {
         assert_eq!(
             validate_logical_path(&long_seg),
             Err(PathValidationError::SegmentTooLong)
+        );
+        let exact_seg = "a".repeat(MAX_SEGMENT_BYTES);
+        assert!(validate_logical_path(&exact_seg).is_ok());
+
+        // Exact MAX_PATH_BYTES accepted, +1 rejected with PathTooLong
+        let mut exact_path = String::new();
+        while exact_path.len() + 201 < MAX_PATH_BYTES {
+            if !exact_path.is_empty() {
+                exact_path.push('/');
+            }
+            exact_path.push_str(&"d".repeat(200));
+        }
+        exact_path.push('/');
+        exact_path.push_str(&"f".repeat(MAX_PATH_BYTES - exact_path.len()));
+        assert_eq!(exact_path.len(), MAX_PATH_BYTES);
+        assert!(validate_logical_path(&exact_path).is_ok());
+        exact_path.push('x');
+        assert_eq!(
+            validate_logical_path(&exact_path),
+            Err(PathValidationError::PathTooLong)
         );
     }
 

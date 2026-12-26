@@ -212,6 +212,7 @@ impl StorageDb {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         // Em Unix, pré-cria arquivo novo com 0o600 via create_new (sem janela umask 0644 nem chmod por caminho).
+        let mut created_new_file = false;
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -221,7 +222,7 @@ impl StorageDb {
                 .mode(0o600)
                 .open(path)
             {
-                Ok(_) => {}
+                Ok(_) => created_new_file = true,
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e)
                     if e.kind() == ErrorKind::PermissionDenied
@@ -235,24 +236,30 @@ impl StorageDb {
                 Err(e) => return Err(StorageError::Io(e)),
             }
         }
-        let conn = Connection::open_with_flags(path, rw_flags)?;
-        if conn.is_readonly(DatabaseName::Main)? {
-            conn.execute_batch(SAFETY_PRAGMAS_SQL)?;
-            conn.execute_batch("PRAGMA query_only = ON;")?;
-            let found_version: u32 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
-            if found_version == 0 {
-                return Err(StorageError::InvariantViolation(
-                    "banco somente-leitura não inicializado (user_version=0)",
-                ));
+        let init_result = (|| -> Result<Self, StorageError> {
+            let conn = Connection::open_with_flags(path, rw_flags)?;
+            if conn.is_readonly(DatabaseName::Main)? {
+                conn.execute_batch(SAFETY_PRAGMAS_SQL)?;
+                conn.execute_batch("PRAGMA query_only = ON;")?;
+                let found_version: u32 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+                if found_version == 0 {
+                    return Err(StorageError::InvariantViolation(
+                        "banco somente-leitura não inicializado (user_version=0)",
+                    ));
+                }
+                return Ok(Self {
+                    conn,
+                    read_only: true,
+                    read_only_future_schema: found_version > SCHEMA_VERSION,
+                    schema_version: found_version,
+                });
             }
-            return Ok(Self {
-                conn,
-                read_only: true,
-                read_only_future_schema: found_version > SCHEMA_VERSION,
-                schema_version: found_version,
-            });
+            Self::initialize(conn, true)
+        })();
+        if init_result.is_err() && created_new_file {
+            let _ = std::fs::remove_file(path);
         }
-        Self::initialize(conn, true)
+        init_result
     }
 
     fn ensure_no_pending_sidecar(path: &Path, suffix: &str) -> Result<(), StorageError> {
@@ -318,7 +325,16 @@ impl StorageDb {
 
         if current_version == 0 {
             // Ordem obrigatória: auto_vacuum = INCREMENTAL antes de journal_mode = WAL.
+            // Verifica ANTES de mutar journal_mode em disco.
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+            if expect_file_backed {
+                let av: i64 = conn.query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))?;
+                if av != 2 {
+                    return Err(StorageError::InvariantViolation(
+                        "auto_vacuum deveria ser INCREMENTAL (2)",
+                    ));
+                }
+            }
         }
         let current_journal: String =
             conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
@@ -329,18 +345,10 @@ impl StorageDb {
         };
         conn.execute_batch(RUNTIME_PRAGMAS_SQL)?;
 
-        if expect_file_backed {
-            let av: i64 = conn.query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))?;
-            if av != 2 {
-                return Err(StorageError::InvariantViolation(
-                    "auto_vacuum deveria ser INCREMENTAL (2)",
-                ));
-            }
-            if !journal_mode.eq_ignore_ascii_case("wal") {
-                return Err(StorageError::InvariantViolation(
-                    "journal_mode deveria ser WAL em banco em disco",
-                ));
-            }
+        if expect_file_backed && !journal_mode.eq_ignore_ascii_case("wal") {
+            return Err(StorageError::InvariantViolation(
+                "journal_mode deveria ser WAL em banco em disco",
+            ));
         }
 
         // Usa transação IMMEDIATE somente quando precisa migrar (ou reconfirmar v0).
@@ -496,24 +504,7 @@ impl StorageDb {
             });
         }
 
-        // Passagem única em bytes (< 0x80): substitui NUL/STX/ETX por espaço (não funde tokens nem colide com marcadores).
-        let clean_text = if extracted_text
-            .as_bytes()
-            .iter()
-            .any(|&b| matches!(b, 0x00 | 0x02 | 0x03))
-        {
-            let mut buf = String::with_capacity(extracted_text.len());
-            for c in extracted_text.chars() {
-                match c {
-                    '\u{0000}' | '\u{0002}' | '\u{0003}' => buf.push(' '),
-                    other => buf.push(other),
-                }
-            }
-            std::borrow::Cow::Owned(buf)
-        } else {
-            std::borrow::Cow::Borrowed(extracted_text)
-        };
-
+        // Cerca otimista ANTES de qualquer alocação/limpeza de `clean_text`.
         let updated = tx.execute(
             "UPDATE index_queue
                 SET status = 'INDEXED',
@@ -529,7 +520,7 @@ impl StorageDb {
                 AND content_sha256 = ?7;",
             params![
                 i64::from(is_truncated),
-                clean_text.chars().count() as i64,
+                0_i64,
                 now_ms,
                 job.file_id,
                 job.claimed_at_ms,
@@ -553,6 +544,28 @@ impl StorageDb {
             )
             .optional()?;
         let file_seq = file_seq.ok_or(StorageError::StaleIndexClaim)?;
+
+        // Passagem única em bytes (< 0x80): substitui NUL/STX/ETX por espaço (não funde tokens nem colide com marcadores).
+        let clean_text = if extracted_text
+            .as_bytes()
+            .iter()
+            .any(|&b| matches!(b, 0x00 | 0x02 | 0x03))
+        {
+            let mut buf = String::with_capacity(extracted_text.len());
+            for c in extracted_text.chars() {
+                match c {
+                    '\u{0000}' | '\u{0002}' | '\u{0003}' => buf.push(' '),
+                    other => buf.push(other),
+                }
+            }
+            std::borrow::Cow::Owned(buf)
+        } else {
+            std::borrow::Cow::Borrowed(extracted_text)
+        };
+        tx.execute(
+            "UPDATE index_queue SET extracted_chars = ?1 WHERE file_id = ?2;",
+            params![clean_text.chars().count() as i64, job.file_id],
+        )?;
 
         tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![file_seq])?;
         tx.execute(
@@ -814,6 +827,7 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
             *near_dist = false;
         }
         if let Some(qlen) = quoted_alnum.take() {
+            *near_dist = false;
             *terms += 1;
             if *terms > MAX_TERMS {
                 return Err(StorageError::InvalidQuery);
@@ -1420,6 +1434,137 @@ mod tests {
         db.merge_fts_segments(16).unwrap();
         assert!(matches!(
             db.merge_fts_segments(0),
+            Err(StorageError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            db.merge_fts_segments(1025),
+            Err(StorageError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            db.merge_fts_segments(-1),
+            Err(StorageError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn literal_search_limits_and_extra_schema_constraints() {
+        let mut db = StorageDb::open_in_memory().unwrap();
+        // 64 termos aceitos; 65 rejeitados; espaço gigante pré-trim rejeitado.
+        let q64 = vec!["ab"; 64].join(" ");
+        let q65 = vec!["ab"; 65].join(" ");
+        assert!(db.search_body_literal(&q64, 10).is_ok());
+        assert!(matches!(
+            db.search_body_literal(&q65, 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body_literal(&" ".repeat(MAX_QUERY_BYTES * 2 + 1), 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(db.search_body_literal("foo\"bar", 10).is_ok());
+
+        // Constraints extras em 001_init.sql:
+        db.conn()
+            .execute_batch(
+                "INSERT INTO drive_folders VALUES ('d1', NULL, 'D', 'D', 'USER', 1, 0);
+                 INSERT INTO files (id, parent_folder_id, relative_path, filename, extension, mime_type, size_bytes, local_sha256)
+                 VALUES ('f1', 'd1', 'D/a.md', 'a.md', 'md', 'text/markdown', 10, 'h1');
+                 INSERT INTO files (id, parent_folder_id, relative_path, filename, extension, mime_type, size_bytes, local_sha256)
+                 VALUES ('f2', 'd1', 'D/b.md', 'b.md', 'md', 'text/markdown', 10, 'h2');",
+            )
+            .unwrap();
+
+        // EDIT_VS_DELETE não pode ter conflict_file_id.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO conflicts (id, original_file_id, conflict_file_id, conflict_type, detected_at_ms)
+                 VALUES ('c_bad', 'f1', 'f2', 'EDIT_VS_DELETE', 1);",
+                [],
+            )
+            .is_err());
+
+        // reading_progress.percent fora de [0, 100].
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO reading_progress VALUES ('f1', 'p1', -1.0, 1, 'dev');",
+                [],
+            )
+            .is_err());
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO reading_progress VALUES ('f1', 'p1', 101.0, 1, 'dev');",
+                [],
+            )
+            .is_err());
+
+        // is_deleted = 0 com deleted_at_ms preenchido.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO files (id, parent_folder_id, relative_path, filename, extension, mime_type, size_bytes, local_sha256, is_deleted, deleted_at_ms)
+                 VALUES ('f_bad', 'd1', 'D/c.md', 'c.md', 'md', 'text/markdown', 10, 'h3', 0, 99);",
+                [],
+            )
+            .is_err());
+
+        // IN_FLIGHT sem claimed_at_ms na outbox.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO outbox (op, file_id, status, claimed_at_ms, created_at_ms)
+                 VALUES ('UPLOAD', 'f1', 'IN_FLIGHT', NULL, 1);",
+                [],
+            )
+            .is_err());
+
+        // INDEXING sem claimed_at_ms na index_queue.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO index_queue (file_id, content_sha256, status, claimed_at_ms, updated_at_ms)
+                 VALUES ('f1', 'h1', 'INDEXING', NULL, 1);",
+                [],
+            )
+            .is_err());
+
+        // sync_fts_meta rejeita filename divergente do basename.
+        db.conn()
+            .execute(
+                "UPDATE files SET filename = 'outro.md' WHERE id = 'f1';",
+                [],
+            )
+            .unwrap();
+        let f1_seq: i64 = db
+            .conn()
+            .query_row("SELECT seq FROM files WHERE id = 'f1';", [], |r| r.get(0))
+            .unwrap();
+        assert!(matches!(
+            db.sync_fts_meta(f1_seq),
+            Err(StorageError::InvariantViolation(_))
+        ));
+
+        // indexing.max_text_bytes inválido ("0" e "abc").
+        db.conn()
+            .execute(
+                "INSERT INTO app_settings (key, value) VALUES ('indexing.max_text_bytes', '0');",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            StorageDb::read_max_text_bytes(db.conn()),
+            Err(StorageError::InvalidArgument(_))
+        ));
+        db.conn()
+            .execute(
+                "UPDATE app_settings SET value = 'abc' WHERE key = 'indexing.max_text_bytes';",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            StorageDb::read_max_text_bytes(db.conn()),
             Err(StorageError::InvalidArgument(_))
         ));
     }
