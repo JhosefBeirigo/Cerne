@@ -4,6 +4,7 @@ members = [
     "crates/core-domain",
     "crates/storage-db",
     "crates/extractor-runtime",
+    "crates/vault-crypto",
 ]
 
 [workspace.package]
