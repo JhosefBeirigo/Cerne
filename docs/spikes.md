@@ -6,16 +6,16 @@ Registro vivo dos *spikes* técnicos exigidos pela Seção 10 de [arquitetura_bi
 
 | Ferramenta | Status | Observação |
 | :--- | :--- | :--- |
-| **Rust (`rustup`)** | Instalado | `stable-x86_64-unknown-linux-gnu` (`1.100.1`). Definir toolchain padrão (`rustup default stable`) ou usar `cargo +stable`. |
+| **Rust (`rustup`)** | Instalado | Toolchain funcional: `1.100.1-x86_64-unknown-linux-gnu` (usar `cargo +1.100.1-x86_64-unknown-linux-gnu`; o alias `stable` local está com manifesto ausente). |
 | **Node.js / npm** | Instalado | `v24.24.0` |
 | **Java** | Instalado | Temurin 17 |
-| **Android SDK** | Parcial | `/home/jhosef/Android/Sdk` possui `android-34` e `build-tools 34.0.0`. **Pendente:** instalar **NDK r28+** e `platforms/android-35` (para alinhamento ELF 16 KB). |
-| **`sqlite3` (Python)** | Verificado | SQLite `3.54.1` validou o DDL v3.5 (`auto_vacuum = 2`, `WAL`, FTS5 `merge` com `rank`, `ON UPDATE CASCADE`, `CHECK` exclusivo da `outbox`). |
+| **Android SDK** | Parcial | `$HOME/Android/Sdk` possui `android-34` e `build-tools 34.0.0`. **Pendente:** instalar **NDK r28+** e o `platform` correspondente ao `targetSdkVersion` vigente nas lojas (para alinhamento ELF 16 KB). |
+| **SQLite *bundled* (`rusqlite`)** | Verificado | `libsqlite3-sys 0.30.1` embute **SQLite `3.46.0`** com `-DSQLITE_ENABLE_FTS5` (acima do piso `≥ 3.43`). |
 
 ## Checklist de Spikes
 
 - [ ] **S1 — Build Tauri v2 Linux + Android (NDK r28+) + `rusqlite bundled`/FTS5 + `pdfium`**
-  - [x] **Linux `rusqlite` *bundled* (`0.32.1`, `libsqlite3-sys 0.30.1`) + FTS5 (`unicode61 remove_diacritics 2`)**: compilado sem warnings; `001_init.sql`, `auto_vacuum = 2 (INCREMENTAL)`, `WAL`, `snippet()`/`bm25()`, `merge` com coluna `rank`, `ON UPDATE CASCADE`, `CHECK` exclusivo da `outbox` e `claim` da `index_queue` validados em `cargo +1.100.1-x86_64-unknown-linux-gnu test --workspace` (7/7 testes OK).
+  - [x] **Linux `rusqlite` *bundled* (`0.32.1`, SQLite `3.46.0`) + FTS5 (`unicode61 remove_diacritics 2`)**: compilado sem warnings; validado com `cargo +1.100.1-x86_64-unknown-linux-gnu test --workspace` (10/10 testes OK) e `clippy --workspace --all-targets -- -D warnings`. Cobre: `001_init.sql`, `auto_vacuum = 2 (INCREMENTAL)` antes de `WAL`, `busy_timeout = 5000` primeiro, sonda `SQLITE_OPEN_READ_ONLY` + `open_immutable_if_clean` (URI percent-encoded com `#`/`%` e rejeição de `-wal` pendente), `sync_fts_meta` (verificado via `MATCH`), `complete_index_job` (cerca otimista + rollback + limpeza de NUL/STX/ETX), `fail_index_job` (`FAILED` em `MAX_INDEX_ATTEMPTS`), `search_body` (sem alias misturado, `limit`, `validate_fts_query`, `SQLITE_CORRUPT` preservado), `merge` (`pages: i32` + coluna `rank`), `ON UPDATE CASCADE` (incl. `outbox.folder_id`), `CHECK` exclusivo da `outbox` e `claim_next_index_job`.
   - [ ] Android NDK r28+ + `pdfium` (`scripts/fetch-pdfium.sh`) + `readelf -l` (`0x4000` nas ABIs 64 bits `arm64-v8a` e `x86_64`) + `zipalign -c -P 16 -v 4` no APK final.
   - [ ] Medir espaço de endereçamento virtual (VA) real do `libpdfium.so` (PartitionAlloc).
   - [ ] Confirmar `PR_SET_DUMPABLE = 0` no Linux com `WebKitWebProcess`, `libsecret`, `xdg-open` e AppImage.

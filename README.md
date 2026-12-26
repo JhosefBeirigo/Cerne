@@ -32,7 +32,8 @@ O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em 
 | **Nuvem** | Google Drive API v3 (`drive.file`, `changes.list`, upload resumível, `keepRevisionForever` em `.md`) |
 
 ### Formatos Suportados
-- **Leitura/Edição nativa:** Markdown (`.md`), TXT, EPUB (sanitizado), PDF (com texto).
+- **Edição nativa:** Markdown (`.md`), TXT.
+- **Leitura nativa:** EPUB (sanitizado), PDF (com `PDF.js`).
 - **Indexação e abertura externa:** `.xlsx`, `.ods`, `.xls`, `.csv`, `.docx`, `.odt`.
 - **Opcional (Fase 5):** PDF escaneado via **Tesseract OCR** (feature Cargo `ocr`, desligada por padrão).
 
@@ -52,7 +53,7 @@ O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em 
 
 ---
 
-## Estrutura Planejada do Repositório
+## Estrutura Atual (Fase 0a)
 
 ```text
 cerne/

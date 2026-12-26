@@ -21,6 +21,8 @@ src-tauri/gen/android/.gradle/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+index_cache_pending/
 vault_state.enc
 vault_header.cache
 vault_staging/
