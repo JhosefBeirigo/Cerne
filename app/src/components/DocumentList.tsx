@@ -11,9 +11,68 @@ interface DocumentListProps {
 const FORMAT_BADGE: Record<LibraryDocument['format'], string> = {
   PDF: 'bg-warn-soft text-warn',
   EPUB: 'bg-accent-soft text-accent',
+  DOCX: 'bg-vault-soft text-vault',
   MD: 'bg-surface-hover text-ink-secondary',
   TXT: 'bg-surface-hover text-ink-muted',
 };
+
+const COVER_ACCENT: Record<LibraryDocument['format'], string> = {
+  PDF: 'from-warn/25 via-surface-card to-surface-panel',
+  EPUB: 'from-accent/25 via-surface-card to-surface-panel',
+  DOCX: 'from-vault/25 via-surface-card to-surface-panel',
+  MD: 'from-accent/15 via-surface-card to-surface-panel',
+  TXT: 'from-ink-muted/15 via-surface-card to-surface-panel',
+};
+
+function BookCover({ doc }: { doc: LibraryDocument }) {
+  if (doc.coverUrl) {
+    return (
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg border border-surface-border bg-surface-panel">
+        <img
+          src={doc.coverUrl}
+          alt={`Capa de ${doc.title}`}
+          className="h-full w-full object-cover"
+        />
+        {doc.zone === 'vault' && (
+          <span className="absolute right-2 top-2 rounded-full bg-black/60 p-1 text-vault backdrop-blur-sm">
+            <Lock className="h-3 w-3" />
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative flex aspect-[2/3] w-full flex-col justify-between overflow-hidden rounded-lg border border-surface-border bg-gradient-to-br p-3.5 ${COVER_ACCENT[doc.format]}`}
+    >
+      <div className="flex items-center justify-between gap-1">
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide ${FORMAT_BADGE[doc.format]}`}
+        >
+          {doc.format}
+        </span>
+        {doc.zone === 'vault' && <Lock className="h-3.5 w-3.5 text-vault" />}
+      </div>
+
+      <div className="my-auto py-2 text-center">
+        <div className="mx-auto mb-2 h-0.5 w-8 rounded-full bg-ink-muted/30" />
+        <p className="line-clamp-4 font-serif text-sm font-semibold leading-snug text-ink-primary">
+          {doc.title}
+        </p>
+        {doc.author && (
+          <p className="mt-1.5 line-clamp-1 text-[11px] text-ink-secondary">{doc.author}</p>
+        )}
+        <div className="mx-auto mt-2 h-0.5 w-8 rounded-full bg-ink-muted/30" />
+      </div>
+
+      <div className="flex items-center justify-between text-[10px] text-ink-muted">
+        <span>{doc.format === 'EPUB' ? 'Capa padrão' : 'Prévia'}</span>
+        {doc.conflict && <AlertTriangle className="h-3.5 w-3.5 text-warn" />}
+      </div>
+    </div>
+  );
+}
 
 export function DocumentList({ documents, selectedId, onSelect, viewMode }: DocumentListProps) {
   if (documents.length === 0) {
@@ -22,7 +81,7 @@ export function DocumentList({ documents, selectedId, onSelect, viewMode }: Docu
         <FileText className="mb-3 h-10 w-10 text-ink-muted opacity-50" />
         <p className="text-sm font-medium text-ink-primary">Nenhum documento encontrado</p>
         <p className="mt-1 text-xs text-ink-muted">
-          Tente ajustar o termo de busca ou importe um novo arquivo.
+          Tente ajustar a busca, o tipo selecionado ou crie uma nova nota.
         </p>
       </div>
     );
@@ -30,47 +89,42 @@ export function DocumentList({ documents, selectedId, onSelect, viewMode }: Docu
 
   if (viewMode === 'grid') {
     return (
-      <div className="grid grid-cols-1 gap-3 p-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-2 gap-4 p-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
         {documents.map((doc) => {
           const selected = doc.id === selectedId;
           return (
             <button
               key={doc.id}
               onClick={() => onSelect(doc.id)}
-              className={`flex flex-col rounded-xl border p-4 text-left transition ${
+              className={`flex flex-col rounded-xl border p-2.5 text-left transition ${
                 selected
-                  ? 'border-accent bg-accent-soft/40'
+                  ? 'border-accent bg-accent-soft/35 shadow-sm'
                   : 'border-surface-border bg-surface-card hover:bg-surface-hover'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${FORMAT_BADGE[doc.format]}`}>
-                  {doc.format}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {doc.zone === 'vault' && <Lock className="h-3.5 w-3.5 text-vault" />}
-                  {doc.conflict && <AlertTriangle className="h-3.5 w-3.5 text-warn" />}
-                  {doc.downloaded ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-accent" />
-                  ) : (
-                    <Cloud className="h-3.5 w-3.5 text-ink-muted" />
-                  )}
+              <BookCover doc={doc} />
+              <div className="mt-2.5 min-w-0 flex-1">
+                <h3 className="truncate text-xs font-semibold text-ink-primary">{doc.title}</h3>
+                <div className="mt-1 flex items-center justify-between text-[10px] text-ink-muted">
+                  <span>{formatBytes(doc.sizeBytes)}</span>
+                  <span className="flex items-center gap-1">
+                    {doc.downloaded ? (
+                      <CheckCircle2 className="h-3 w-3 text-accent" />
+                    ) : (
+                      <Cloud className="h-3 w-3 text-ink-muted" />
+                    )}
+                    {doc.readingPercent > 0 ? `${doc.readingPercent}%` : doc.updatedAt}
+                  </span>
                 </div>
+                {doc.readingPercent > 0 && (
+                  <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-border">
+                    <div
+                      className="h-full rounded-full bg-accent"
+                      style={{ width: `${doc.readingPercent}%` }}
+                    />
+                  </div>
+                )}
               </div>
-              <h3 className="mt-3 line-clamp-2 text-sm font-semibold text-ink-primary">{doc.title}</h3>
-              <p className="mt-1 truncate text-xs text-ink-muted">{doc.logicalPath}</p>
-              <div className="mt-4 flex items-center justify-between text-[11px] text-ink-muted">
-                <span>{formatBytes(doc.sizeBytes)}</span>
-                <span>{doc.updatedAt}</span>
-              </div>
-              {doc.readingPercent > 0 && (
-                <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-surface-border">
-                  <div
-                    className="h-full rounded-full bg-accent"
-                    style={{ width: `${doc.readingPercent}%` }}
-                  />
-                </div>
-              )}
             </button>
           );
         })}

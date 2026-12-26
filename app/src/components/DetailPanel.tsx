@@ -1,13 +1,44 @@
-import { AlertTriangle, BookOpen, Lock, Star, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Globe,
+  ImagePlus,
+  Lock,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useRef, type ChangeEvent } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
 
 interface DetailPanelProps {
   document: LibraryDocument;
   onClose: () => void;
   onToggleFavorite: (id: string) => void;
+  onUpdateCover: (id: string, coverUrl: string) => void;
 }
 
-export function DetailPanel({ document, onClose, onToggleFavorite }: DetailPanelProps) {
+export function DetailPanel({
+  document,
+  onClose,
+  onToggleFavorite,
+  onUpdateCover,
+}: DetailPanelProps) {
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const handleCoverFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateCover(document.id, reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
   return (
     <aside className="flex h-full w-80 shrink-0 flex-col border-l border-surface-border bg-surface-panel">
       <div className="flex items-center justify-between border-b border-surface-border px-4 py-3">
@@ -23,7 +54,17 @@ export function DetailPanel({ document, onClose, onToggleFavorite }: DetailPanel
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {document.coverUrl && (
+          <div className="mx-auto aspect-[2/3] w-32 overflow-hidden rounded-lg border border-surface-border shadow-sm">
+            <img
+              src={document.coverUrl}
+              alt={`Capa de ${document.title}`}
+              className="h-full w-full object-cover"
+            />
+          </div>
+        )}
+
         <div>
           <div className="flex items-center gap-2">
             <span className="rounded bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent">
@@ -36,9 +77,40 @@ export function DetailPanel({ document, onClose, onToggleFavorite }: DetailPanel
             )}
           </div>
           <h2 className="mt-2.5 text-base font-semibold text-ink-primary">{document.title}</h2>
+          {document.author && <p className="text-xs text-ink-secondary">{document.author}</p>}
           <p className="mt-1 break-all font-mono text-[11px] text-ink-muted">
             {document.logicalPath}
           </p>
+        </div>
+
+        {/* Ações de capa */}
+        <div className="flex gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            onChange={handleCoverFile}
+            className="hidden"
+          />
+          <button
+            onClick={() => fileRef.current?.click()}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            Definir capa
+          </button>
+          <button
+            onClick={() =>
+              window.alert(
+                'Quando conectado à internet no app Tauri, esta opção buscará capas (ex.: Open Library) mediante confirmação, preservando o modo offline-first.',
+              )
+            }
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+            title="Buscar capa online (futuro: Open Library)"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            Buscar capa
+          </button>
         </div>
 
         {document.conflict && (
@@ -57,7 +129,9 @@ export function DetailPanel({ document, onClose, onToggleFavorite }: DetailPanel
           <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             Pré-visualização
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-ink-secondary">{document.excerpt}</p>
+          <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-ink-secondary">
+            {document.excerpt}
+          </p>
         </div>
 
         <dl className="space-y-2 text-xs">
@@ -70,8 +144,12 @@ export function DetailPanel({ document, onClose, onToggleFavorite }: DetailPanel
             <dd className="font-medium text-ink-primary">{document.updatedAt}</dd>
           </div>
           <div className="flex justify-between">
-            <dt className="text-ink-muted">Progresso</dt>
-            <dd className="font-medium text-ink-primary">{document.readingPercent}%</dd>
+            <dt className="text-ink-muted">Página / Progresso</dt>
+            <dd className="font-medium text-ink-primary">
+              {document.currentPage && document.totalPages
+                ? `pág. ${document.currentPage}/${document.totalPages} (${document.readingPercent}%)`
+                : `${document.readingPercent}%`}
+            </dd>
           </div>
           <div className="flex justify-between">
             <dt className="text-ink-muted">Offline</dt>
