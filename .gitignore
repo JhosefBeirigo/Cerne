@@ -5,6 +5,7 @@
 # Node / Frontend
 node_modules/
 frontend/dist/
+app/dist/
 .vite/
 
 # Tauri / Android build artifacts

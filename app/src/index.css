@@ -1,0 +1,62 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f6f3ee;
+  --panel: #efeae2;
+  --card: #ffffff;
+  --hover: #e7e1d6;
+  --border: #ddd5c7;
+  --ink-primary: #1f1c18;
+  --ink-secondary: #534b42;
+  --ink-muted: #7c7266;
+  --accent: #2c5e4f;
+  --accent-soft: #e0ece8;
+  --accent-ink: #ffffff;
+  --vault: #8f5b1e;
+  --vault-soft: #f5ebd8;
+  --warn: #b34233;
+  --warn-soft: #f9e4e1;
+}
+
+.dark {
+  --bg: #141312;
+  --panel: #1b1917;
+  --card: #211f1c;
+  --hover: #2a2723;
+  --border: #322e29;
+  --ink-primary: #f1ede6;
+  --ink-secondary: #b9b1a5;
+  --ink-muted: #847c71;
+  --accent: #5aa38c;
+  --accent-soft: #1d312b;
+  --accent-ink: #0f1714;
+  --vault: #d49b4b;
+  --vault-soft: #2e2416;
+  --warn: #e07263;
+  --warn-soft: #331e1b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
