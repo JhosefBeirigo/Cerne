@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-domain",
+    "crates/storage-db",
+    "crates/extractor-runtime",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/JhosefBeirigo/Cerne"
+
+[workspace.lints.rust]
+unsafe_code = "deny"

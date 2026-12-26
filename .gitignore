@@ -1,0 +1,39 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+.vite/
+
+# Tauri / Android build artifacts
+src-tauri/target/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/.gradle/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Local databases, caches and secrets
+*.db
+*.db-wal
+*.db-shm
+vault_state.enc
+vault_header.cache
+vault_staging/
+vault_tmp/
+.env
+.env.*
+
+# Downloaded native binaries (verified via lockfiles)
+pdfium/
+tessdata/
+
+# OS / Editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
