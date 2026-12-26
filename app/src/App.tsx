@@ -1,6 +1,19 @@
-import { CloudOff, FilePlus2, LayoutGrid, List, RefreshCw, Search, Sparkles, Upload } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  CloudOff,
+  FilePlus2,
+  LayoutGrid,
+  List,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AutoOrganizeModal } from './components/AutoOrganizeModal';
+import { CommandPalette } from './components/CommandPalette';
+import { ContextMenu } from './components/ContextMenu';
 import { DetailPanel } from './components/DetailPanel';
 import { DocumentList } from './components/DocumentList';
 import { NewNoteModal } from './components/NewNoteModal';
@@ -29,6 +42,15 @@ function loadSavedTheme(): ThemeId {
   return 'cerne-dark';
 }
 
+function formatFromFilename(name: string): DocFormat {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'PDF';
+  if (lower.endsWith('.epub')) return 'EPUB';
+  if (lower.endsWith('.docx')) return 'DOCX';
+  if (lower.endsWith('.md')) return 'MD';
+  return 'TXT';
+}
+
 export function App() {
   const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
   const [documents, setDocuments] = useState<LibraryDocument[]>(INITIAL_DOCUMENTS);
@@ -41,6 +63,14 @@ export function App() {
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [autoOrgOpen, setAutoOrgOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [continueOpen, setContinueOpen] = useState(true);
+  const [fileDropActive, setFileDropActive] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    doc: LibraryDocument;
+  } | null>(null);
   const [rules, setRules] = useState<AutoRule[]>(DEFAULT_AUTO_RULES);
   const [undoSnapshot, setUndoSnapshot] = useState<{
     folders: FolderItem[];
@@ -63,15 +93,23 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        searchRef.current?.focus();
+        setPaletteOpen((open) => !open);
       }
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !paletteOpen) {
         setSelectedId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [paletteOpen]);
+
+  const continueReadingDocs = useMemo(
+    () =>
+      documents
+        .filter((d) => d.zone === 'public' && d.readingPercent > 0 && d.readingPercent < 100)
+        .slice(0, 3),
+    [documents],
+  );
 
   const filteredDocuments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -170,6 +208,66 @@ export function App() {
     }
   };
 
+  const handleMoveDocument = (docId: string, folderId: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    if (!target) return;
+    setDocuments((prev) =>
+      prev.map((d) => {
+        if (d.id !== docId) return d;
+        const filename = d.logicalPath.split('/').pop() ?? d.logicalPath;
+        return {
+          ...d,
+          zone: target.zone,
+          folder: folderId,
+          logicalPath: `${target.name}/${filename}`,
+        };
+      }),
+    );
+  };
+
+  const handleRenameDocument = (docId: string) => {
+    const doc = documents.find((d) => d.id === docId);
+    if (!doc) return;
+    const next = window.prompt('Novo título:', doc.title)?.trim();
+    if (!next) return;
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, title: next } : d)),
+    );
+  };
+
+  const handleDeleteDocument = (docId: string) => {
+    setDocuments((prev) => prev.filter((d) => d.id !== docId));
+    if (selectedId === docId) setSelectedId(null);
+  };
+
+  const handleImportFiles = (fileList: FileList) => {
+    const targetFolder =
+      activeFilter.kind === 'folder'
+        ? folders.find((f) => f.id === activeFilter.folderId)
+        : folders.find((f) => f.id === 'livros') ?? folders[0];
+    if (!targetFolder) return;
+
+    const imported: LibraryDocument[] = Array.from(fileList).map((file, idx) => {
+      const format = formatFromFilename(file.name);
+      const title = file.name.replace(/\.[^.]+$/, '');
+      return {
+        id: `imp-${Date.now()}-${idx}`,
+        zone: targetFolder.zone,
+        title,
+        logicalPath: `${targetFolder.name}/${file.name}`,
+        folder: targetFolder.id,
+        format,
+        sizeBytes: file.size,
+        updatedAt: 'Agora',
+        readingPercent: 0,
+        downloaded: true,
+        excerpt: `Arquivo importado localmente (${file.name}). Pronto para indexação FTS5 quando conectado ao Tauri.`,
+      };
+    });
+    setDocuments((prev) => [...imported, ...prev]);
+    if (imported[0]) setSelectedId(imported[0].id);
+  };
+
   const handleCreateNote = (payload: {
     title: string;
     content: string;
@@ -197,7 +295,7 @@ export function App() {
 
   const handleApplyMoves = (moves: MoveSuggestion[]) => {
     setUndoSnapshot({ folders, documents });
-    let nextFolders = [...folders];
+    const nextFolders = [...folders];
     for (const move of moves) {
       if (!nextFolders.some((f) => f.id === move.toFolderId)) {
         nextFolders.push({ id: move.toFolderId, name: move.toFolderName, zone: 'public' });
@@ -264,9 +362,39 @@ export function App() {
   };
 
   const defaultNoteFolder = activeFilter.kind === 'folder' ? activeFilter.folderId : 'notas';
+  const showContinueShelf =
+    activeFilter.kind === 'all' && !searchQuery.trim() && continueReadingDocs.length > 0;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-surface-bg text-ink-primary">
+    <div
+      className="relative flex h-screen w-screen overflow-hidden bg-surface-bg text-ink-primary"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          setFileDropActive(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setFileDropActive(false);
+      }}
+      onDrop={(e) => {
+        setFileDropActive(false);
+        if (e.dataTransfer.files?.length > 0) {
+          e.preventDefault();
+          handleImportFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {fileDropActive && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm">
+          <div className="rounded-2xl border-2 border-dashed border-accent bg-surface-card px-10 py-8 text-center shadow-2xl">
+            <Upload className="mx-auto mb-2 h-8 w-8 text-accent" />
+            <p className="text-sm font-semibold text-ink-primary">Solte para importar no Cerne</p>
+            <p className="mt-1 text-xs text-ink-muted">PDF, EPUB, DOCX, MD ou TXT</p>
+          </div>
+        </div>
+      )}
+
       <Sidebar
         folders={folders}
         documents={documents}
@@ -278,6 +406,7 @@ export function App() {
         onCreateFolder={handleCreateFolder}
         onRenameFolder={handleRenameFolder}
         onDeleteFolder={handleDeleteFolder}
+        onDropDocumentOnFolder={handleMoveDocument}
         syncState={syncState}
         onToggleSync={handleToggleSync}
         theme={theme}
@@ -296,7 +425,13 @@ export function App() {
               placeholder="Buscar..."
               className="w-full bg-transparent text-sm text-ink-primary outline-none placeholder:text-ink-muted"
             />
-            <kbd className="hidden text-[10px] text-ink-muted sm:inline">⌘K</kbd>
+            <button
+              onClick={() => setPaletteOpen(true)}
+              className="hidden rounded px-1.5 py-0.5 text-[10px] text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary sm:inline"
+              title="Abrir paleta de comandos"
+            >
+              ⌘K
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -316,13 +451,23 @@ export function App() {
               <Sparkles className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Organizar</span>
             </button>
-            <button
-              className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
+            <label
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
               title="Importar arquivo"
             >
               <Upload className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Importar</span>
-            </button>
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.epub,.docx,.md,.txt"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) handleImportFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
           </div>
         </header>
 
@@ -386,10 +531,54 @@ export function App() {
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto">
+          {showContinueShelf && (
+            <section className="border-b border-surface-border/60 px-6 py-4">
+              <button
+                onClick={() => setContinueOpen((o) => !o)}
+                className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-ink-muted transition hover:text-ink-primary"
+              >
+                {continueOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+                Continuar lendo
+              </button>
+              {continueOpen && (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {continueReadingDocs.map((doc) => (
+                    <button
+                      key={doc.id}
+                      onClick={() => setSelectedId(doc.id)}
+                      className="flex flex-col justify-between rounded-xl border border-surface-border/80 bg-surface-card p-3 text-left transition hover:border-accent/50 hover:bg-surface-hover/50"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold tracking-wider text-ink-muted">
+                          {doc.format}
+                        </span>
+                        <span className="text-[10px] text-accent">{doc.readingPercent}%</span>
+                      </div>
+                      <p className="mt-1.5 truncate text-xs font-medium text-ink-primary">
+                        {doc.title}
+                      </p>
+                      <div className="mt-2 h-0.5 w-full overflow-hidden rounded-full bg-surface-border">
+                        <div
+                          className="h-full rounded-full bg-accent"
+                          style={{ width: `${doc.readingPercent}%` }}
+                        />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           <DocumentList
             documents={filteredDocuments}
             selectedId={selectedId}
             onSelect={setSelectedId}
+            onContextMenu={(e, doc) => setContextMenu({ x: e.clientX, y: e.clientY, doc })}
             viewMode={viewMode}
           />
         </div>
@@ -403,6 +592,40 @@ export function App() {
           onUpdateCover={handleUpdateCover}
         />
       )}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          document={contextMenu.doc}
+          folders={folders}
+          onClose={() => setContextMenu(null)}
+          onOpen={setSelectedId}
+          onToggleFavorite={handleToggleFavorite}
+          onRename={handleRenameDocument}
+          onMove={handleMoveDocument}
+          onDelete={handleDeleteDocument}
+        />
+      )}
+
+      <CommandPalette
+        open={paletteOpen}
+        documents={documents}
+        vaultUnlocked={vaultUnlocked}
+        onClose={() => setPaletteOpen(false)}
+        onSelectDoc={setSelectedId}
+        onNewNote={() => setNewNoteOpen(true)}
+        onOpenAutoOrg={() => setAutoOrgOpen(true)}
+        onToggleVault={() => {
+          if (vaultUnlocked) {
+            handleLockVault();
+          } else {
+            setVaultModalOpen(true);
+          }
+        }}
+        onToggleView={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
+        onChangeTheme={setTheme}
+      />
 
       <VaultUnlockModal
         open={vaultModalOpen}

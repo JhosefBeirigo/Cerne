@@ -5,6 +5,7 @@ interface DocumentListProps {
   documents: LibraryDocument[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onContextMenu: (e: React.MouseEvent, doc: LibraryDocument) => void;
   viewMode: 'list' | 'grid';
 }
 
@@ -63,7 +64,13 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
   );
 }
 
-export function DocumentList({ documents, selectedId, onSelect, viewMode }: DocumentListProps) {
+export function DocumentList({
+  documents,
+  selectedId,
+  onSelect,
+  onContextMenu,
+  viewMode,
+}: DocumentListProps) {
   if (documents.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-12 text-center">
@@ -81,6 +88,15 @@ export function DocumentList({ documents, selectedId, onSelect, viewMode }: Docu
           return (
             <button
               key={doc.id}
+              draggable
+              onDragStart={(e) => {
+                e.dataTransfer.setData('application/x-cerne-doc', doc.id);
+                e.dataTransfer.effectAllowed = 'move';
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                onContextMenu(e, doc);
+              }}
               onClick={() => onSelect(doc.id)}
               className={`group flex flex-col rounded-xl p-1.5 text-left transition ${
                 selected ? 'ring-2 ring-accent/70' : 'hover:bg-surface-hover/60'
@@ -104,6 +120,15 @@ export function DocumentList({ documents, selectedId, onSelect, viewMode }: Docu
         return (
           <button
             key={doc.id}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData('application/x-cerne-doc', doc.id);
+              e.dataTransfer.effectAllowed = 'move';
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onContextMenu(e, doc);
+            }}
             onClick={() => onSelect(doc.id)}
             className={`flex w-full items-center gap-4 px-6 py-3 text-left transition ${
               selected ? 'bg-accent-soft/45' : 'hover:bg-surface-hover/60'

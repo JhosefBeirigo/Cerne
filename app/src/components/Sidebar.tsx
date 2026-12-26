@@ -44,6 +44,7 @@ interface SidebarProps {
   onCreateFolder: (zone: 'public' | 'vault') => void;
   onRenameFolder: (id: string, name: string) => void;
   onDeleteFolder: (id: string) => void;
+  onDropDocumentOnFolder: (docId: string, folderId: string) => void;
   syncState: SyncState;
   onToggleSync: () => void;
   theme: ThemeId;
@@ -61,6 +62,7 @@ export function Sidebar({
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
+  onDropDocumentOnFolder,
   syncState,
   onToggleSync,
   theme,
@@ -69,6 +71,7 @@ export function Sidebar({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [themeOpen, setThemeOpen] = useState(false);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
 
   const publicDocs = documents.filter((d) => d.zone === 'public');
   const publicFolders = folders.filter((f) => f.zone === 'public');
@@ -127,8 +130,31 @@ export function Sidebar({
       );
     }
 
+    const isDragOver = dragOverFolderId === folder.id;
     return (
-      <div key={folder.id} className="group flex items-center gap-0.5">
+      <div
+        key={folder.id}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('application/x-cerne-doc')) {
+            e.preventDefault();
+            setDragOverFolderId(folder.id);
+          }
+        }}
+        onDragLeave={() => {
+          if (dragOverFolderId === folder.id) setDragOverFolderId(null);
+        }}
+        onDrop={(e) => {
+          const docId = e.dataTransfer.getData('application/x-cerne-doc');
+          setDragOverFolderId(null);
+          if (docId) {
+            e.preventDefault();
+            onDropDocumentOnFolder(docId, folder.id);
+          }
+        }}
+        className={`group flex items-center gap-0.5 rounded-lg transition ${
+          isDragOver ? 'ring-2 ring-accent bg-accent-soft/50' : ''
+        }`}
+      >
         <button
           className={`${navBtn(isSelected({ kind: 'folder', folderId: folder.id }))} min-w-0 flex-1`}
           onClick={() => onSelectFilter({ kind: 'folder', folderId: folder.id })}
