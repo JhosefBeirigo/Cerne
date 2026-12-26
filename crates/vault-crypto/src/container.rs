@@ -8,9 +8,9 @@
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use rand::RngCore;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
-use crate::{VaultCryptoError, derive_staging_key};
+use crate::{Dek, VaultCryptoError, derive_staging_key};
 
 pub const CONTAINER_HEADER_LEN: usize = 64;
 pub const CONTAINER_FORMAT_VERSION: u16 = 1;
@@ -18,8 +18,15 @@ pub const DEFAULT_CHUNK_SIZE: u32 = 65_536;
 pub const POLY1305_TAG_LEN: usize = 16;
 pub const MIN_PLAINTEXT_LEN: u64 = 4_096;
 pub const CHUNK_STRIDE: usize = DEFAULT_CHUNK_SIZE as usize + POLY1305_TAG_LEN; // 65 552 B
-pub const MIN_CONTAINER_LEN: usize = CONTAINER_HEADER_LEN + MIN_PLAINTEXT_LEN as usize + POLY1305_TAG_LEN; // 4 176 B
+pub const MIN_CONTAINER_LEN: usize =
+    CONTAINER_HEADER_LEN + MIN_PLAINTEXT_LEN as usize + POLY1305_TAG_LEN; // 4 176 B
 const DEK_ID_V1: u32 = 1;
+
+/// Tetos da Seção 7.5 para `Catalog` e `Reading`.
+pub const CATALOG_MAX_PLAINTEXT_LEN: u64 = 30 * 1024 * 1024;
+pub const CATALOG_MAX_ENCRYPTED_LEN: usize = 32 * 1024 * 1024 + 16 * 1024;
+pub const READING_MAX_PLAINTEXT_LEN: u64 = (38 * 1024 * 1024) / 10; // ~3,8 MiB
+pub const READING_MAX_ENCRYPTED_LEN: usize = 4 * 1024 * 1024 + 4 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -49,6 +56,37 @@ impl ContainerKind {
             other => Err(VaultCryptoError::InvalidContainerKind(other)),
         }
     }
+
+    fn check_plaintext_limit(self, content_len: u64) -> Result<(), VaultCryptoError> {
+        match self {
+            Self::Catalog if content_len > CATALOG_MAX_PLAINTEXT_LEN => {
+                Err(VaultCryptoError::ContainerTooLarge)
+            }
+            Self::Reading if content_len > READING_MAX_PLAINTEXT_LEN => {
+                Err(VaultCryptoError::ContainerTooLarge)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_encrypted_limit(self, encrypted_len: usize) -> Result<(), VaultCryptoError> {
+        match self {
+            Self::Catalog if encrypted_len > CATALOG_MAX_ENCRYPTED_LEN => {
+                Err(VaultCryptoError::ContainerTooLarge)
+            }
+            Self::Reading if encrypted_len > READING_MAX_ENCRYPTED_LEN => {
+                Err(VaultCryptoError::ContainerTooLarge)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_seq(self, seq: u64) -> Result<(), VaultCryptoError> {
+        match self {
+            Self::Blob | Self::Staging if seq != 0 => Err(VaultCryptoError::InvalidSequence(seq)),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Cabeçalho fixo de 64 bytes do contêiner STREAM.
@@ -65,10 +103,15 @@ pub struct ContainerHeader {
 }
 
 impl ContainerHeader {
-    pub fn new_random(kind: ContainerKind, object_id: [u8; 16], seq: u64) -> Self {
+    pub fn new_random(
+        kind: ContainerKind,
+        object_id: [u8; 16],
+        seq: u64,
+    ) -> Result<Self, VaultCryptoError> {
+        kind.check_seq(seq)?;
         let mut nonce_base = [0u8; 24];
         rand::rngs::OsRng.fill_bytes(&mut nonce_base);
-        Self {
+        Ok(Self {
             kind,
             format_version: CONTAINER_FORMAT_VERSION,
             flags: 0,
@@ -77,7 +120,7 @@ impl ContainerHeader {
             nonce_base,
             object_id,
             seq,
-        }
+        })
     }
 
     pub fn to_bytes(&self) -> [u8; CONTAINER_HEADER_LEN] {
@@ -94,7 +137,7 @@ impl ContainerHeader {
         out
     }
 
-    /// Valida `magic`, `kind`, `format_version`, `flags`, `dek_id` e `chunk_size` **antes de alocar**.
+    /// Valida `magic`, `kind`, `format_version`, `flags`, `dek_id`, `chunk_size` e `seq` **antes de alocar**.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, VaultCryptoError> {
         if bytes.len() < CONTAINER_HEADER_LEN {
             return Err(VaultCryptoError::InvalidHeaderLength(bytes.len()));
@@ -125,6 +168,7 @@ impl ContainerHeader {
         let mut object_id = [0u8; 16];
         object_id.copy_from_slice(&bytes[40..56]);
         let seq = u64::from_le_bytes(bytes[56..64].try_into().unwrap());
+        kind.check_seq(seq)?;
 
         Ok(Self {
             kind,
@@ -140,15 +184,17 @@ impl ContainerHeader {
 }
 
 /// Cálculo Padmé puro (`e = floor(log2(L))`, `s = floor(log2(e)) + 1`, `lastBits = e - s`).
-pub fn padme_len(len: u64) -> u64 {
+/// Retorna `Err(Overflow)` se o arredondamento exceder `u64::MAX`.
+pub fn padme_len(len: u64) -> Result<u64, VaultCryptoError> {
     if len <= 1 {
-        return len;
+        return Ok(len);
     }
     let e = 63 - len.leading_zeros();
     let s = 32 - e.leading_zeros();
     let last_bits = e - s;
     let bit_mask = (1u64 << last_bits) - 1;
-    (len.saturating_add(bit_mask)) & !bit_mask
+    let rounded = len.checked_add(bit_mask).ok_or(VaultCryptoError::Overflow)?;
+    Ok(rounded & !bit_mask)
 }
 
 /// Tamanho do plaintext lógico preenchido: `max(Padmé(8 + content_len), 4096)`.
@@ -156,28 +202,25 @@ pub fn padded_plaintext_len(content_len: u64) -> Result<u64, VaultCryptoError> {
     let raw = content_len
         .checked_add(8)
         .ok_or(VaultCryptoError::Overflow)?;
-    Ok(padme_len(raw).max(MIN_PLAINTEXT_LEN))
+    Ok(padme_len(raw)?.max(MIN_PLAINTEXT_LEN))
 }
 
 fn derive_file_key(
-    dek: &[u8; 32],
+    dek: &Dek,
     header: &ContainerHeader,
     header_bytes: &[u8; CONTAINER_HEADER_LEN],
-) -> zeroize::Zeroizing<[u8; 32]> {
-    let (base_key, ctx) = if header.kind == ContainerKind::Staging {
-        (derive_staging_key(dek), "cerne-vault-staging-container-v1")
+) -> Zeroizing<[u8; 32]> {
+    let mut material = Zeroizing::new([0u8; 32 + CONTAINER_HEADER_LEN]);
+    let ctx = if header.kind == ContainerKind::Staging {
+        let staging_key = derive_staging_key(dek);
+        material[..32].copy_from_slice(staging_key.as_bytes());
+        "cerne-vault-staging-container-v1"
     } else {
-        (
-            zeroize::Zeroizing::new(*dek),
-            "cerne-vault-container-v1",
-        )
+        material[..32].copy_from_slice(dek.as_bytes());
+        "cerne-vault-container-v1"
     };
-    let mut material = [0u8; 32 + CONTAINER_HEADER_LEN];
-    material[..32].copy_from_slice(base_key.as_ref());
     material[32..].copy_from_slice(header_bytes);
-    let out = zeroize::Zeroizing::new(blake3::derive_key(ctx, &material));
-    material.zeroize();
-    out
+    Zeroizing::new(blake3::derive_key(ctx, material.as_ref()))
 }
 
 fn chunk_nonce(nonce_base: &[u8; 24], index: u64) -> [u8; 24] {
@@ -210,13 +253,11 @@ fn container_geometry(total_bytes: usize) -> Result<(u64, usize), VaultCryptoErr
     let full_chunks = body / CHUNK_STRIDE;
     let rem = body % CHUNK_STRIDE;
     if rem == 0 {
-        // Todos os chunks têm tamanho cheio (65 536 B plaintext + 16 B tag).
         let pt_len = (full_chunks as u64)
             .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
             .ok_or(VaultCryptoError::Overflow)?;
         Ok((pt_len, full_chunks))
     } else {
-        // Último chunk precisa ter pelo menos 1 B de plaintext + 16 B de tag.
         if rem < 1 + POLY1305_TAG_LEN {
             return Err(VaultCryptoError::InvalidContainerGeometry);
         }
@@ -228,29 +269,60 @@ fn container_geometry(total_bytes: usize) -> Result<(u64, usize), VaultCryptoErr
     }
 }
 
+/// Garante que todos os bytes de padding contidos neste chunk são zero.
+fn verify_chunk_padding(
+    chunk: &[u8],
+    chunk_index: usize,
+    total_needed: u64,
+) -> Result<(), VaultCryptoError> {
+    let chunk_start = (chunk_index as u64)
+        .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
+        .ok_or(VaultCryptoError::Overflow)?;
+    let chunk_end = chunk_start
+        .checked_add(chunk.len() as u64)
+        .ok_or(VaultCryptoError::Overflow)?;
+    if chunk_end <= total_needed {
+        return Ok(());
+    }
+    let pad_offset = total_needed.saturating_sub(chunk_start) as usize;
+    if chunk[pad_offset..].iter().any(|&b| b != 0) {
+        return Err(VaultCryptoError::InvalidPadding);
+    }
+    Ok(())
+}
+
 /// Cifra `plaintext` em um novo contêiner STREAM com `nonce_base` aleatório fresco.
 pub fn encrypt_container(
-    dek: &[u8; 32],
+    dek: &Dek,
     kind: ContainerKind,
     object_id: [u8; 16],
     seq: u64,
     plaintext: &[u8],
 ) -> Result<(ContainerHeader, Vec<u8>), VaultCryptoError> {
-    let header = ContainerHeader::new_random(kind, object_id, seq);
+    let content_len = plaintext.len() as u64;
+    kind.check_plaintext_limit(content_len)?;
+    let header = ContainerHeader::new_random(kind, object_id, seq)?;
+
+    let padded_u64 = padded_plaintext_len(content_len)?;
+    let padded_len = usize::try_from(padded_u64).map_err(|_| VaultCryptoError::Overflow)?;
+    let chunk_size = DEFAULT_CHUNK_SIZE as usize;
+    let chunk_count = padded_len.div_ceil(chunk_size);
+    let total_out = chunk_count
+        .checked_mul(POLY1305_TAG_LEN)
+        .and_then(|tags| tags.checked_add(padded_len))
+        .and_then(|n| n.checked_add(CONTAINER_HEADER_LEN))
+        .ok_or(VaultCryptoError::Overflow)?;
+    kind.check_encrypted_limit(total_out)?;
+
     let header_bytes = header.to_bytes();
     let file_key = derive_file_key(dek, &header, &header_bytes);
     let cipher = XChaCha20Poly1305::new(file_key.as_ref().into());
 
-    let content_len = plaintext.len() as u64;
-    let padded_len = padded_plaintext_len(content_len)? as usize;
-
-    let mut logical = vec![0u8; padded_len];
+    let mut logical = Zeroizing::new(vec![0u8; padded_len]);
     logical[0..8].copy_from_slice(&content_len.to_le_bytes());
     logical[8..8 + plaintext.len()].copy_from_slice(plaintext);
 
-    let chunk_size = DEFAULT_CHUNK_SIZE as usize;
-    let chunk_count = logical.len().div_ceil(chunk_size);
-    let mut out = Vec::with_capacity(CONTAINER_HEADER_LEN + logical.len() + chunk_count * POLY1305_TAG_LEN);
+    let mut out = Vec::with_capacity(total_out);
     out.extend_from_slice(&header_bytes);
 
     for (idx, chunk) in logical.chunks(chunk_size).enumerate() {
@@ -258,11 +330,16 @@ pub fn encrypt_container(
         let nonce = chunk_nonce(&header.nonce_base, idx as u64);
         let aad = chunk_aad(&header_bytes, idx as u64, is_final);
         let ct = cipher
-            .encrypt(XNonce::from_slice(&nonce), Payload { msg: chunk, aad: &aad })
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: chunk,
+                    aad: &aad,
+                },
+            )
             .map_err(|_| VaultCryptoError::AuthenticationFailed)?;
         out.extend_from_slice(&ct);
     }
-    logical.zeroize();
     Ok((header, out))
 }
 
@@ -273,7 +350,7 @@ fn decrypt_chunk(
     container: &[u8],
     chunk_index: usize,
     chunk_count: usize,
-) -> Result<Vec<u8>, VaultCryptoError> {
+) -> Result<Zeroizing<Vec<u8>>, VaultCryptoError> {
     let start = CONTAINER_HEADER_LEN + chunk_index * CHUNK_STRIDE;
     let is_final = chunk_index + 1 == chunk_count;
     let end = if is_final {
@@ -291,128 +368,136 @@ fn decrypt_chunk(
                 aad: &aad,
             },
         )
+        .map(Zeroizing::new)
         .map_err(|_| VaultCryptoError::AuthenticationFailed)
 }
 
-/// Decifra integralmente um contêiner, conferindo `object_id`, geometria, `content_len`,
-/// `Padmé` exato, zeros de padding e ausência de bytes extras após `is_final`.
-pub fn decrypt_container(
-    dek: &[u8; 32],
+fn parse_and_validate_header(
+    expected_kind: ContainerKind,
     expected_object_id: &[u8; 16],
     container: &[u8],
-) -> Result<(ContainerHeader, Vec<u8>), VaultCryptoError> {
+) -> Result<(ContainerHeader, [u8; CONTAINER_HEADER_LEN], u64, usize), VaultCryptoError> {
     let header = ContainerHeader::from_bytes(container)?;
+    if header.kind != expected_kind {
+        return Err(VaultCryptoError::KindMismatch {
+            expected: expected_kind,
+            found: header.kind,
+        });
+    }
     if &header.object_id != expected_object_id {
         return Err(VaultCryptoError::ObjectIdMismatch);
     }
+    header.kind.check_encrypted_limit(container.len())?;
     let (logical_len, chunk_count) = container_geometry(container.len())?;
     let header_bytes = header.to_bytes();
+    Ok((header, header_bytes, logical_len, chunk_count))
+}
+
+fn validate_content_len(
+    kind: ContainerKind,
+    chunk0: &[u8],
+    logical_len: u64,
+) -> Result<(u64, u64), VaultCryptoError> {
+    let content_len = u64::from_le_bytes(chunk0[0..8].try_into().unwrap());
+    kind.check_plaintext_limit(content_len)?;
+    let total_needed = content_len
+        .checked_add(8)
+        .ok_or(VaultCryptoError::Overflow)?;
+    if total_needed > logical_len || padded_plaintext_len(content_len)? != logical_len {
+        return Err(VaultCryptoError::InvalidPadding);
+    }
+    Ok((content_len, total_needed))
+}
+
+/// Decifra integralmente um contêiner, conferindo `kind`, `object_id`, limites, geometria,
+/// `content_len` (antes de alocar o buffer completo), `Padmé` exato e zeros de padding em cada chunk.
+pub fn decrypt_container(
+    dek: &Dek,
+    expected_kind: ContainerKind,
+    expected_object_id: &[u8; 16],
+    container: &[u8],
+) -> Result<(ContainerHeader, Zeroizing<Vec<u8>>), VaultCryptoError> {
+    let (header, header_bytes, logical_len, chunk_count) =
+        parse_and_validate_header(expected_kind, expected_object_id, container)?;
     let file_key = derive_file_key(dek, &header, &header_bytes);
     let cipher = XChaCha20Poly1305::new(file_key.as_ref().into());
 
-    let mut logical = Vec::with_capacity(logical_len as usize);
-    for idx in 0..chunk_count {
-        let mut pt = decrypt_chunk(&cipher, &header, &header_bytes, container, idx, chunk_count)?;
-        logical.extend_from_slice(&pt);
-        pt.zeroize();
-    }
+    // Autentica o chunk 0 e valida content_len/Padmé antes de alocar o restante.
+    let chunk0 = decrypt_chunk(&cipher, &header, &header_bytes, container, 0, chunk_count)?;
+    let (content_len, total_needed) = validate_content_len(header.kind, &chunk0, logical_len)?;
+    verify_chunk_padding(&chunk0, 0, total_needed)?;
 
-    let content_len = u64::from_le_bytes(logical[0..8].try_into().unwrap());
-    let total_needed = match content_len.checked_add(8) {
-        Some(n) => n,
-        None => {
-            logical.zeroize();
-            return Err(VaultCryptoError::Overflow);
+    let content_cap = usize::try_from(content_len).map_err(|_| VaultCryptoError::Overflow)?;
+    let mut content = Zeroizing::new(Vec::with_capacity(content_cap));
+    let c0_end = (total_needed as usize).min(chunk0.len());
+    content.extend_from_slice(&chunk0[8..c0_end]);
+
+    for idx in 1..chunk_count {
+        let pt = decrypt_chunk(&cipher, &header, &header_bytes, container, idx, chunk_count)?;
+        verify_chunk_padding(&pt, idx, total_needed)?;
+        let chunk_start = (idx as u64)
+            .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
+            .ok_or(VaultCryptoError::Overflow)?;
+        if chunk_start < total_needed {
+            let take = (total_needed - chunk_start).min(pt.len() as u64) as usize;
+            content.extend_from_slice(&pt[..take]);
         }
-    };
-    if total_needed > logical_len || padded_plaintext_len(content_len)? != logical_len {
-        logical.zeroize();
-        return Err(VaultCryptoError::InvalidPadding);
-    }
-    if logical[total_needed as usize..].iter().any(|&b| b != 0) {
-        logical.zeroize();
-        return Err(VaultCryptoError::InvalidPadding);
     }
 
-    let content = logical[8..total_needed as usize].to_vec();
-    logical.zeroize();
     Ok((header, content))
 }
 
 /// Leitura aleatória `[begin, end)` autenticando apenas os chunks tocados (e o chunk 0 para `content_len`).
+/// Confere `kind`, `object_id`, limites, `Padmé` exato e zeros de padding em todo chunk decifrado.
 pub fn read_plaintext_range(
-    dek: &[u8; 32],
+    dek: &Dek,
+    expected_kind: ContainerKind,
     expected_object_id: &[u8; 16],
     container: &[u8],
     begin: u64,
     end: u64,
-) -> Result<Vec<u8>, VaultCryptoError> {
+) -> Result<(ContainerHeader, Zeroizing<Vec<u8>>), VaultCryptoError> {
     if begin > end {
         return Err(VaultCryptoError::RangeOutOfBounds);
     }
-    let header = ContainerHeader::from_bytes(container)?;
-    if &header.object_id != expected_object_id {
-        return Err(VaultCryptoError::ObjectIdMismatch);
-    }
-    let (logical_len, chunk_count) = container_geometry(container.len())?;
-    let header_bytes = header.to_bytes();
+    let (header, header_bytes, logical_len, chunk_count) =
+        parse_and_validate_header(expected_kind, expected_object_id, container)?;
     let file_key = derive_file_key(dek, &header, &header_bytes);
     let cipher = XChaCha20Poly1305::new(file_key.as_ref().into());
 
-    let mut chunk0 = decrypt_chunk(&cipher, &header, &header_bytes, container, 0, chunk_count)?;
-    let content_len = u64::from_le_bytes(chunk0[0..8].try_into().unwrap());
-    let total_needed = match content_len.checked_add(8) {
-        Some(n) => n,
-        None => {
-            chunk0.zeroize();
-            return Err(VaultCryptoError::Overflow);
-        }
-    };
-    if total_needed > logical_len || padded_plaintext_len(content_len)? != logical_len {
-        chunk0.zeroize();
-        return Err(VaultCryptoError::InvalidPadding);
-    }
+    let chunk0 = decrypt_chunk(&cipher, &header, &header_bytes, container, 0, chunk_count)?;
+    let (content_len, total_needed) = validate_content_len(header.kind, &chunk0, logical_len)?;
+    verify_chunk_padding(&chunk0, 0, total_needed)?;
     if end > content_len {
-        chunk0.zeroize();
         return Err(VaultCryptoError::RangeOutOfBounds);
     }
     if begin == end {
-        chunk0.zeroize();
-        return Ok(Vec::new());
+        return Ok((header, Zeroizing::new(Vec::new())));
     }
 
-    let abs_begin = (begin + 8) as usize;
-    let abs_end = (end + 8) as usize;
+    let abs_begin = usize::try_from(begin.checked_add(8).ok_or(VaultCryptoError::Overflow)?)
+        .map_err(|_| VaultCryptoError::Overflow)?;
+    let abs_end = usize::try_from(end.checked_add(8).ok_or(VaultCryptoError::Overflow)?)
+        .map_err(|_| VaultCryptoError::Overflow)?;
     let cs = DEFAULT_CHUNK_SIZE as usize;
     let first_chunk = abs_begin / cs;
     let last_chunk = (abs_end - 1) / cs;
 
-    let mut out = Vec::with_capacity(abs_end - abs_begin);
+    let mut out = Zeroizing::new(Vec::with_capacity(abs_end - abs_begin));
     for idx in first_chunk..=last_chunk {
-        let mut owned = None;
+        let owned;
         let pt: &[u8] = if idx == 0 {
             &chunk0
         } else {
-            owned = Some(decrypt_chunk(
-                &cipher,
-                &header,
-                &header_bytes,
-                container,
-                idx,
-                chunk_count,
-            )?);
-            owned.as_deref().unwrap()
+            owned = decrypt_chunk(&cipher, &header, &header_bytes, container, idx, chunk_count)?;
+            verify_chunk_padding(&owned, idx, total_needed)?;
+            &owned
         };
 
         let chunk_start = idx * cs;
         let slice_start = abs_begin.saturating_sub(chunk_start);
         let slice_end = (abs_end - chunk_start).min(pt.len());
         out.extend_from_slice(&pt[slice_start..slice_end]);
-
-        if let Some(mut v) = owned {
-            v.zeroize();
-        }
     }
-    chunk0.zeroize();
-    Ok(out)
+    Ok((header, out))
 }

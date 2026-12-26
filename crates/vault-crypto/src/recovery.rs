@@ -4,7 +4,8 @@
 use std::fmt;
 
 use rand::RngCore;
-use zeroize::Zeroize;
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{Rkw, VaultCryptoError};
 
@@ -45,11 +46,11 @@ impl RecoveryKey {
 
     /// Deriva `RKW` (256 bits) via BLAKE3 com separação de domínio.
     pub fn derive_rkw(&self) -> Rkw {
-        zeroize::Zeroizing::new(blake3::derive_key("cerne-vault-recovery-wrap-v1", &self.0))
+        Rkw::from_bytes(blake3::derive_key("cerne-vault-recovery-wrap-v1", &self.0))
     }
 
     /// Codifica em Crockford Base32 com checksum de 16 bits (11 grupos de 5 caracteres).
-    pub fn encode(&self) -> String {
+    pub fn encode(&self) -> Zeroizing<String> {
         encode_recovery_key(self)
     }
 }
@@ -99,81 +100,92 @@ fn decode_crockford_char(c: char) -> Result<u8, VaultCryptoError> {
 }
 
 /// Codifica `RecoveryKey` em 55 chars Crockford Base32 agrupados como `11 × 5`.
-pub fn encode_recovery_key(key: &RecoveryKey) -> String {
+pub fn encode_recovery_key(key: &RecoveryKey) -> Zeroizing<String> {
     let chk = recovery_checksum(&key.0);
-    let mut payload = [0u8; TOTAL_BITS_LEN];
+    let mut payload = Zeroizing::new([0u8; TOTAL_BITS_LEN]);
     payload[..RECOVERY_KEY_BYTES].copy_from_slice(&key.0);
     payload[RECOVERY_KEY_BYTES..].copy_from_slice(&chk);
 
-    let mut raw_chars = Vec::with_capacity(ENCODED_CHARS);
+    let mut raw_chars = Zeroizing::new([0u8; ENCODED_CHARS]);
+    let mut out_idx = 0usize;
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
-    for b in payload {
+    for b in *payload {
         acc = (acc << 8) | u32::from(b);
         bits += 8;
         while bits >= 5 {
             bits -= 5;
             let idx = ((acc >> bits) & 0x1F) as usize;
-            raw_chars.push(CROCKFORD_ALPHABET[idx] as char);
+            raw_chars[out_idx] = CROCKFORD_ALPHABET[idx];
+            out_idx += 1;
         }
     }
     if bits > 0 {
         let idx = ((acc << (5 - bits)) & 0x1F) as usize;
-        raw_chars.push(CROCKFORD_ALPHABET[idx] as char);
+        raw_chars[out_idx] = CROCKFORD_ALPHABET[idx];
+        out_idx += 1;
     }
-    payload.zeroize();
 
-    debug_assert_eq!(raw_chars.len(), ENCODED_CHARS);
-    let mut formatted = String::with_capacity(ENCODED_CHARS + 10);
-    for (i, ch) in raw_chars.into_iter().enumerate() {
+    debug_assert_eq!(out_idx, ENCODED_CHARS);
+    let mut formatted = Zeroizing::new(String::with_capacity(ENCODED_CHARS + 10));
+    for (i, &ch) in raw_chars.iter().enumerate() {
         if i > 0 && i % 5 == 0 {
             formatted.push('-');
         }
-        formatted.push(ch);
+        formatted.push(ch as char);
     }
     formatted
 }
 
 /// Decodifica uma string Crockford Base32 (ignora hífens, espaços e caixa; mapeia `O->0`, `I/L->1`).
-/// Valida os 3 bits finais de padding (devem ser zero) e o checksum BLAKE3 de 16 bits.
+/// Não aloca memória proporcional à entrada. Valida os 3 bits finais de padding (zero) e checksum em tempo constante.
 pub fn decode_recovery_key(input: &str) -> Result<RecoveryKey, VaultCryptoError> {
-    let mut symbols = Vec::with_capacity(ENCODED_CHARS);
+    let mut symbols = Zeroizing::new([0u8; ENCODED_CHARS]);
+    let mut count = 0usize;
     for c in input.chars() {
         if c == '-' || c.is_ascii_whitespace() {
             continue;
         }
-        symbols.push(decode_crockford_char(c)?);
+        if count == ENCODED_CHARS {
+            return Err(VaultCryptoError::InvalidRecoveryKey("comprimento inválido"));
+        }
+        symbols[count] = decode_crockford_char(c)?;
+        count += 1;
     }
-    if symbols.len() != ENCODED_CHARS {
+    if count != ENCODED_CHARS {
         return Err(VaultCryptoError::InvalidRecoveryKey("comprimento inválido"));
     }
 
-    let mut bytes = Vec::with_capacity(TOTAL_BITS_LEN);
+    let mut bytes = Zeroizing::new([0u8; TOTAL_BITS_LEN]);
+    let mut b_idx = 0usize;
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
-    for s in symbols {
+    for &s in symbols.iter() {
         acc = (acc << 5) | u32::from(s);
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            bytes.push(((acc >> bits) & 0xFF) as u8);
+            if b_idx == TOTAL_BITS_LEN {
+                return Err(VaultCryptoError::InvalidRecoveryKey("payload inválido"));
+            }
+            bytes[b_idx] = ((acc >> bits) & 0xFF) as u8;
+            b_idx += 1;
         }
     }
     // Os 3 bits remanescentes de padding devem ser obrigatoriamente zero.
     if bits != 3 || (acc & 0x07) != 0 {
         return Err(VaultCryptoError::InvalidRecoveryKey("bits de padding não-zero"));
     }
-    if bytes.len() != TOTAL_BITS_LEN {
+    if b_idx != TOTAL_BITS_LEN {
         return Err(VaultCryptoError::InvalidRecoveryKey("payload inválido"));
     }
 
     let mut key = [0u8; RECOVERY_KEY_BYTES];
     key.copy_from_slice(&bytes[..RECOVERY_KEY_BYTES]);
     let expected_chk = recovery_checksum(&key);
-    if expected_chk != bytes[RECOVERY_KEY_BYTES..] {
+    if !bool::from(expected_chk.ct_eq(&bytes[RECOVERY_KEY_BYTES..])) {
         key.zeroize();
         return Err(VaultCryptoError::InvalidRecoveryKey("checksum inválido"));
     }
-    bytes.zeroize();
     Ok(RecoveryKey(key))
 }

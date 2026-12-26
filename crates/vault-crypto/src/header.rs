@@ -11,11 +11,13 @@
 //! `dek_id u32(=1) || DEK(32) || vault_id(16)`
 //! AAD (43 B): bytes `0..42` || `role u8` (1 = senha, 2 = recovery).
 
+use std::fmt;
+
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use rand::RngCore;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{Dek, Kek, RecoveryKey, Rkw, VaultCryptoError};
 
@@ -39,6 +41,9 @@ pub const ARGON2_MIN_T: u32 = 2;
 pub const ARGON2_MAX_T: u32 = 10;
 pub const ARGON2_MIN_P: u32 = 1;
 pub const ARGON2_MAX_P: u32 = 4;
+
+pub const ARGON2_AUTO_MAX_M_KIB: u32 = 65_536;
+pub const ARGON2_AUTO_MAX_T: u32 = 5;
 
 const ROLE_PASSWORD: u8 = 1;
 const ROLE_RECOVERY: u8 = 2;
@@ -75,20 +80,26 @@ impl Argon2Params {
         Ok(())
     }
 
+    /// Retorna `true` se o header exige `m > 64 MiB` ou `t > 5` (requer confirmação explícita).
+    pub fn requires_confirmation(&self) -> bool {
+        self.m_kib > ARGON2_AUTO_MAX_M_KIB || self.t > ARGON2_AUTO_MAX_T
+    }
+
     pub fn derive_kek(&self, password: &[u8], salt: &[u8; 16]) -> Result<Kek, VaultCryptoError> {
         self.validate()?;
         let params = Params::new(self.m_kib, self.t, self.p, Some(32))
             .map_err(|_| VaultCryptoError::InvalidArgon2Params("parâmetros rejeitados pelo argon2"))?;
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-        let mut kek = zeroize::Zeroizing::new([0u8; 32]);
+        let mut kek = Zeroizing::new([0u8; 32]);
         argon2
             .hash_password_into(password, salt, kek.as_mut())
             .map_err(|_| VaultCryptoError::KeyDerivationFailed)?;
-        Ok(kek)
+        Ok(Kek::from_bytes(*kek))
     }
 }
 
-/// Resultado do desbloqueio do header.
+/// Resultado do desbloqueio do header (zeroizado no drop, `Debug` redigido).
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct UnlockedHeader {
     pub dek_id: u32,
     pub dek: Dek,
@@ -97,6 +108,18 @@ pub struct UnlockedHeader {
     pub session_kek: Option<Kek>,
     /// Presente apenas quando desbloqueado com Recovery Key.
     pub session_rkw: Option<Rkw>,
+}
+
+impl fmt::Debug for UnlockedHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnlockedHeader")
+            .field("dek_id", &self.dek_id)
+            .field("dek", &"<redacted>")
+            .field("vault_id", &"<redacted>")
+            .field("has_session_kek", &self.session_kek.is_some())
+            .field("has_session_rkw", &self.session_rkw.is_some())
+            .finish()
+    }
 }
 
 /// Header imutável do Cofre parseado e validado em tamanho/parâmetros.
@@ -140,19 +163,24 @@ fn wrap_payload(
     key: &[u8; 32],
     nonce: &[u8; NONCE_LEN],
     aad: &[u8; HEADER_AAD_PREFIX_LEN + 1],
-    dek: &[u8; 32],
+    dek: &Dek,
     vault_id: &[u8; 16],
 ) -> Result<[u8; WRAPPED_CT_LEN], VaultCryptoError> {
-    let mut payload = [0u8; PAYLOAD_LEN];
+    let mut payload = Zeroizing::new([0u8; PAYLOAD_LEN]);
     payload[0..4].copy_from_slice(&DEK_ID_V1.to_le_bytes());
-    payload[4..36].copy_from_slice(dek);
+    payload[4..36].copy_from_slice(dek.as_bytes());
     payload[36..52].copy_from_slice(vault_id);
 
     let cipher = XChaCha20Poly1305::new(key.into());
     let ct = cipher
-        .encrypt(XNonce::from_slice(nonce), Payload { msg: &payload, aad })
+        .encrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: payload.as_ref(),
+                aad,
+            },
+        )
         .map_err(|_| VaultCryptoError::AuthenticationFailed)?;
-    payload.zeroize();
 
     let mut out = [0u8; WRAPPED_CT_LEN];
     out.copy_from_slice(&ct);
@@ -166,34 +194,33 @@ fn unwrap_payload(
     ct: &[u8; WRAPPED_CT_LEN],
 ) -> Result<(u32, Dek, [u8; 16]), VaultCryptoError> {
     let cipher = XChaCha20Poly1305::new(key.into());
-    let mut pt = cipher
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
-        .map_err(|_| VaultCryptoError::AuthenticationFailed)?;
+    let pt = Zeroizing::new(
+        cipher
+            .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad })
+            .map_err(|_| VaultCryptoError::AuthenticationFailed)?,
+    );
     if pt.len() != PAYLOAD_LEN {
-        pt.zeroize();
         return Err(VaultCryptoError::AuthenticationFailed);
     }
     let dek_id = u32::from_le_bytes([pt[0], pt[1], pt[2], pt[3]]);
     if dek_id != DEK_ID_V1 {
-        pt.zeroize();
         return Err(VaultCryptoError::UnsupportedDekId(dek_id));
     }
-    let mut dek = zeroize::Zeroizing::new([0u8; 32]);
-    dek.copy_from_slice(&pt[4..36]);
+    let mut dek_bytes = Zeroizing::new([0u8; 32]);
+    dek_bytes.copy_from_slice(&pt[4..36]);
     let mut vault_id = [0u8; 16];
     vault_id.copy_from_slice(&pt[36..52]);
-    pt.zeroize();
-    Ok((dek_id, dek, vault_id))
+    Ok((dek_id, Dek::from_bytes(*dek_bytes), vault_id))
 }
 
-/// Extrai o `header_version` (20 dígitos decimais) de `<header_version:020>_<rand8>.hdr`.
+/// Extrai o `header_version` (20 dígitos decimais, `>= 1`) de `<header_version:020>_<rand8>.hdr`.
 pub fn parse_header_filename_version(filename: &str) -> Result<u64, VaultCryptoError> {
     let stem = filename
         .strip_suffix(".hdr")
-        .ok_or(VaultCryptoError::InvalidHeaderLength(0))?;
+        .ok_or(VaultCryptoError::InvalidHeaderFilename)?;
     let (ver_str, rand_part) = stem
         .split_once('_')
-        .ok_or(VaultCryptoError::InvalidHeaderLength(0))?;
+        .ok_or(VaultCryptoError::InvalidHeaderFilename)?;
     if ver_str.len() != 20
         || !ver_str.bytes().all(|b| b.is_ascii_digit())
         || rand_part.len() != 8
@@ -201,11 +228,25 @@ pub fn parse_header_filename_version(filename: &str) -> Result<u64, VaultCryptoE
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        return Err(VaultCryptoError::InvalidHeaderLength(0));
+        return Err(VaultCryptoError::InvalidHeaderFilename);
     }
-    ver_str
+    let version = ver_str
         .parse::<u64>()
-        .map_err(|_| VaultCryptoError::Overflow)
+        .map_err(|_| VaultCryptoError::Overflow)?;
+    if version == 0 {
+        return Err(VaultCryptoError::InvalidHeaderVersion);
+    }
+    Ok(version)
+}
+
+fn fresh_salt_different_from(previous: &[u8; 16]) -> [u8; 16] {
+    let mut salt = [0u8; 16];
+    loop {
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        if &salt != previous {
+            return salt;
+        }
+    }
 }
 
 impl VaultHeader {
@@ -215,48 +256,102 @@ impl VaultHeader {
         recovery_key: &RecoveryKey,
         params: Argon2Params,
     ) -> Result<(Self, Dek, [u8; 16]), VaultCryptoError> {
-        let mut dek = zeroize::Zeroizing::new([0u8; 32]);
+        let mut dek_bytes = Zeroizing::new([0u8; 32]);
         let mut vault_id = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(dek.as_mut());
+        rand::rngs::OsRng.fill_bytes(dek_bytes.as_mut());
         rand::rngs::OsRng.fill_bytes(&mut vault_id);
         vault_id[6] = (vault_id[6] & 0x0F) | 0x40;
         vault_id[8] = (vault_id[8] & 0x3F) | 0x80;
+        let dek = Dek::from_bytes(*dek_bytes);
 
-        let hdr = Self::seal_with_fresh_random(1, password, &recovery_key.derive_rkw(), params, &dek, &vault_id)?;
+        let rkw = recovery_key.derive_rkw();
+        let hdr = Self::seal_with_fresh_random(1, password, &rkw, params, &dek, &vault_id)?;
         Ok((hdr, dek, vault_id))
     }
 
-    /// Emite um novo header `header_version + 1` com `salt`, `nonce_kek` e `nonce_rec` **frescos**.
-    /// Deve ser chamado após validar que `rkw` realmente decifra o `ct_rec` vigente (quando trocando só a senha).
-    pub fn rewrap_next(
+    /// Rotaciona apenas a senha-mestra emitindo `header_version + 1`.
+    /// Valida `rkw` contra o `ct_rec` vigente e gera `salt`, `nonce_kek` e `nonce_rec` frescos internamente.
+    pub fn rotate_password(
         &self,
-        new_password_kek: &Kek,
-        new_salt: [u8; 16],
+        current: &UnlockedHeader,
+        new_password: &[u8],
         rkw: &Rkw,
         params: Argon2Params,
-        dek: &Dek,
-        vault_id: &[u8; 16],
     ) -> Result<Self, VaultCryptoError> {
         params.validate()?;
+        let (rec_dek_id, rec_dek, rec_vault_id) = self.unlock_with_rkw(rkw)?;
+        if rec_dek_id != current.dek_id
+            || rec_dek.as_bytes() != current.dek.as_bytes()
+            || rec_vault_id != current.vault_id
+        {
+            return Err(VaultCryptoError::AuthenticationFailed);
+        }
         let next_ver = self
             .header_version
             .checked_add(1)
             .ok_or(VaultCryptoError::Overflow)?;
+        let new_salt = fresh_salt_different_from(&self.salt);
+        let new_kek = params.derive_kek(new_password, &new_salt)?;
+        self.seal_pair(next_ver, new_salt, params, &new_kek, rkw, &current.dek, &current.vault_id)
+    }
+
+    /// Rotaciona apenas a Recovery Key emitindo `header_version + 1`.
+    /// Requer `current.session_kek` (obtida no desbloqueio por senha) e gera nonces frescos internamente.
+    pub fn rotate_recovery_key(
+        &self,
+        current: &UnlockedHeader,
+        new_recovery_key: &RecoveryKey,
+        params: Argon2Params,
+    ) -> Result<Self, VaultCryptoError> {
+        params.validate()?;
+        let kek = current
+            .session_kek
+            .as_ref()
+            .ok_or(VaultCryptoError::MissingSessionKek)?;
+        // Confirma que a KEK da sessão ainda corresponde ao header atual.
+        let aad = build_aad(&self.prefix_bytes(), ROLE_PASSWORD);
+        let (pw_dek_id, pw_dek, pw_vault_id) =
+            unwrap_payload(kek.as_bytes(), &self.nonce_kek, &aad, &self.ct_kek)?;
+        if pw_dek_id != current.dek_id
+            || pw_dek.as_bytes() != current.dek.as_bytes()
+            || pw_vault_id != current.vault_id
+        {
+            return Err(VaultCryptoError::AuthenticationFailed);
+        }
+        let next_ver = self
+            .header_version
+            .checked_add(1)
+            .ok_or(VaultCryptoError::Overflow)?;
+        let new_rkw = new_recovery_key.derive_rkw();
+        self.seal_pair(next_ver, self.salt, params, kek, &new_rkw, &current.dek, &current.vault_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seal_pair(
+        &self,
+        header_version: u64,
+        salt: [u8; 16],
+        params: Argon2Params,
+        kek: &Kek,
+        rkw: &Rkw,
+        dek: &Dek,
+        vault_id: &[u8; 16],
+    ) -> Result<Self, VaultCryptoError> {
         let mut nonce_kek = [0u8; NONCE_LEN];
         let mut nonce_rec = [0u8; NONCE_LEN];
         rand::rngs::OsRng.fill_bytes(&mut nonce_kek);
         rand::rngs::OsRng.fill_bytes(&mut nonce_rec);
 
-        let prefix = encode_prefix(HEADER_FORMAT_VERSION, next_ver, &new_salt, params);
+        let prefix = encode_prefix(HEADER_FORMAT_VERSION, header_version, &salt, params);
         let ct_kek = wrap_payload(
-            new_password_kek,
+            kek.as_bytes(),
             &nonce_kek,
             &build_aad(&prefix, ROLE_PASSWORD),
             dek,
             vault_id,
         )?;
         let ct_rec = wrap_payload(
-            rkw,
+            rkw.as_bytes(),
             &nonce_rec,
             &build_aad(&prefix, ROLE_RECOVERY),
             dek,
@@ -265,8 +360,8 @@ impl VaultHeader {
 
         Ok(Self {
             format_version: HEADER_FORMAT_VERSION,
-            header_version: next_ver,
-            salt: new_salt,
+            header_version,
+            salt,
             params,
             nonce_kek,
             ct_kek,
@@ -293,8 +388,20 @@ impl VaultHeader {
 
         let kek = params.derive_kek(password, &salt)?;
         let prefix = encode_prefix(HEADER_FORMAT_VERSION, header_version, &salt, params);
-        let ct_kek = wrap_payload(&kek, &nonce_kek, &build_aad(&prefix, ROLE_PASSWORD), dek, vault_id)?;
-        let ct_rec = wrap_payload(rkw, &nonce_rec, &build_aad(&prefix, ROLE_RECOVERY), dek, vault_id)?;
+        let ct_kek = wrap_payload(
+            kek.as_bytes(),
+            &nonce_kek,
+            &build_aad(&prefix, ROLE_PASSWORD),
+            dek,
+            vault_id,
+        )?;
+        let ct_rec = wrap_payload(
+            rkw.as_bytes(),
+            &nonce_rec,
+            &build_aad(&prefix, ROLE_RECOVERY),
+            dek,
+            vault_id,
+        )?;
 
         Ok(Self {
             format_version: HEADER_FORMAT_VERSION,
@@ -311,7 +418,12 @@ impl VaultHeader {
     /// Serializa para exatamente `226` bytes.
     pub fn to_bytes(&self) -> [u8; HEADER_LEN] {
         let mut out = [0u8; HEADER_LEN];
-        let prefix = encode_prefix(self.format_version, self.header_version, &self.salt, self.params);
+        let prefix = encode_prefix(
+            self.format_version,
+            self.header_version,
+            &self.salt,
+            self.params,
+        );
         out[0..42].copy_from_slice(&prefix);
         out[42..66].copy_from_slice(&self.nonce_kek);
         out[66..134].copy_from_slice(&self.ct_kek);
@@ -320,7 +432,7 @@ impl VaultHeader {
         out
     }
 
-    /// Faz parse defensivo exigindo exatamente `226` bytes e parâmetros Argon2id dentro do limite.
+    /// Faz parse defensivo exigindo exatamente `226` bytes, `header_version >= 1` e parâmetros Argon2id dentro do limite.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, VaultCryptoError> {
         if bytes.len() != HEADER_LEN {
             return Err(VaultCryptoError::InvalidHeaderLength(bytes.len()));
@@ -333,6 +445,9 @@ impl VaultHeader {
             return Err(VaultCryptoError::UnsupportedFormatVersion(format_version));
         }
         let header_version = u64::from_le_bytes(bytes[6..14].try_into().unwrap());
+        if header_version == 0 {
+            return Err(VaultCryptoError::InvalidHeaderVersion);
+        }
         let salt: [u8; 16] = bytes[14..30].try_into().unwrap();
         let params = Argon2Params {
             m_kib: u32::from_le_bytes(bytes[30..34].try_into().unwrap()),
@@ -379,14 +494,34 @@ impl VaultHeader {
     }
 
     fn prefix_bytes(&self) -> [u8; HEADER_AAD_PREFIX_LEN] {
-        encode_prefix(self.format_version, self.header_version, &self.salt, self.params)
+        encode_prefix(
+            self.format_version,
+            self.header_version,
+            &self.salt,
+            self.params,
+        )
     }
 
-    /// Destranca com senha-mestra.
+    /// Destranca com senha-mestra no caminho automático (rejeita `m > 64 MiB` ou `t > 5`).
     pub fn unlock_with_password(&self, password: &[u8]) -> Result<UnlockedHeader, VaultCryptoError> {
+        if self.params.requires_confirmation() {
+            return Err(VaultCryptoError::Argon2ConfirmationRequired {
+                m_kib: self.params.m_kib,
+                t: self.params.t,
+            });
+        }
+        self.unlock_with_password_confirmed(password)
+    }
+
+    /// Destranca com senha-mestra após confirmação explícita do usuário e checagem de RAM.
+    pub fn unlock_with_password_confirmed(
+        &self,
+        password: &[u8],
+    ) -> Result<UnlockedHeader, VaultCryptoError> {
         let kek = self.params.derive_kek(password, &self.salt)?;
         let aad = build_aad(&self.prefix_bytes(), ROLE_PASSWORD);
-        let (dek_id, dek, vault_id) = unwrap_payload(&kek, &self.nonce_kek, &aad, &self.ct_kek)?;
+        let (dek_id, dek, vault_id) =
+            unwrap_payload(kek.as_bytes(), &self.nonce_kek, &aad, &self.ct_kek)?;
         Ok(UnlockedHeader {
             dek_id,
             dek,
@@ -419,7 +554,7 @@ impl VaultHeader {
 
     fn unlock_with_rkw(&self, rkw: &Rkw) -> Result<(u32, Dek, [u8; 16]), VaultCryptoError> {
         let aad = build_aad(&self.prefix_bytes(), ROLE_RECOVERY);
-        unwrap_payload(rkw, &self.nonce_rec, &aad, &self.ct_rec)
+        unwrap_payload(rkw.as_bytes(), &self.nonce_rec, &aad, &self.ct_rec)
     }
 
     /// Nome canônico do arquivo: `<header_version:020>_<rand8>.hdr`.
