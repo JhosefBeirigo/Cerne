@@ -158,6 +158,15 @@ impl StorageDb {
                 "use StorageDb::open_in_memory() para banco em memória",
             ));
         }
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty()
+                && std::fs::metadata(parent).is_ok_and(|m| m.permissions().readonly())
+                && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+            {
+                return Self::open_immutable_if_clean(path);
+            }
+        }
         let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         match Connection::open_with_flags(path, ro_flags) {
             Ok(probe) => {
@@ -212,7 +221,10 @@ impl StorageDb {
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                 Err(e) if e.kind() == ErrorKind::PermissionDenied || e.kind() == ErrorKind::ReadOnlyFilesystem => {
-                    return Self::open_immutable_if_clean(path);
+                    if std::fs::symlink_metadata(path).is_ok() {
+                        return Self::open_immutable_if_clean(path);
+                    }
+                    return Err(StorageError::Io(e));
                 }
                 Err(e) => return Err(StorageError::Io(e)),
             }
@@ -463,6 +475,12 @@ impl StorageDb {
         now_ms: i64,
     ) -> Result<(), StorageError> {
         self.ensure_writable()?;
+        if extracted_text.len() > MAX_HARD_TEXT_BYTES {
+            return Err(StorageError::TextTooLarge {
+                len: extracted_text.len(),
+                max: MAX_HARD_TEXT_BYTES,
+            });
+        }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let max_bytes = Self::read_max_text_bytes(&tx)?;
         if extracted_text.len() > max_bytes {
@@ -472,7 +490,7 @@ impl StorageDb {
             });
         }
 
-        // Passagem única em bytes (< 0x80) para detectar NUL/STX/ETX sem decodificar UTF-8 inteiro.
+        // Passagem única em bytes (< 0x80): substitui NUL/STX/ETX por espaço (não funde tokens nem colide com marcadores).
         let clean_text = if extracted_text
             .as_bytes()
             .iter()
@@ -481,8 +499,7 @@ impl StorageDb {
             let mut buf = String::with_capacity(extracted_text.len());
             for c in extracted_text.chars() {
                 match c {
-                    '\u{0000}' => buf.push(' '),
-                    '\u{0002}' | '\u{0003}' => {}
+                    '\u{0000}' | '\u{0002}' | '\u{0003}' => buf.push(' '),
                     other => buf.push(other),
                 }
             }
@@ -592,14 +609,14 @@ impl StorageDb {
     /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5
     /// (aceita `off-line`, `arquivo.pdf`, `c++`, `12:30` sem erro de sintaxe).
     pub fn search_body_literal(&self, user_input: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
-        let terms: Vec<String> = user_input
-            .split_whitespace()
-            .filter(|t| !t.is_empty())
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        if terms.is_empty() {
+        let trimmed = user_input.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_QUERY_BYTES {
             return Err(StorageError::InvalidQuery);
         }
+        let terms: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect();
         let query = terms.join(" ");
         self.search_body(&query, limit)
     }
@@ -856,6 +873,10 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
             '-' if term.is_empty() && matches!(prev_non_ws, None | Some('(' | ',')) => {
                 return Err(StorageError::InvalidQuery);
             }
+            '-' => {
+                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count)?;
+                prev_non_ws = Some('-');
+            }
             _ => {
                 term.push(c);
                 prev_non_ws = Some(c);
@@ -890,6 +911,7 @@ fn percent_encode_sqlite_uri_path(path: &str) -> String {
 }
 
 fn map_fts_err(e: rusqlite::Error) -> StorageError {
+    // Chamada apenas em query_map/step do MATCH (prepare_cached já validou o SQL externo).
     match e {
         rusqlite::Error::SqliteFailure(err, Some(ref msg))
             if err.extended_code == rusqlite::ffi::SQLITE_ERROR
@@ -897,11 +919,7 @@ fn map_fts_err(e: rusqlite::Error) -> StorageError {
                     || msg.contains("fts5: parser stack overflow")
                     || msg.contains("unknown special query")
                     || msg.contains("unterminated string")
-                    || (msg.contains("no such column:")
-                        && !msg.contains("f.")
-                        && !msg.contains("files.")
-                        && !msg.contains("files_fts_body")
-                        && !msg.contains("files_fts_meta"))) =>
+                    || msg.contains("no such column:")) =>
         {
             StorageError::InvalidQuery
         }
@@ -1081,21 +1099,45 @@ mod tests {
                 let created_mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
                 assert_eq!(created_mode, 0o600);
 
-                std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o444)).unwrap();
-                let ro_file = StorageDb::open(&db_path).unwrap();
+                // Banco v1 dedicado para exercitar exatamente o ramo conn.is_readonly e dir 0o555.
+                let v1_dir = TempDir::new("ro_v1");
+                let v1_path = v1_dir.path.join("v1.db");
+                {
+                    let db_v1 = StorageDb::open(&v1_path).unwrap();
+                    assert_eq!(db_v1.user_version().unwrap(), SCHEMA_VERSION);
+                }
+
+                std::fs::set_permissions(&v1_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+                let mut ro_file = StorageDb::open(&v1_path).unwrap();
                 assert!(ro_file.is_read_only());
+                assert!(!ro_file.is_read_only_future_schema());
+                assert!(matches!(ro_file.sync_fts_meta(1), Err(StorageError::ReadOnly)));
+                assert!(matches!(ro_file.claim_next_index_job(1), Err(StorageError::ReadOnly)));
+                assert!(matches!(ro_file.merge_fts_segments(1), Err(StorageError::ReadOnly)));
                 drop(ro_file);
                 // Garante que open() NÃO alterou 0o444 para 0o600!
-                let after_mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+                let after_mode = std::fs::metadata(&v1_path).unwrap().permissions().mode() & 0o777;
                 assert_eq!(after_mode, 0o444);
-                std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                std::fs::set_permissions(&v1_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-                std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o555)).unwrap();
-                let ro_dir = StorageDb::open(&db_path).unwrap();
-                assert!(ro_dir.is_read_only());
-                assert!(ro_dir.is_read_only_future_schema());
-                drop(ro_dir);
-                std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                // Dir 0o555 com banco v1 limpo -> read_only=true, future=false.
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o555)).unwrap();
+                let ro_dir_v1 = StorageDb::open(&v1_path).unwrap();
+                assert!(ro_dir_v1.is_read_only());
+                assert!(!ro_dir_v1.is_read_only_future_schema());
+                drop(ro_dir_v1);
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+                // Dir 0o555 com -wal pendente -> PendingSidecarInReadOnlyDir pela API pública open().
+                let v1_wal = v1_dir.path.join("v1.db-wal");
+                let _ = std::fs::remove_file(&v1_wal);
+                std::fs::write(&v1_wal, b"pending").unwrap();
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o555)).unwrap();
+                assert!(matches!(
+                    StorageDb::open(&v1_path),
+                    Err(StorageError::PendingSidecarInReadOnlyDir)
+                ));
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
     }
@@ -1263,6 +1305,14 @@ mod tests {
         assert!(matches!(db.search_body("a_z*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("abc\u{200B}z*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("foo-files_fts_x", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("foo-files_fts_body", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("foo-files_fts_meta", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("foo{files_fts_body}", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("foo-f.id", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(
+            db.search_body("a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q", 10),
+            Err(StorageError::InvalidQuery)
+        ));
         assert!(db.search_body_literal("off-line arquivo.pdf c++", 10).is_ok());
         assert!(matches!(db.search_body("", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(StorageDb::open(""), Err(StorageError::InvalidArgument(_))));
