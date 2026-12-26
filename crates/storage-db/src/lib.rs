@@ -205,6 +205,9 @@ impl StorageDb {
             Err(e) => return Err(e.into()),
         }
 
+        #[cfg(unix)]
+        let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        #[cfg(not(unix))]
         let rw_flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -220,8 +223,11 @@ impl StorageDb {
             {
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) if e.kind() == ErrorKind::PermissionDenied || e.kind() == ErrorKind::ReadOnlyFilesystem => {
-                    if std::fs::symlink_metadata(path).is_ok() {
+                Err(e)
+                    if e.kind() == ErrorKind::PermissionDenied
+                        || e.kind() == ErrorKind::ReadOnlyFilesystem =>
+                {
+                    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
                         return Self::open_immutable_if_clean(path);
                     }
                     return Err(StorageError::Io(e));
@@ -607,10 +613,16 @@ impl StorageDb {
     }
 
     /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5
-    /// (aceita `off-line`, `arquivo.pdf`, `c++`, `12:30` sem erro de sintaxe).
+    /// (aceita `off-line`, `arquivo.pdf`, `c++`, `12:30`, aspas e frases > 16 palavras sem erro).
     pub fn search_body_literal(&self, user_input: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
         let trimmed = user_input.trim();
         if trimmed.is_empty() || trimmed.len() > MAX_QUERY_BYTES {
+            return Err(StorageError::InvalidQuery);
+        }
+        if trimmed
+            .chars()
+            .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+        {
             return Err(StorageError::InvalidQuery);
         }
         let terms: Vec<String> = trimmed
@@ -618,13 +630,18 @@ impl StorageDb {
             .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
             .collect();
         let query = terms.join(" ");
-        self.search_body(&query, limit)
+        self.execute_fts_body_query(&query, limit)
     }
 
     /// Busca full-text insensível a acentos (`unicode61 remove_diacritics 2`) apenas em itens ativos.
     /// `limit == 0` retorna vazio; `limit > MAX_SEARCH_LIMIT` é limitado (nunca wrap negativo).
+    /// Aceita sintaxe FTS5 validada por `validate_fts_query` (para entrada livre, prefira `search_body_literal`).
     pub fn search_body(&self, match_query: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
         let trimmed = validate_fts_query(match_query)?;
+        self.execute_fts_body_query(trimmed, limit)
+    }
+
+    fn execute_fts_body_query(&self, fts_match: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -643,7 +660,7 @@ impl StorageDb {
         )?;
         let rows = stmt
             .query_map(
-                params![SNIPPET_OPEN_MARK, SNIPPET_CLOSE_MARK, trimmed, clamped_limit],
+                params![SNIPPET_OPEN_MARK, SNIPPET_CLOSE_MARK, fts_match, clamped_limit],
                 |row| {
                     Ok(SearchHit {
                         file_id: row.get(0)?,
@@ -917,6 +934,8 @@ fn map_fts_err(e: rusqlite::Error) -> StorageError {
             if err.extended_code == rusqlite::ffi::SQLITE_ERROR
                 && (msg.contains("fts5: syntax error")
                     || msg.contains("fts5: parser stack overflow")
+                    || msg.contains("fts5 expression tree is too large")
+                    || msg.contains("expected integer, got ")
                     || msg.contains("unknown special query")
                     || msg.contains("unterminated string")
                     || msg.contains("no such column:")) =>
@@ -1294,6 +1313,7 @@ mod tests {
         assert!(matches!(db.search_body("ab* cd* ef* gh* ij*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("NEAR(a*, 10)", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("NEAR(\"a\"*, 10)", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(db.search_body("NEAR(foo bar, abc)", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("\"a \"*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("a\u{0301}*", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(db.search_body("\"foo a\"*", 10), Err(StorageError::InvalidQuery)));
@@ -1314,6 +1334,11 @@ mod tests {
             Err(StorageError::InvalidQuery)
         ));
         assert!(db.search_body_literal("off-line arquivo.pdf c++", 10).is_ok());
+        // Busca literal aceita frases > 16 palavras e realmente retorna o hit.
+        let lit_hits = db.search_body_literal("Educação brasileira ação alfa beta", 10).unwrap();
+        assert_eq!(lit_hits.len(), 1);
+        assert_eq!(lit_hits[0].file_id, "u1");
+        assert!(db.search_body_literal("a b c d e f g h i j k l m n o p q r s t", 10).is_ok());
         assert!(matches!(db.search_body("", 10), Err(StorageError::InvalidQuery)));
         assert!(matches!(StorageDb::open(""), Err(StorageError::InvalidArgument(_))));
         assert!(matches!(
