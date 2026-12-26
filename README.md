@@ -4,8 +4,8 @@
 
 O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em Markdown em um único aplicativo rápido, com busca por conteúdo e sincronização em nuvem usando a **própria conta do Google Drive do usuário** — sem servidores centrais mantidos pelo projeto.
 
-> **Status:** Fase 0a — preparação dos *spikes* de viabilidade de plataforma e fundação do monorepo Rust.  
-> **Arquitetura completa (v3.5):** [arquitetura_biblioteca_opensource.md](arquitetura_biblioteca_opensource.md)
+> **Status:** Núcleo Rust operacional (**7 crates**, **27/27 testes**, `clippy -D warnings` limpo) + protótipo de interface **React + TypeScript + Vite + Tailwind** em [`app/`](app/).  
+> **Arquitetura completa (v3.5):** [arquitetura_biblioteca_opensource.md](arquitetura_biblioteca_opensource.md) · **Roadmap de UI:** [docs/roadmap.md](docs/roadmap.md)
 
 ---
 
@@ -25,17 +25,66 @@ O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em 
 
 | Camada | Tecnologias |
 | :--- | :--- |
-| **UI / Leitores** | Svelte 5 + TypeScript + Vite · CodeMirror 6 (Markdown) · `foliate-js` (EPUB sanitizado) · `PDF.js` (streaming via `Response` raw + `Blob`) |
-| **Shell Multiplataforma** | Tauri v2 (Linux x86_64/aarch64 & Android `minSdk 26`, NDK r28+ 16 KB) |
-| **Núcleo Rust** | `core-domain`, `storage-db` (SQLite *bundled* WAL + FTS5 bipartido), `sync-engine`, `gdrive-provider`, `vault-crypto`, `indexer` |
-| **Extração Isolada** | `extractor-runtime` (singleton `Pdfium`), `extractors` (`pdfium-render`, `calamine`, `zip`, `quick-xml`, `csv`), `epub-sanitize`, `core-headless-ffi` (`isolatedProcess` Android) e `cerne-indexer-worker` (Landlock + seccomp no Linux) |
+| **UI / Frontend** | **React 18 + TypeScript + Vite + Tailwind CSS** (8 temas: Cerne Escuro/Claro, Dracula, Catppuccin Mocha/Latte, Nord, Gruvbox Dark, Solarized Light) |
+| **Shell Multiplataforma** | Tauri v2 (Linux x86_64/aarch64 & Android `minSdk 26`, NDK r28+ 16 KB — *build APK previsto para o final*) |
+| **Núcleo Rust** | `core-domain`, `storage-db` (SQLite *bundled* WAL + FTS5 bipartido), `vault-crypto`, `sync-engine`, `extractor-runtime`, `epub-sanitize`, `extractors` |
 | **Nuvem** | Google Drive API v3 (`drive.file`, `changes.list`, upload resumível, `keepRevisionForever` em `.md`) |
 
 ### Formatos Suportados
 - **Edição nativa:** Markdown (`.md`), TXT.
-- **Leitura nativa:** EPUB (sanitizado), PDF (com `PDF.js`).
-- **Indexação e abertura externa:** `.xlsx`, `.ods`, `.xls`, `.csv`, `.docx`, `.odt`.
-- **Opcional (Fase 5):** PDF escaneado via **Tesseract OCR** (feature Cargo `ocr`, desligada por padrão).
+- **Leitura nativa (planejada):** EPUB (sanitizado), PDF (`PDF.js`).
+- **Indexação e extração atual:** `.txt`, `.md`, `.html`/`.xhtml`, `.epub` (endurecido contra ZIP bombs).
+- **Abertura externa / fases futuras:** `.xlsx`, `.ods`, `.xls`, `.csv`, `.docx`, `.odt`, e PDF escaneado via **Tesseract OCR** (feature Cargo `ocr`, desligada por padrão).
+
+---
+
+## O que já está pronto
+
+### Interface ([`app/`](app/))
+- Design minimalista com **Cofre E2EE** no topo da barra lateral e modal de desbloqueio (senha-mestra ou **Recovery Key** `11×5` Crockford Base32).
+- Visualização em **grade com capas** (`2:3`, upload de capa personalizada e capa tipográfica automática) e em **lista**.
+- Estante recolhível **Continuar lendo**, filtro compacto por tipo (`PDF`, `EPUB`, `DOCX`, `MD`, `TXT`), gestão de pastas (criar, renomear inline, excluir) e botão **Nova nota**.
+- **Command Palette (`⌘K` / `Ctrl+K`)** para buscar documentos e executar ações (`>`).
+- **Drag-and-drop** (arrastar itens para pastas e soltar arquivos do computador para importar) e **menu de contexto** (botão direito).
+- **Auto-organização 100% offline** (regras por formato/palavra-chave, agrupamento por metadados de autor e termos frequentes FTS5, com pré-visualização e **Desfazer**).
+
+### Estrutura do Monorepo
+
+```text
+cerne/
+├── Cargo.toml                  # Cargo Workspace (edition 2024, MSRV 1.85, unsafe_code = "deny")
+├── crates/
+│   ├── core-domain/            # Entidades, HLC, validação de caminhos e conflitos
+│   ├── storage-db/             # SQLite bundled WAL + FTS5 bipartido (Zona Pública)
+│   ├── extractor-runtime/      # Init idempotente e isolamento do extrator
+│   ├── vault-crypto/           # Header CVHD (226 B), Recovery Key, STREAM + Padmé, CVST, ContainerReader (Read+Seek)
+│   ├── sync-engine/            # Codec CVCT/CVRD, merge causal determinístico, GC e MockSyncProvider
+│   ├── epub-sanitize/          # Sanitizador HTML/XHTML/CSS/URL por allowlist estrita
+│   └── extractors/             # Extratores UTF-8/HTML/EPUB endurecidos contra ZIP bombs
+├── app/                        # Frontend React + TypeScript + Vite + Tailwind
+├── docs/
+│   ├── spikes.md               # Registro de resultados da Fase 0a (S1–S7)
+│   └── roadmap.md              # Roadmap de interface (incl. Leitor de Livros)
+└── arquitetura_biblioteca_opensource.md
+```
+
+---
+
+## Como rodar localmente
+
+### Testes do núcleo Rust
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+### Interface web (protótipo)
+```bash
+cd app
+npm install
+npm run dev
+```
+Abra `http://localhost:5173` (use `⌘K` / `Ctrl+K` para a paleta de comandos).
 
 ---
 
@@ -43,32 +92,15 @@ O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em 
 
 | Fase | Marco | Foco |
 | :--- | :--- | :--- |
-| **0a** | Spikes | Validação de plataforma (Tauri v2 Linux/Android, `pdfium` 16 KB, `isolatedProcess`, `PDF.js` IPC, `foliate-js`/sandbox, WebView, Argon2id) |
-| **0b** | OAuth (paralelo) | Fluxo OAuth PKCE (+`state`) Desktop/Android e definição do plano de publicação (A/B/C) |
-| **1** | v0.1 | Núcleo local Linux, SQLite FTS5, editor MD, leitores EPUB/PDF, extratores isolados e fuzzing |
-| **2** | v0.2 (MVP) | Sync Google Drive, resolução de conflitos e aplicativo Android |
-| **3** | v0.3 | Indexação ociosa (`WorkManager` / worker Linux), edição externa e GC |
-| **4** | v1.0 | Cofre E2EE completo, revisão criptográfica independente e distribuição |
+| **0a** | Fundação & Spikes | Workspace Rust (7 crates verdes) e validação Linux S1 |
+| **1** | v0.1 | Shell **Tauri v2** Linux ligando `app/` aos crates Rust, leitor de livros ([docs/roadmap.md](docs/roadmap.md)) e editor MD |
+| **2** | v0.2 (MVP) | Sync Google Drive real, resolução de conflitos e indexação ociosa |
+| **3** | v1.0 | Cofre E2EE integrado ponta a ponta, revisão criptográfica e empacotamento Linux |
+| **4** | Android | Build APK (`isolatedProcess`, NDK r28+ 16 KB) e testes em dispositivo |
 | **5** | v1.x | Tesseract OCR opcional (feature `ocr`) |
-
----
-
-## Estrutura Atual (Fase 0a)
-
-```text
-cerne/
-├── Cargo.toml                  # Cargo Workspace
-├── crates/
-│   ├── core-domain/            # Entidades, HLC, regras de conflito e erros
-│   ├── storage-db/             # SQLite bundled WAL + FTS5 (Zona Pública)
-│   └── extractor-runtime/      # Init idempotente e isolamento do extrator
-├── docs/
-│   └── spikes.md               # Registro de resultados da Fase 0a (S1–S7)
-└── arquitetura_biblioteca_opensource.md
-```
 
 ---
 
 ## Licença
 
-Licença proposta: **AGPLv3** (pendente de confirmação final antes do primeiro release público — ver Seção 12 da arquitetura).
+Licença proposta: **AGPLv3** (`AGPL-3.0-or-later`, pendente de confirmação final antes do primeiro release público — ver Seção 12 da arquitetura).
