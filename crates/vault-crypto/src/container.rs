@@ -68,7 +68,7 @@ impl ContainerKind {
         }
     }
 
-    fn check_encrypted_limit(self, encrypted_len: usize) -> Result<(), VaultCryptoError> {
+    pub(crate) fn check_encrypted_limit(self, encrypted_len: usize) -> Result<(), VaultCryptoError> {
         match self {
             Self::Catalog if encrypted_len > CATALOG_MAX_ENCRYPTED_LEN => {
                 Err(VaultCryptoError::ContainerTooLarge)
@@ -211,7 +211,7 @@ pub fn padded_plaintext_len(content_len: u64) -> Result<u64, VaultCryptoError> {
     Ok(padme_len(raw)?.max(MIN_PLAINTEXT_LEN))
 }
 
-fn derive_file_key(
+pub(crate) fn derive_file_key(
     dek: &Dek,
     header: &ContainerHeader,
     header_bytes: &[u8; CONTAINER_HEADER_LEN],
@@ -229,7 +229,7 @@ fn derive_file_key(
     Zeroizing::new(blake3::derive_key(ctx, material.as_ref()))
 }
 
-fn chunk_nonce(nonce_base: &[u8; 24], index: u64) -> [u8; 24] {
+pub(crate) fn chunk_nonce(nonce_base: &[u8; 24], index: u64) -> [u8; 24] {
     let mut nonce = *nonce_base;
     let idx = index.to_le_bytes();
     for i in 0..8 {
@@ -238,7 +238,7 @@ fn chunk_nonce(nonce_base: &[u8; 24], index: u64) -> [u8; 24] {
     nonce
 }
 
-fn chunk_aad(
+pub(crate) fn chunk_aad(
     header_bytes: &[u8; CONTAINER_HEADER_LEN],
     index: u64,
     is_final: bool,
@@ -250,38 +250,48 @@ fn chunk_aad(
     aad
 }
 
-/// Calcula `(total_plaintext_len, chunk_count)` a partir do tamanho físico do contêiner cifrado.
-fn container_geometry(total_bytes: usize) -> Result<(u64, usize), VaultCryptoError> {
-    if total_bytes < MIN_CONTAINER_LEN {
+pub(crate) fn container_geometry_u64(total_bytes: u64) -> Result<(u64, u64), VaultCryptoError> {
+    if total_bytes < MIN_CONTAINER_LEN as u64 {
         return Err(VaultCryptoError::InvalidContainerGeometry);
     }
-    let body = total_bytes - CONTAINER_HEADER_LEN;
-    let full_chunks = body / CHUNK_STRIDE;
-    let rem = body % CHUNK_STRIDE;
+    let body = total_bytes - CONTAINER_HEADER_LEN as u64;
+    let stride = CHUNK_STRIDE as u64;
+    let full_chunks = body / stride;
+    let rem = body % stride;
     if rem == 0 {
-        let pt_len = (full_chunks as u64)
+        let pt_len = full_chunks
             .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
             .ok_or(VaultCryptoError::Overflow)?;
         Ok((pt_len, full_chunks))
     } else {
-        if rem < 1 + POLY1305_TAG_LEN {
+        if rem < 1 + POLY1305_TAG_LEN as u64 {
             return Err(VaultCryptoError::InvalidContainerGeometry);
         }
-        let pt_len = (full_chunks as u64)
+        let pt_len = full_chunks
             .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
-            .and_then(|n| n.checked_add((rem - POLY1305_TAG_LEN) as u64))
+            .and_then(|n| n.checked_add(rem - POLY1305_TAG_LEN as u64))
             .ok_or(VaultCryptoError::Overflow)?;
-        Ok((pt_len, full_chunks + 1))
+        let chunk_count = full_chunks
+            .checked_add(1)
+            .ok_or(VaultCryptoError::Overflow)?;
+        Ok((pt_len, chunk_count))
     }
 }
 
+/// Calcula `(total_plaintext_len, chunk_count)` a partir do tamanho físico do contêiner cifrado.
+fn container_geometry(total_bytes: usize) -> Result<(u64, usize), VaultCryptoError> {
+    let (pt_len, chunk_count) = container_geometry_u64(total_bytes as u64)?;
+    let count = usize::try_from(chunk_count).map_err(|_| VaultCryptoError::Overflow)?;
+    Ok((pt_len, count))
+}
+
 /// Garante que todos os bytes de padding contidos neste chunk são zero.
-fn verify_chunk_padding(
+pub(crate) fn verify_chunk_padding(
     chunk: &[u8],
-    chunk_index: usize,
+    chunk_index: u64,
     total_needed: u64,
 ) -> Result<(), VaultCryptoError> {
-    let chunk_start = (chunk_index as u64)
+    let chunk_start = chunk_index
         .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
         .ok_or(VaultCryptoError::Overflow)?;
     let chunk_end = chunk_start
@@ -418,7 +428,7 @@ fn parse_and_validate_header(
     Ok((header, header_bytes, logical_len, chunk_count))
 }
 
-fn validate_content_len(
+pub(crate) fn validate_content_len(
     kind: ContainerKind,
     chunk0: &[u8],
     logical_len: u64,
@@ -468,7 +478,7 @@ pub fn decrypt_container(
 
     for idx in 1..chunk_count {
         let pt = decrypt_chunk(&cipher, &header, &header_bytes, container, idx, chunk_count)?;
-        verify_chunk_padding(&pt, idx, total_needed)?;
+        verify_chunk_padding(&pt, idx as u64, total_needed)?;
         let chunk_start = (idx as u64)
             .checked_mul(u64::from(DEFAULT_CHUNK_SIZE))
             .ok_or(VaultCryptoError::Overflow)?;
@@ -528,7 +538,7 @@ pub fn read_plaintext_range(
             &chunk0
         } else {
             owned = decrypt_chunk(&cipher, &header, &header_bytes, container, idx, chunk_count)?;
-            verify_chunk_padding(&owned, idx, total_needed)?;
+            verify_chunk_padding(&owned, idx as u64, total_needed)?;
             &owned
         };
 

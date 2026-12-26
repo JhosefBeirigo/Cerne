@@ -7,7 +7,9 @@
 
 pub mod container;
 pub mod header;
+pub mod reader;
 pub mod recovery;
+pub mod state;
 
 use std::fmt;
 
@@ -24,7 +26,13 @@ pub use header::{
     ARGON2_MAX_T, ARGON2_MIN_M_KIB, ARGON2_MIN_P, ARGON2_MIN_T, Argon2Params, DEK_ID_V1,
     HEADER_FORMAT_VERSION, HEADER_LEN, UnlockedHeader, VaultHeader, parse_header_filename_version,
 };
+pub use reader::{ContainerReader, chunk_physical_offset};
 pub use recovery::{RecoveryKey, decode_recovery_key, encode_recovery_key};
+pub use state::{
+    DeviceKindHwm, OrphanEntry, STATE_AAD_LEN, STATE_FORMAT_VERSION, STATE_HEADER_LEN,
+    STATE_MAGIC, STATE_MAX_BYTES, STATE_TAG_LEN, StagingEntry, VaultStateEnvelope, VaultStateV1,
+    VaultUploadItem, decrypt_state, encrypt_state, load_state, save_state_atomic,
+};
 
 macro_rules! define_secret_key {
     ($name:ident, $doc:expr) => {
@@ -100,6 +108,14 @@ pub enum VaultCryptoError {
     ObjectIdMismatch,
     RangeOutOfBounds,
     AllocationFailed,
+    StateTooLarge,
+    InvalidStateFormat,
+    UnsupportedStateVersion(u64),
+    RandomFailed,
+    EncryptionFailed,
+    SequenceRollback { found: u64, hwm: u64 },
+    SequenceEquivocation { seq: u64 },
+    IoError,
 }
 
 impl fmt::Display for VaultCryptoError {
@@ -144,6 +160,20 @@ impl fmt::Display for VaultCryptoError {
             Self::ObjectIdMismatch => write!(f, "object_id diverge do esperado"),
             Self::RangeOutOfBounds => write!(f, "intervalo de leitura fora dos limites"),
             Self::AllocationFailed => write!(f, "falha ao alocar memória"),
+            Self::StateTooLarge => write!(f, "vault_state.enc excede o teto de 16 MiB"),
+            Self::InvalidStateFormat => write!(f, "formato inválido de vault_state.enc"),
+            Self::UnsupportedStateVersion(v) => {
+                write!(f, "versão interna desconhecida de vault_state.enc: {v}")
+            }
+            Self::RandomFailed => write!(f, "falha ao obter entropia do sistema operacional"),
+            Self::EncryptionFailed => write!(f, "falha ao cifrar dados"),
+            Self::SequenceRollback { found, hwm } => {
+                write!(f, "rollback de seq detectado: {found} < {hwm}")
+            }
+            Self::SequenceEquivocation { seq } => {
+                write!(f, "equívoco de seq detectado: seq={seq} com digest divergente")
+            }
+            Self::IoError => write!(f, "erro de E/S ao acessar arquivo do cofre"),
         }
     }
 }
