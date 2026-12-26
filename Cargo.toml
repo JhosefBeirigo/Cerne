@@ -6,6 +6,8 @@ members = [
     "crates/extractor-runtime",
     "crates/vault-crypto",
     "crates/sync-engine",
+    "crates/epub-sanitize",
+    "crates/extractors",
 ]
 
 [workspace.package]
