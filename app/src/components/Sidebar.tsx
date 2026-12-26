@@ -4,14 +4,12 @@ import {
   Check,
   Clock,
   CloudOff,
-  FileType,
   Folder,
   FolderPlus,
   Lock,
   Palette,
   Pencil,
   RefreshCw,
-  ShieldCheck,
   Star,
   Trash2,
   Unlock,
@@ -19,7 +17,6 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import {
-  ALL_FORMATS,
   THEMES,
   type DocFormat,
   type FolderItem,
@@ -83,14 +80,11 @@ export function Sidebar({
     if (candidate.kind === 'folder' && activeFilter.kind === 'folder') {
       return candidate.folderId === activeFilter.folderId;
     }
-    if (candidate.kind === 'format' && activeFilter.kind === 'format') {
-      return candidate.format === activeFilter.format;
-    }
     return true;
   };
 
   const navBtn = (active: boolean) =>
-    `flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm transition ${
+    `flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[13px] transition ${
       active
         ? 'bg-accent-soft font-medium text-accent'
         : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
@@ -120,14 +114,12 @@ export function Sidebar({
           <button
             onClick={() => commitRename(folder.id)}
             className="rounded p-1 text-accent hover:bg-accent-soft"
-            title="Salvar"
           >
             <Check className="h-3 w-3" />
           </button>
           <button
             onClick={() => setEditingId(null)}
             className="rounded p-1 text-ink-muted hover:bg-surface-hover"
-            title="Cancelar"
           >
             <X className="h-3 w-3" />
           </button>
@@ -142,8 +134,8 @@ export function Sidebar({
           onClick={() => onSelectFilter({ kind: 'folder', folderId: folder.id })}
         >
           <span className="flex min-w-0 items-center gap-2">
-            <Folder className={`h-4 w-4 shrink-0 ${isVault ? 'text-vault' : ''}`} />
-            <span className={`truncate ${isVault ? 'text-xs' : ''}`}>{folder.name}</span>
+            <Folder className={`h-3.5 w-3.5 shrink-0 ${isVault ? 'text-vault' : 'opacity-70'}`} />
+            <span className="truncate">{folder.name}</span>
           </span>
           <span className="text-[11px] text-ink-muted group-hover:hidden">{count}</span>
         </button>
@@ -154,7 +146,7 @@ export function Sidebar({
               setEditingName(folder.name);
             }}
             className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
-            title="Renomear pasta"
+            title="Renomear"
           >
             <Pencil className="h-3 w-3" />
           </button>
@@ -165,7 +157,7 @@ export function Sidebar({
               }
             }}
             className="rounded p-1 text-ink-muted hover:bg-warn-soft hover:text-warn"
-            title="Excluir pasta"
+            title="Excluir"
           >
             <Trash2 className="h-3 w-3" />
           </button>
@@ -175,90 +167,63 @@ export function Sidebar({
   };
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-surface-border bg-surface-panel">
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-surface-border bg-surface-panel">
       {/* Brand */}
-      <div className="flex items-center gap-2.5 border-b border-surface-border px-4 py-3.5">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent font-semibold text-accent-ink">
+      <div className="flex items-center gap-2.5 px-4 py-4">
+        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-xs font-bold text-accent-ink">
           C
         </div>
-        <div className="min-w-0">
-          <div className="text-sm font-semibold tracking-tight text-ink-primary">Cerne</div>
-          <div className="text-[11px] text-ink-muted">Offline-first · BYOC</div>
-        </div>
+        <span className="text-sm font-semibold tracking-tight text-ink-primary">Cerne</span>
       </div>
 
       {/* Navigation */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-3 py-3">
-        {/* Cofre E2EE no topo */}
-        <section className="space-y-1.5 rounded-xl border border-vault/30 bg-surface-card p-2.5">
-          <div className="flex items-center justify-between px-1">
-            <span className="flex items-center gap-1.5 text-xs font-semibold text-vault">
-              <ShieldCheck className="h-3.5 w-3.5" />
+      <div className="flex-1 space-y-6 overflow-y-auto px-3 py-1">
+        {/* Cofre E2EE minimalista no topo */}
+        <section className="space-y-1">
+          <button
+            onClick={vaultUnlocked ? onLockVault : onOpenVaultModal}
+            className="flex w-full items-center justify-between rounded-lg bg-vault-soft/70 px-2.5 py-2 text-[13px] font-medium text-vault transition hover:bg-vault-soft"
+          >
+            <span className="flex items-center gap-2">
+              {vaultUnlocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
               Cofre E2EE
             </span>
-            <span
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                vaultUnlocked ? 'bg-accent-soft text-accent' : 'bg-vault-soft text-vault'
-              }`}
-            >
-              {vaultUnlocked ? 'Aberto' : 'Trancado'}
+            <span className="text-[11px] opacity-80">
+              {vaultUnlocked ? 'Trancar' : 'Abrir'}
             </span>
-          </div>
-
-          {vaultUnlocked ? (
-            <>
-              <div className="space-y-0.5 pt-0.5">
-                {vaultFolders.map((folder) => renderFolderRow(folder, true))}
-              </div>
-              <div className="flex gap-1.5">
-                <button
-                  onClick={() => onCreateFolder('vault')}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-surface-border px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover"
-                >
-                  <FolderPlus className="h-3 w-3" />
-                  Pasta
-                </button>
-                <button
-                  onClick={onLockVault}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-surface-border px-2 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover"
-                >
-                  <Lock className="h-3 w-3" />
-                  Trancar
-                </button>
-              </div>
-            </>
-          ) : (
-            <button
-              onClick={onOpenVaultModal}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-vault-soft px-2.5 py-1.5 text-xs font-medium text-vault transition hover:opacity-90"
-            >
-              <Unlock className="h-3.5 w-3.5" />
-              Destrancar Cofre
-            </button>
+          </button>
+          {vaultUnlocked && (
+            <div className="space-y-0.5 pl-1 pt-0.5">
+              {vaultFolders.map((folder) => renderFolderRow(folder, true))}
+              <button
+                onClick={() => onCreateFolder('vault')}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
+              >
+                <FolderPlus className="h-3 w-3" />
+                Nova pasta no Cofre
+              </button>
+            </div>
           )}
         </section>
 
-        {/* Biblioteca Pública */}
+        {/* Biblioteca */}
         <section className="space-y-0.5">
-          <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            Biblioteca Pública
-          </div>
           <button
             className={navBtn(isSelected({ kind: 'all' }))}
             onClick={() => onSelectFilter({ kind: 'all' })}
           >
             <span className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4" />
-              Todos os itens
+              <BookOpen className="h-3.5 w-3.5" />
+              Biblioteca
             </span>
-            <span className="text-xs text-ink-muted">{publicDocs.length}</span>
+            <span className="text-[11px] text-ink-muted">{publicDocs.length}</span>
           </button>
           <button
             className={navBtn(isSelected({ kind: 'recent' }))}
             onClick={() => onSelectFilter({ kind: 'recent' })}
           >
             <span className="flex items-center gap-2">
-              <Clock className="h-4 w-4" />
+              <Clock className="h-3.5 w-3.5" />
               Recentes
             </span>
           </button>
@@ -267,57 +232,28 @@ export function Sidebar({
             onClick={() => onSelectFilter({ kind: 'favorites' })}
           >
             <span className="flex items-center gap-2">
-              <Star className="h-4 w-4" />
+              <Star className="h-3.5 w-3.5" />
               Favoritos
             </span>
           </button>
-          <button
-            className={navBtn(isSelected({ kind: 'conflicts' }))}
-            onClick={() => onSelectFilter({ kind: 'conflicts' })}
-          >
-            <span className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4" />
-              Conflitos
-            </span>
-            {conflictCount > 0 && (
-              <span className="rounded-full bg-warn-soft px-1.5 py-0.5 text-[11px] font-medium text-warn">
-                {conflictCount}
+          {conflictCount > 0 && (
+            <button
+              className={navBtn(isSelected({ kind: 'conflicts' }))}
+              onClick={() => onSelectFilter({ kind: 'conflicts' })}
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 text-warn" />
+                Conflitos
               </span>
-            )}
-          </button>
-        </section>
-
-        {/* Tipos de arquivo */}
-        <section className="space-y-0.5">
-          <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            Tipos
-          </div>
-          {ALL_FORMATS.map((fmt) => {
-            const count = documents.filter(
-              (d) => d.format === fmt && (d.zone === 'public' || vaultUnlocked),
-            ).length;
-            return (
-              <button
-                key={fmt}
-                className={navBtn(isSelected({ kind: 'format', format: fmt }))}
-                onClick={() => onSelectFilter({ kind: 'format', format: fmt })}
-              >
-                <span className="flex items-center gap-2">
-                  <FileType className="h-3.5 w-3.5" />
-                  {fmt}
-                </span>
-                <span className="text-xs text-ink-muted">{count}</span>
-              </button>
-            );
-          })}
+              <span className="text-[11px] font-medium text-warn">{conflictCount}</span>
+            </button>
+          )}
         </section>
 
         {/* Pastas */}
         <section className="space-y-0.5">
           <div className="flex items-center justify-between px-2.5 pb-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-              Pastas
-            </span>
+            <span className="text-[11px] font-medium text-ink-muted">Pastas</span>
             <button
               onClick={() => onCreateFolder('public')}
               className="rounded p-0.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
@@ -330,13 +266,10 @@ export function Sidebar({
         </section>
       </div>
 
-      {/* Theme picker + Sync status footer */}
+      {/* Footer minimalista: Sync + Tema */}
       <div className="relative border-t border-surface-border px-3 py-2.5">
         {themeOpen && (
           <div className="absolute bottom-12 left-3 right-3 z-30 rounded-xl border border-surface-border bg-surface-card p-1.5 shadow-xl">
-            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-              Tema do aplicativo
-            </div>
             <div className="grid grid-cols-1 gap-0.5">
               {THEMES.map((t) => (
                 <button
@@ -353,12 +286,12 @@ export function Sidebar({
                 >
                   <span className="flex items-center gap-2">
                     <span
-                      className="h-3 w-3 rounded-full border border-black/15"
+                      className="h-2.5 w-2.5 rounded-full border border-black/15"
                       style={{ backgroundColor: t.swatch }}
                     />
                     {t.label}
                   </span>
-                  {theme === t.id && <Check className="h-3.5 w-3.5" />}
+                  {theme === t.id && <Check className="h-3 w-3" />}
                 </button>
               ))}
             </div>
@@ -368,12 +301,12 @@ export function Sidebar({
         <div className="flex items-center justify-between">
           <button
             onClick={onToggleSync}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
-            title="Sincronização (documentos + páginas de leitura entre dispositivos)"
+            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+            title="Sincronização (arquivos e páginas de leitura)"
           >
             {syncState === 'offline' ? (
               <>
-                <CloudOff className="h-3.5 w-3.5 text-ink-muted" />
+                <CloudOff className="h-3.5 w-3.5" />
                 Offline
               </>
             ) : (
@@ -381,18 +314,18 @@ export function Sidebar({
                 <RefreshCw
                   className={`h-3.5 w-3.5 text-accent ${syncState === 'syncing' ? 'animate-spin' : ''}`}
                 />
-                {syncState === 'syncing' ? 'Sincronizando...' : 'Drive em dia'}
+                {syncState === 'syncing' ? 'Sincronizando' : 'Em dia'}
               </>
             )}
           </button>
 
           <button
             onClick={() => setThemeOpen((o) => !o)}
-            className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
-            title="Escolher tema"
+            className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+            title="Tema"
+            aria-label="Escolher tema"
           >
-            <Palette className="h-3.5 w-3.5" />
-            Tema
+            <Palette className="h-4 w-4" />
           </button>
         </div>
       </div>
