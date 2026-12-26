@@ -1,0 +1,17 @@
+[package]
+name = "sync-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+core-domain = { path = "../core-domain" }
+postcard = { version = "1.0", features = ["alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+vault-crypto = { path = "../vault-crypto" }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[lints]
+workspace = true

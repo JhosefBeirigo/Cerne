@@ -5,6 +5,7 @@ members = [
     "crates/storage-db",
     "crates/extractor-runtime",
     "crates/vault-crypto",
+    "crates/sync-engine",
 ]
 
 [workspace.package]

@@ -643,6 +643,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync-engine"
+version = "0.1.0"
+dependencies = [
+ "core-domain",
+ "postcard",
+ "serde",
+ "vault-crypto",
+ "zeroize",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
