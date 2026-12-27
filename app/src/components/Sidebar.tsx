@@ -35,6 +35,7 @@ export type NavFilter =
   | { kind: 'favorites' }
   | { kind: 'conflicts' }
   | { kind: 'trash' }
+  | { kind: 'folders' }
   | { kind: 'format'; format: DocFormat }
   | { kind: 'folder'; folderId: string };
 
@@ -147,7 +148,6 @@ export function Sidebar({
   const [themeOpen, setThemeOpen] = useState(false);
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
-  const [foldersSectionOpen, setFoldersSectionOpen] = useState(true);
   const [stacksSectionOpen, setStacksSectionOpen] = useState(true);
 
   const toggleNode = (key: string) => {
@@ -328,38 +328,35 @@ export function Sidebar({
     });
   };
 
-  const publicTree = buildFolderTree(publicFolders, documents);
   const vaultTree = buildFolderTree(vaultFolders, documents);
 
-  const typeStacks: { label: string; format: DocFormat; count: number }[] = (
-    [
-      {
-        label: 'Livros',
-        format: 'EPUB' as DocFormat,
-        count: publicDocs.filter((d) => d.format === 'EPUB').length,
-      },
-      {
-        label: 'PDF',
-        format: 'PDF' as DocFormat,
-        count: publicDocs.filter((d) => d.format === 'PDF').length,
-      },
-      {
-        label: 'Planilhas',
-        format: 'XLSX' as DocFormat,
-        count: publicDocs.filter((d) => ['XLSX', 'ODS', 'XLS'].includes(d.format)).length,
-      },
-      {
-        label: 'Documentos',
-        format: 'DOCX' as DocFormat,
-        count: publicDocs.filter((d) => ['DOCX', 'ODT', 'HTML'].includes(d.format)).length,
-      },
-      {
-        label: 'Notas',
-        format: 'MD' as DocFormat,
-        count: publicDocs.filter((d) => ['MD', 'TXT'].includes(d.format)).length,
-      },
-    ] satisfies { label: string; format: DocFormat; count: number }[]
-  ).filter((s) => s.count > 0);
+  const typeStacks: { label: string; format: DocFormat; count: number }[] = [
+    {
+      label: 'Livros',
+      format: 'EPUB',
+      count: publicDocs.filter((d) => d.format === 'EPUB').length,
+    },
+    {
+      label: 'PDF',
+      format: 'PDF',
+      count: publicDocs.filter((d) => d.format === 'PDF').length,
+    },
+    {
+      label: 'Planilhas',
+      format: 'XLSX',
+      count: publicDocs.filter((d) => ['XLSX', 'ODS', 'XLS'].includes(d.format)).length,
+    },
+    {
+      label: 'Documentos',
+      format: 'DOCX',
+      count: publicDocs.filter((d) => ['DOCX', 'ODT', 'HTML'].includes(d.format)).length,
+    },
+    {
+      label: 'Notas',
+      format: 'MD',
+      count: publicDocs.filter((d) => ['MD', 'TXT'].includes(d.format)).length,
+    },
+  ];
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-surface-border bg-surface-panel">
@@ -455,65 +452,54 @@ export function Sidebar({
           </button>
         </section>
 
-        {/* Pilhas por tipo (estilo Obsidian) */}
-        {typeStacks.length > 0 && (
-          <section className="space-y-0.5">
-            <button
-              onClick={() => setStacksSectionOpen((o) => !o)}
-              className="flex w-full items-center gap-1 rounded px-2.5 pb-1 text-[11px] font-medium text-ink-muted transition hover:text-ink-primary"
-            >
-              {stacksSectionOpen ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
-              )}
-              Pilhas por tipo
-            </button>
-            {stacksSectionOpen && (
-              <div className="ml-2.5 space-y-0.5 border-l border-surface-border/70 pl-1.5">
-                {typeStacks.map((stack) => (
-                  <button
-                    key={stack.label}
-                    onClick={() => onSelectFilter({ kind: 'format', format: stack.format })}
-                    className={navBtn(
-                      activeFilter.kind === 'format' && activeFilter.format === stack.format,
-                    )}
-                  >
-                    <span className="flex items-center gap-2 truncate">
-                      <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                      <span className="truncate">{stack.label}</span>
-                    </span>
-                    <span className="text-[11px] tabular-nums text-ink-muted">{stack.count}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Pastas (árvore hierárquica) */}
+        {/* Pilhas por tipo (sempre visíveis na barra lateral, estilo Obsidian) */}
         <section className="space-y-0.5">
-          <div className="flex items-center justify-between px-1.5 pb-1">
-            <button
-              onClick={() => setFoldersSectionOpen((o) => !o)}
-              className="flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-ink-muted transition hover:text-ink-primary"
-            >
-              {foldersSectionOpen ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
-              )}
-              Pastas
-            </button>
-            <button
-              onClick={() => onCreateFolder('public')}
-              className="rounded p-0.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
-              title="Nova pasta (use / para subpasta, ex.: Boletos/2026)"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          {foldersSectionOpen && renderFolderTree(publicTree, false)}
+          <button
+            onClick={() => setStacksSectionOpen((o) => !o)}
+            className="flex w-full items-center gap-1 rounded px-2.5 pb-1 text-[11px] font-medium text-ink-muted transition hover:text-ink-primary"
+          >
+            {stacksSectionOpen ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+            Pilhas
+          </button>
+          {stacksSectionOpen && (
+            <div className="ml-2.5 space-y-0.5 border-l border-surface-border/70 pl-1.5">
+              {typeStacks.map((stack) => (
+                <button
+                  key={stack.label}
+                  onClick={() => onSelectFilter({ kind: 'format', format: stack.format })}
+                  className={navBtn(
+                    activeFilter.kind === 'format' && activeFilter.format === stack.format,
+                  )}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                    <span className="truncate">{stack.label}</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-ink-muted">{stack.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Botão para abrir a tela dedicada de Pastas & Organização */}
+        <section className="space-y-0.5">
+          <button
+            onClick={() => onSelectFilter({ kind: 'folders' })}
+            className={navBtn(isSelected({ kind: 'folders' }))}
+          >
+            <span className="flex items-center gap-2">
+              <FolderOpen className="h-3.5 w-3.5" />
+              Pastas &amp; Organizar
+            </span>
+            <span className="text-[11px] tabular-nums text-ink-muted">
+              {publicFolders.length}
+            </span>
+          </button>
         </section>
       </div>
 

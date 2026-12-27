@@ -20,6 +20,7 @@ import { ConflictModal, type ConflictResolution } from './components/ConflictMod
 import { ContextMenu } from './components/ContextMenu';
 import { DetailPanel } from './components/DetailPanel';
 import { DocumentList } from './components/DocumentList';
+import { FolderManagerView } from './components/FolderManagerView';
 import { NewNoteModal } from './components/NewNoteModal';
 import { ReaderView } from './components/ReaderView';
 import {
@@ -1819,6 +1820,18 @@ export function App() {
         </div>
 
         {/* Content */}
+        {activeFilter.kind === 'folders' ? (
+          <FolderManagerView
+            folders={folders}
+            documents={documents}
+            onCreateFolder={handleCreateFolder}
+            onRenameFolder={handleRenameFolder}
+            onDeleteFolder={handleDeleteFolder}
+            onMoveDocument={handleMoveDocument}
+            onOpenAutoOrganize={() => setAutoOrgOpen(true)}
+            onOpenDocument={(docId) => setReaderDocId(docId)}
+          />
+        ) : (
         <div className="flex-1 overflow-y-auto">
           {showContinueShelf && (
             <section className="border-b border-surface-border/60 px-6 py-4">
@@ -1871,6 +1884,7 @@ export function App() {
             viewMode={viewMode}
           />
         </div>
+        )}
       </main>
 
       {selectedDoc && (
