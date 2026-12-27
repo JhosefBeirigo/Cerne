@@ -1,28 +1,52 @@
 import type { DocFormat, FolderItem, LibraryDocument } from './cerneApi';
 
-export type AutoRuleMatchField = 'format' | 'contains';
+export type AutoRuleMatchField = 'format' | 'title' | 'content';
 
 export interface AutoRule {
   id: string;
   enabled: boolean;
   field: AutoRuleMatchField;
+  /** Para `title`/`content`, aceita múltiplas palavras-chave separadas por vírgula (qualquer uma aciona a regra). */
   value: string;
   targetFolderId: string;
+  /** Nome opcional caso a pasta ainda não exista (ex.: "Notas Fiscais"). */
+  targetFolderName?: string;
 }
 
 export const DEFAULT_AUTO_RULES: AutoRule[] = [
   { id: 'rule-epub', enabled: true, field: 'format', value: 'EPUB', targetFolderId: 'livros' },
-  { id: 'rule-pdf', enabled: false, field: 'format', value: 'PDF', targetFolderId: 'livros' },
   { id: 'rule-md', enabled: true, field: 'format', value: 'MD', targetFolderId: 'notas' },
   { id: 'rule-txt', enabled: true, field: 'format', value: 'TXT', targetFolderId: 'notas' },
   {
     id: 'rule-artigo',
     enabled: true,
-    field: 'contains',
+    field: 'title',
     value: 'resumo',
     targetFolderId: 'artigos',
   },
+  {
+    id: 'rule-nfe',
+    enabled: true,
+    field: 'content',
+    value: 'nota fiscal, danfe, cnpj, recibo',
+    targetFolderId: 'notas-fiscais',
+    targetFolderName: 'Notas Fiscais',
+  },
 ];
+
+function normalizeText(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function splitKeywords(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((k) => normalizeText(k.trim()))
+    .filter((k) => k.length > 0);
+}
 
 export interface MoveSuggestion {
   docId: string;
@@ -47,7 +71,7 @@ const STOPWORDS = new Set([
   'uma', 'noite', 'aqui', 'pela', 'pelo', 'tipo', 'v1', '2027',
 ]);
 
-/** 1) Sugestões por regras simples (formato / palavra-chave no título ou trecho). Nunca toca no Cofre. */
+/** 1) Sugestões por regras simples (formato, título ou palavra-chave dentro da página). Nunca toca no Cofre. */
 export function suggestByRules(
   documents: LibraryDocument[],
   folders: FolderItem[],
@@ -58,17 +82,33 @@ export function suggestByRules(
 
   for (const doc of documents) {
     if (doc.zone !== 'public') continue;
+    const normTitle = normalizeText(doc.title);
+    const normContent = normalizeText(doc.excerpt);
+
     for (const rule of rules) {
       if (!rule.enabled) continue;
-      if (!folderMap.has(rule.targetFolderId)) continue;
+      const targetName = folderMap.get(rule.targetFolderId) ?? rule.targetFolderName;
+      if (!targetName) continue;
       if (doc.folder === rule.targetFolderId) continue;
 
-      const matched =
-        rule.field === 'format'
-          ? doc.format === (rule.value.toUpperCase() as DocFormat)
-          : `${doc.title} ${doc.excerpt}`
-              .toLowerCase()
-              .includes(rule.value.trim().toLowerCase());
+      let matched = false;
+      let reason = '';
+
+      if (rule.field === 'format') {
+        matched = doc.format === (rule.value.toUpperCase() as DocFormat);
+        reason = `Formato ${rule.value}`;
+      } else {
+        const keywords = splitKeywords(rule.value);
+        const haystack = rule.field === 'title' ? normTitle : normContent;
+        const hit = keywords.find((kw) => haystack.includes(kw));
+        if (hit) {
+          matched = true;
+          reason =
+            rule.field === 'title'
+              ? `Título: "${hit}"`
+              : `No texto: "${hit}"`;
+        }
+      }
 
       if (matched) {
         suggestions.push({
@@ -76,11 +116,8 @@ export function suggestByRules(
           docTitle: doc.title,
           fromFolderId: doc.folder,
           toFolderId: rule.targetFolderId,
-          toFolderName: folderMap.get(rule.targetFolderId) ?? rule.targetFolderId,
-          reason:
-            rule.field === 'format'
-              ? `Formato ${rule.value}`
-              : `Contém "${rule.value}"`,
+          toFolderName: targetName,
+          reason,
         });
         break;
       }

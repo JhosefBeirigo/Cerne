@@ -163,6 +163,20 @@ export const INITIAL_DOCUMENTS: LibraryDocument[] = [
       'Guia de formatação, fontes e espaçamento recomendados para leitura confortável em telas e e-ink...',
   },
   {
+    id: 'doc-7',
+    zone: 'public',
+    title: 'Comprovante Monitor 27',
+    logicalPath: 'Notas/Comprovante-Monitor.pdf',
+    folder: 'notas',
+    format: 'PDF',
+    sizeBytes: 214_500,
+    updatedAt: '15 dez',
+    readingPercent: 0,
+    downloaded: true,
+    excerpt:
+      'DANFE / Nota Fiscal Eletrônica nº 000.412.889 — CNPJ 00.000.000/0001-00. Valor total R$ 1.899,00.',
+  },
+  {
     id: 'vdoc-1',
     zone: 'vault',
     title: 'Planejamento Financeiro 2027',

@@ -37,9 +37,10 @@ export function AutoOrganizeModal({
   onClose,
 }: AutoOrganizeModalProps) {
   const [tab, setTab] = useState<Tab>('rules');
-  const [newField, setNewField] = useState<'format' | 'contains'>('contains');
+  const [newField, setNewField] = useState<'format' | 'title' | 'content'>('content');
   const [newValue, setNewValue] = useState('');
   const [newTarget, setNewTarget] = useState('livros');
+  const [newCategoryName, setNewCategoryName] = useState('');
 
   const publicFolders = useMemo(() => folders.filter((f) => f.zone === 'public'), [folders]);
   const ruleSuggestions = useMemo(
@@ -57,6 +58,13 @@ export function AutoOrganizeModal({
   const handleAddRule = () => {
     const val = newField === 'format' ? newValue || 'EPUB' : newValue.trim();
     if (!val) return;
+    const customName = newCategoryName.trim();
+    const targetFolderId = customName
+      ? `cat-${customName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-')}`
+      : publicFolders.some((f) => f.id === newTarget)
+        ? newTarget
+        : (publicFolders[0]?.id ?? 'livros');
+
     onUpdateRules([
       ...rules,
       {
@@ -64,12 +72,12 @@ export function AutoOrganizeModal({
         enabled: true,
         field: newField,
         value: val,
-        targetFolderId: publicFolders.some((f) => f.id === newTarget)
-          ? newTarget
-          : (publicFolders[0]?.id ?? 'livros'),
+        targetFolderId,
+        targetFolderName: customName || undefined,
       },
     ]);
     setNewValue('');
+    setNewCategoryName('');
   };
 
   return (
@@ -133,6 +141,7 @@ export function AutoOrganizeModal({
                 {rules.map((rule) => {
                   const targetName =
                     publicFolders.find((f) => f.id === rule.targetFolderId)?.name ??
+                    rule.targetFolderName ??
                     rule.targetFolderId;
                   return (
                     <div
@@ -155,7 +164,9 @@ export function AutoOrganizeModal({
                         <span className="truncate text-ink-primary">
                           {rule.field === 'format'
                             ? `Formato ${rule.value}`
-                            : `Contém "${rule.value}"`}
+                            : rule.field === 'title'
+                              ? `Título: "${rule.value}"`
+                              : `No texto: "${rule.value}"`}
                         </span>
                         <ArrowRight className="h-3 w-3 shrink-0 text-ink-muted" />
                         <span className="truncate font-medium text-accent">{targetName}</span>
@@ -171,58 +182,74 @@ export function AutoOrganizeModal({
                 })}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-surface-border p-2.5">
-                <select
-                  value={newField}
-                  onChange={(e) => {
-                    const next = e.target.value as 'format' | 'contains';
-                    setNewField(next);
-                    setNewValue(next === 'format' ? 'EPUB' : '');
-                  }}
-                  className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
-                >
-                  <option value="contains">Contém</option>
-                  <option value="format">Formato</option>
-                </select>
-                {newField === 'format' ? (
+              <div className="space-y-2 rounded-lg border border-dashed border-surface-border p-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <select
-                    value={newValue || 'EPUB'}
-                    onChange={(e) => setNewValue(e.target.value)}
+                    value={newField}
+                    onChange={(e) => {
+                      const next = e.target.value as 'format' | 'title' | 'content';
+                      setNewField(next);
+                      setNewValue(next === 'format' ? 'EPUB' : '');
+                    }}
                     className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
                   >
-                    {ALL_FORMATS.map((fmt) => (
-                      <option key={fmt} value={fmt}>
-                        {fmt}
+                    <option value="content">Dentro da página (texto)</option>
+                    <option value="title">No título</option>
+                    <option value="format">Formato</option>
+                  </select>
+                  {newField === 'format' ? (
+                    <select
+                      value={newValue || 'EPUB'}
+                      onChange={(e) => setNewValue(e.target.value)}
+                      className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
+                    >
+                      {ALL_FORMATS.map((fmt) => (
+                        <option key={fmt} value={fmt}>
+                          {fmt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      value={newValue}
+                      onChange={(e) => setNewValue(e.target.value)}
+                      placeholder={
+                        newField === 'content'
+                          ? 'ex.: nota fiscal, danfe, cnpj'
+                          : 'palavra-chave no título'
+                      }
+                      className="min-w-[160px] flex-1 rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
+                    />
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ArrowRight className="h-3.5 w-3.5 text-ink-muted" />
+                  <select
+                    value={newTarget}
+                    disabled={newCategoryName.trim().length > 0}
+                    onChange={(e) => setNewTarget(e.target.value)}
+                    className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none disabled:opacity-40"
+                  >
+                    {publicFolders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
                       </option>
                     ))}
                   </select>
-                ) : (
                   <input
-                    value={newValue}
-                    onChange={(e) => setNewValue(e.target.value)}
-                    placeholder="palavra-chave"
-                    className="min-w-[120px] flex-1 rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    placeholder="ou nova categoria (ex.: Notas Fiscais)"
+                    className="min-w-[150px] flex-1 rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
                   />
-                )}
-                <ArrowRight className="h-3.5 w-3.5 text-ink-muted" />
-                <select
-                  value={newTarget}
-                  onChange={(e) => setNewTarget(e.target.value)}
-                  className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
-                >
-                  {publicFolders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  onClick={handleAddRule}
-                  className="flex items-center gap-1 rounded bg-accent px-2.5 py-1 font-medium text-accent-ink hover:opacity-90"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Adicionar
-                </button>
+                  <button
+                    onClick={handleAddRule}
+                    className="flex items-center gap-1 rounded bg-accent px-2.5 py-1 font-medium text-accent-ink hover:opacity-90"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Adicionar
+                  </button>
+                </div>
               </div>
 
               <SuggestionPreview
