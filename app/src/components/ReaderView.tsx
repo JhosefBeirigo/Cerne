@@ -42,7 +42,7 @@ const DEFAULT_PREFS: ReaderPrefs = {
   maxWidth: 700,
   lineHeight: 1.75,
   marginX: 32,
-  layoutMode: 'scroll',
+  layoutMode: 'paged',
 };
 
 const READER_THEME_STYLES: Record<
@@ -1269,41 +1269,43 @@ export function ReaderView({
             </div>
           </div>
 
-          <div>
-            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
-              Tipografia (offline)
-            </div>
-            <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
-              {(
-                [
-                  ['serif', 'Serifadas'],
-                  ['sans', 'Sem serifa'],
-                  ['mono', 'Monoespaçadas'],
-                ] as const
-              ).map(([cat, title]) => (
-                <div key={cat}>
-                  <div className="mb-1 text-[9px] uppercase tracking-wider" style={{ color: t.muted }}>
-                    {title}
+          {document.format !== 'PDF' && (
+            <div>
+              <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
+                Tipografia (offline)
+              </div>
+              <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
+                {(
+                  [
+                    ['serif', 'Serifadas'],
+                    ['sans', 'Sem serifa'],
+                    ['mono', 'Monoespaçadas'],
+                  ] as const
+                ).map(([cat, title]) => (
+                  <div key={cat}>
+                    <div className="mb-1 text-[9px] uppercase tracking-wider" style={{ color: t.muted }}>
+                      {title}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {READER_FONTS.filter((f) => f.category === cat).map((font) => (
+                        <button
+                          key={font.id}
+                          onClick={() => setPrefs((p) => ({ ...p, fontFamily: font.id }))}
+                          className={`truncate rounded-md border px-2 py-1 text-left text-[11px] transition ${
+                            prefs.fontFamily === font.id ? 'ring-2 ring-accent font-semibold' : ''
+                          }`}
+                          style={{ borderColor: t.border, fontFamily: font.css }}
+                          title={font.label}
+                        >
+                          {font.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-1">
-                    {READER_FONTS.filter((f) => f.category === cat).map((font) => (
-                      <button
-                        key={font.id}
-                        onClick={() => setPrefs((p) => ({ ...p, fontFamily: font.id }))}
-                        className={`truncate rounded-md border px-2 py-1 text-left text-[11px] transition ${
-                          prefs.fontFamily === font.id ? 'ring-2 ring-accent font-semibold' : ''
-                        }`}
-                        style={{ borderColor: t.border, fontFamily: font.css }}
-                        title={font.label}
-                      >
-                        {font.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           {document.format !== 'PDF' && (
             <SliderRow
