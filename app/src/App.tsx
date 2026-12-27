@@ -197,6 +197,7 @@ export function App() {
   const [theme, setTheme] = useState<ThemeId>(loadSavedTheme);
   const [settingsHydrated, setSettingsHydrated] = useState<boolean>(() => !isTauriRuntime());
   const searchRef = useRef<HTMLInputElement>(null);
+  const previewBuffersRef = useRef<Map<string, ArrayBuffer>>(new Map());
   const toastSeqRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -498,6 +499,7 @@ export function App() {
       setDocuments((prev) => prev.filter((d) => d.zone !== 'vault'));
       setFolders((prev) => prev.filter((f) => f.zone !== 'vault'));
     }
+    previewBuffersRef.current.clear();
     setVaultUnlocked(false);
     setNewNoteOpen(false);
     setReaderDocId(null);
@@ -923,8 +925,17 @@ export function App() {
     const imported: LibraryDocument[] = filesArr.map((file, idx) => {
       const format = formatFromFilename(file.name);
       const title = file.name.replace(/\.[^.]+$/, '');
+      const id = `imp-${Date.now()}-${idx}`;
+      if (format === 'PDF' || format === 'EPUB') {
+        void file
+          .arrayBuffer()
+          .then((buf) => {
+            previewBuffersRef.current.set(id, buf);
+          })
+          .catch(() => {});
+      }
       return {
-        id: `imp-${Date.now()}-${idx}`,
+        id,
         zone: targetFolder.zone,
         title,
         logicalPath: `${targetFolder.name}/${file.name}`,
@@ -1143,18 +1154,18 @@ export function App() {
     applyCover();
   };
 
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
   const progressTimerRef = useRef<number | null>(null);
   const handleUpdateProgress = useCallback(
     (id: string, percent: number, page: number, totalPages: number) => {
-      let isPublic = false;
+      const target = documentsRef.current.find((d) => d.id === id);
       setDocuments((prev) =>
-        prev.map((d) => {
-          if (d.id !== id) return d;
-          isPublic = d.zone === 'public';
-          return { ...d, readingPercent: percent, currentPage: page, totalPages };
-        }),
+        prev.map((d) =>
+          d.id === id ? { ...d, readingPercent: percent, currentPage: page, totalPages } : d,
+        ),
       );
-      if (isTauriRuntime() && isPublic) {
+      if (isTauriRuntime() && target?.zone === 'public') {
         if (progressTimerRef.current !== null) {
           window.clearTimeout(progressTimerRef.current);
         }
@@ -1483,6 +1494,7 @@ export function App() {
       {readerDoc && (
         <ReaderView
           document={readerDoc}
+          previewBuffer={previewBuffersRef.current.get(readerDoc.id) ?? null}
           onClose={() => setReaderDocId(null)}
           onUpdateProgress={handleUpdateProgress}
           onUpdateContent={handleUpdateContent}

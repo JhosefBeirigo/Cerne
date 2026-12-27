@@ -7,9 +7,13 @@ import {
   Lock,
   Settings2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryDocument } from '../lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
+import type { EpubBookHandle } from './EpubBookReader';
+
+const PdfCanvasReader = lazy(() => import('./PdfCanvasReader'));
+const EpubBookReader = lazy(() => import('./EpubBookReader'));
 
 export type ReaderTheme = 'paper' | 'sepia' | 'dark' | 'amoled';
 
@@ -123,6 +127,7 @@ function buildSamplePages(doc: LibraryDocument): string[] {
 
 interface ReaderViewProps {
   document: LibraryDocument;
+  previewBuffer?: ArrayBuffer | null;
   onClose: () => void;
   onUpdateProgress: (id: string, percent: number, page: number, totalPages: number) => void;
   onUpdateContent: (id: string, content: string) => void;
@@ -130,11 +135,13 @@ interface ReaderViewProps {
 
 export function ReaderView({
   document,
+  previewBuffer,
   onClose,
   onUpdateProgress,
   onUpdateContent,
 }: ReaderViewProps) {
   const isEditable = document.format === 'MD' || document.format === 'TXT';
+  const isBinaryBook = document.format === 'PDF' || document.format === 'EPUB';
   const [prefs, setPrefs] = useState<ReaderPrefs>(loadPrefs);
   const [prefsHydrated, setPrefsHydrated] = useState<boolean>(() => !isTauriRuntime());
   const [chromeVisible, setChromeVisible] = useState(true);
@@ -142,13 +149,22 @@ export function ReaderView({
   const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [fullContent, setFullContent] = useState(document.excerpt);
   const [draft, setDraft] = useState(document.excerpt);
+  const [binaryData, setBinaryData] = useState<ArrayBuffer | null>(previewBuffer ?? null);
+  const [binaryLoading, setBinaryLoading] = useState(false);
+  const [binaryError, setBinaryError] = useState<string | null>(null);
+  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+  const [epubTotalPages, setEpubTotalPages] = useState<number | null>(null);
   const [savedLabel, setSavedLabel] = useState<'Salvo' | 'Salvando...'>('Salvo');
+  const epubRef = useRef<EpubBookHandle>(null);
 
   const pages = useMemo(
     () => (isEditable ? [fullContent] : buildSamplePages(document)),
     [isEditable, fullContent, document],
   );
-  const totalPages = document.totalPages && document.totalPages > 0 ? document.totalPages : pages.length;
+  const totalPages =
+    pdfPageCount ??
+    epubTotalPages ??
+    (document.totalPages && document.totalPages > 0 ? document.totalPages : pages.length);
   const initialPage = useMemo(() => {
     if (document.currentPage && document.currentPage >= 1) {
       return Math.min(document.currentPage, totalPages);
@@ -196,6 +212,11 @@ export function ReaderView({
   useEffect(() => {
     setFullContent(document.excerpt);
     setDraft(document.excerpt);
+    setBinaryData(previewBuffer ?? null);
+    setBinaryLoading(false);
+    setBinaryError(null);
+    setPdfPageCount(null);
+    setEpubTotalPages(null);
     setCurrentPage(initialPage);
     setMode('read');
     setChromeVisible(true);
@@ -225,7 +246,51 @@ export function ReaderView({
         cancelled = true;
       };
     }
+    if (isTauriRuntime() && isBinaryBook) {
+      let cancelled = false;
+      setBinaryLoading(true);
+      setBinaryError(null);
+      const cmd = document.zone === 'vault' ? 'vault_read_file' : 'read_document_bytes';
+      const args = document.zone === 'vault' ? { entryId: document.id } : { fileId: document.id };
+      void invokeCommand<ArrayBuffer>(cmd, args)
+        .then((buf) => {
+          if (cancelled) return;
+          if (buf instanceof ArrayBuffer && buf.byteLength > 0) {
+            setBinaryData(buf);
+          } else {
+            setBinaryError('Arquivo vazio ou ilegível.');
+          }
+          setBinaryLoading(false);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setBinaryError('Não foi possível abrir o arquivo local.');
+            setBinaryLoading(false);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
   }, [document.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleLoadedPdfPages = useCallback((numPages: number) => {
+    setPdfPageCount(numPages);
+    setCurrentPage((cur) => Math.max(1, Math.min(numPages, cur)));
+  }, []);
+
+  const handleEpubProgress = useCallback(
+    (percent: number, page: number, total: number) => {
+      setCurrentPage(page);
+      setEpubTotalPages(total);
+      onUpdateProgress(document.id, percent, page, total);
+    },
+    [document.id, onUpdateProgress],
+  );
+
+  const handleToggleChrome = useCallback(() => {
+    setChromeVisible((v) => !v);
+  }, []);
 
   // Auto-save local para notas Markdown/TXT (só dispara quando draft diverge do conteúdo salvo).
   useEffect(() => {
@@ -243,7 +308,8 @@ export function ReaderView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (mode === 'edit') {
         if (e.key === 'Escape') {
-          if (draft !== document.excerpt) {
+          if (draft !== fullContent) {
+            setFullContent(draft);
             onUpdateContent(document.id, draft);
           }
           setMode('read');
@@ -257,10 +323,18 @@ export function ReaderView({
           onClose();
         }
       } else if (e.key === 'ArrowRight' && !isEditable) {
+        if (document.format === 'EPUB' && binaryData && epubRef.current) {
+          epubRef.current.next();
+          return;
+        }
         const clamped = Math.max(1, Math.min(totalPages, currentPage + 1));
         setCurrentPage(clamped);
         onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
       } else if (e.key === 'ArrowLeft' && !isEditable) {
+        if (document.format === 'EPUB' && binaryData && epubRef.current) {
+          epubRef.current.prev();
+          return;
+        }
         const clamped = Math.max(1, Math.min(totalPages, currentPage - 1));
         setCurrentPage(clamped);
         onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
@@ -305,6 +379,14 @@ export function ReaderView({
   };
 
   const goToPage = (next: number) => {
+    if (document.format === 'EPUB' && binaryData && epubRef.current) {
+      if (next > currentPage) {
+        epubRef.current.next();
+      } else if (next < currentPage) {
+        epubRef.current.prev();
+      }
+      return;
+    }
     const clamped = Math.max(1, Math.min(totalPages, next));
     setCurrentPage(clamped);
     const pct = Math.round((clamped / totalPages) * 100);
@@ -525,6 +607,41 @@ export function ReaderView({
               }}
               placeholder="Escreva sua nota..."
             />
+          ) : binaryLoading ? (
+            <div className="py-20 text-center text-xs opacity-65">Carregando documento...</div>
+          ) : binaryError ? (
+            <div className="rounded-xl border border-warn/30 bg-warn-soft p-6 text-center text-xs text-warn">
+              {binaryError}
+            </div>
+          ) : document.format === 'PDF' && binaryData ? (
+            <Suspense
+              fallback={<div className="py-20 text-center text-xs opacity-65">Carregando leitor PDF...</div>}
+            >
+              <PdfCanvasReader
+                data={binaryData}
+                currentPage={currentPage}
+                maxWidth={prefs.maxWidth}
+                theme={prefs.theme}
+                onLoadedPages={handleLoadedPdfPages}
+              />
+            </Suspense>
+          ) : document.format === 'EPUB' && binaryData ? (
+            <Suspense
+              fallback={<div className="py-20 text-center text-xs opacity-65">Carregando leitor EPUB...</div>}
+            >
+              <EpubBookReader
+                ref={epubRef}
+                data={binaryData}
+                bgColor={t.bg}
+                textColor={t.text}
+                fontFamily={prefs.fontFamily}
+                fontSize={prefs.fontSize}
+                lineHeight={prefs.lineHeight}
+                maxWidth={prefs.maxWidth}
+                onProgress={handleEpubProgress}
+                onToggleChrome={handleToggleChrome}
+              />
+            </Suspense>
           ) : (
             <article className="select-text whitespace-pre-line">{visibleText}</article>
           )}
