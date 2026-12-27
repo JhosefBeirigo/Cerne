@@ -10,6 +10,7 @@ import {
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryDocument } from '../lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
+import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
 import type { EpubBookHandle } from './EpubBookReader';
 
 const PdfCanvasReader = lazy(() => import('./PdfCanvasReader'));
@@ -19,7 +20,7 @@ export type ReaderTheme = 'paper' | 'sepia' | 'dark' | 'amoled';
 
 interface ReaderPrefs {
   theme: ReaderTheme;
-  fontFamily: 'serif' | 'sans';
+  fontFamily: string;
   fontSize: number;
   maxWidth: number;
   lineHeight: number;
@@ -28,7 +29,7 @@ interface ReaderPrefs {
 
 const DEFAULT_PREFS: ReaderPrefs = {
   theme: 'sepia',
-  fontFamily: 'serif',
+  fontFamily: 'noto-serif',
   fontSize: 18,
   maxWidth: 700,
   lineHeight: 1.75,
@@ -86,13 +87,13 @@ function parsePrefs(raw: string | null): ReaderPrefs {
           typeof parsed.theme === 'string' && parsed.theme in READER_THEME_STYLES
             ? (parsed.theme as ReaderTheme)
             : DEFAULT_PREFS.theme;
-        const fontFamily = parsed.fontFamily === 'sans' ? 'sans' : 'serif';
+        const fontFamily = normalizeReaderFontId(parsed.fontFamily);
         const clamp = (v: unknown, min: number, max: number, fallback: number) =>
           typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
         return {
           theme,
           fontFamily,
-          fontSize: clamp(parsed.fontSize, 14, 26, DEFAULT_PREFS.fontSize),
+          fontSize: clamp(parsed.fontSize, 12, 40, DEFAULT_PREFS.fontSize),
           maxWidth: clamp(parsed.maxWidth, 520, 960, DEFAULT_PREFS.maxWidth),
           lineHeight: clamp(parsed.lineHeight, 1.4, 2.1, DEFAULT_PREFS.lineHeight),
           marginX: clamp(parsed.marginX, 16, 80, DEFAULT_PREFS.marginX),
@@ -504,6 +505,33 @@ export function ReaderView({
               </button>
             </>
           )}
+          <div
+            className="mr-1 flex items-center overflow-hidden rounded-lg border"
+            style={{ borderColor: t.border }}
+          >
+            <button
+              onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12, p.fontSize - 2) }))}
+              className="px-2 py-1 text-xs font-medium transition hover:opacity-80"
+              title="Diminuir fonte"
+              aria-label="Diminuir fonte"
+            >
+              A-
+            </button>
+            <span
+              className="border-x px-1.5 py-1 text-[10px] tabular-nums"
+              style={{ borderColor: t.border, color: t.muted }}
+            >
+              {prefs.fontSize}
+            </span>
+            <button
+              onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(40, p.fontSize + 2) }))}
+              className="px-2 py-1 text-xs font-semibold transition hover:opacity-80"
+              title="Aumentar fonte"
+              aria-label="Aumentar fonte"
+            >
+              A+
+            </button>
+          </div>
           <button
             onClick={() => setSettingsOpen((o) => !o)}
             className="rounded-lg border p-1.5 transition hover:opacity-80"
@@ -552,33 +580,44 @@ export function ReaderView({
 
           <div>
             <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
-              Tipografia
+              Tipografia (offline)
             </div>
-            <div className="flex gap-1.5">
+            <div className="max-h-44 space-y-2 overflow-y-auto pr-1">
               {(
                 [
-                  ['serif', 'Serifada'],
-                  ['sans', 'Sans-serif'],
+                  ['serif', 'Serifadas'],
+                  ['sans', 'Sem serifa'],
+                  ['mono', 'Monoespaçadas'],
                 ] as const
-              ).map(([fam, label]) => (
-                <button
-                  key={fam}
-                  onClick={() => setPrefs((p) => ({ ...p, fontFamily: fam }))}
-                  className={`flex-1 rounded-lg border py-1.5 font-medium transition ${
-                    prefs.fontFamily === fam ? 'ring-2 ring-accent' : ''
-                  }`}
-                  style={{ borderColor: t.border }}
-                >
-                  {label}
-                </button>
+              ).map(([cat, title]) => (
+                <div key={cat}>
+                  <div className="mb-1 text-[9px] uppercase tracking-wider" style={{ color: t.muted }}>
+                    {title}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {READER_FONTS.filter((f) => f.category === cat).map((font) => (
+                      <button
+                        key={font.id}
+                        onClick={() => setPrefs((p) => ({ ...p, fontFamily: font.id }))}
+                        className={`truncate rounded-md border px-2 py-1 text-left text-[11px] transition ${
+                          prefs.fontFamily === font.id ? 'ring-2 ring-accent font-semibold' : ''
+                        }`}
+                        style={{ borderColor: t.border, fontFamily: font.css }}
+                        title={font.label}
+                      >
+                        {font.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           </div>
 
           <SliderRow
             label={`Fonte (${prefs.fontSize}px)`}
-            min={14}
-            max={26}
+            min={12}
+            max={40}
             step={1}
             value={prefs.fontSize}
             muted={t.muted}
@@ -632,10 +671,7 @@ export function ReaderView({
           className="mx-auto w-full transition-all"
           style={{
             maxWidth: prefs.maxWidth,
-            fontFamily:
-              prefs.fontFamily === 'serif'
-                ? 'Georgia, Cambria, "Times New Roman", serif'
-                : 'Inter, system-ui, -apple-system, sans-serif',
+            fontFamily: getReaderFontCss(prefs.fontFamily),
             fontSize: prefs.fontSize,
             lineHeight: prefs.lineHeight,
           }}
@@ -683,7 +719,7 @@ export function ReaderView({
                 initialCfi={initialCfi}
                 bgColor={t.bg}
                 textColor={t.text}
-                fontFamily={prefs.fontFamily}
+                fontFamily={getReaderFontCss(prefs.fontFamily)}
                 fontSize={prefs.fontSize}
                 lineHeight={prefs.lineHeight}
                 maxWidth={prefs.maxWidth}

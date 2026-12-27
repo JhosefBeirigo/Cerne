@@ -13,7 +13,7 @@ export interface EpubBookReaderProps {
   initialCfi?: string | null;
   bgColor: string;
   textColor: string;
-  fontFamily: 'serif' | 'sans';
+  fontFamily: string;
   fontSize: number;
   lineHeight: number;
   maxWidth: number;
@@ -243,10 +243,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       'html, body': {
         background: `${bgColor} !important`,
         color: `${textColor} !important`,
-        'font-family':
-          fontFamily === 'serif'
-            ? 'Georgia, Cambria, "Times New Roman", serif !important'
-            : 'Inter, system-ui, -apple-system, sans-serif !important',
+        'font-family': `${fontFamily} !important`,
         'font-size': `${fontSize}px !important`,
         'line-height': `${lineHeight} !important`,
         padding: '0 12px !important',
