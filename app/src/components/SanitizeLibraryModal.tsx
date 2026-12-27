@@ -171,6 +171,7 @@ export function SanitizeLibraryModal({
     setNameBusy(true);
     setNameStatus(null);
     let found = 0;
+    let saveErrors = 0;
     const nextMap = new Map(resolvedNames);
     for (let i = 0; i < books.length; i++) {
       const doc = books[i];
@@ -185,14 +186,16 @@ export function SanitizeLibraryModal({
           }
           const serialized = JSON.stringify(meta);
           if (isTauriRuntime()) {
-            void invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized }).catch(
-              () => {},
-            );
+            try {
+              await invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized });
+            } catch {
+              saveErrors += 1;
+            }
           } else {
             try {
               localStorage.setItem(`cerne.meta.${doc.id}`, serialized);
             } catch {
-              // ignore
+              saveErrors += 1;
             }
           }
         }
@@ -201,10 +204,11 @@ export function SanitizeLibraryModal({
       }
     }
     setResolvedNames(nextMap);
+    const errSuffix = saveErrors > 0 ? ` (${saveErrors} falha(s) ao salvar metadados)` : '';
     setNameStatus(
       found > 0
-        ? `${found} livro(s) atualizado(s) no padrão Obra — Escritor!`
-        : 'Nenhum nome adicional encontrado online.',
+        ? `${found} livro(s) atualizado(s) no padrão Obra — Escritor!${errSuffix}`
+        : `Nenhum nome adicional encontrado online.${errSuffix}`,
     );
     setNameBusy(false);
   };

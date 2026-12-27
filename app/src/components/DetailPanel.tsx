@@ -49,27 +49,44 @@ export function DetailPanel({
 
   useEffect(() => {
     setMetaMsg(null);
+    setOnlineMeta(null);
     let cancelled = false;
     const key = `meta.${document.id}`;
+    const isValidMeta = (v: unknown): v is OnlineBookMetadata =>
+      Boolean(v && typeof v === 'object' && !Array.isArray(v));
     if (isTauriRuntime()) {
       void invokeCommand<string | null>('get_setting', { key })
         .then((saved) => {
           if (cancelled) return;
           if (saved) {
             try {
-              setOnlineMeta(JSON.parse(saved) as OnlineBookMetadata);
-              return;
+              const parsed: unknown = JSON.parse(saved);
+              if (isValidMeta(parsed)) {
+                setOnlineMeta(parsed);
+                return;
+              }
             } catch {
               // ignore corrupted JSON
             }
           }
-          // Migra eventual cache antigo do localStorage para o SQLite.
+          // Migra eventual cache antigo do localStorage para o SQLite e remove chave legada.
           try {
             const legacy = localStorage.getItem(`cerne.meta.${document.id}`);
             if (legacy) {
-              setOnlineMeta(JSON.parse(legacy) as OnlineBookMetadata);
-              void invokeCommand('set_setting', { key, value: legacy }).catch(() => {});
-              return;
+              const parsed: unknown = JSON.parse(legacy);
+              if (isValidMeta(parsed)) {
+                setOnlineMeta(parsed);
+                void invokeCommand('set_setting', { key, value: legacy })
+                  .then(() => {
+                    try {
+                      localStorage.removeItem(`cerne.meta.${document.id}`);
+                    } catch {
+                      // ignore
+                    }
+                  })
+                  .catch(() => {});
+                return;
+              }
             }
           } catch {
             // ignore
@@ -85,7 +102,8 @@ export function DetailPanel({
     }
     try {
       const saved = localStorage.getItem(`cerne.meta.${document.id}`);
-      setOnlineMeta(saved ? (JSON.parse(saved) as OnlineBookMetadata) : null);
+      const parsed: unknown = saved ? JSON.parse(saved) : null;
+      setOnlineMeta(isValidMeta(parsed) ? parsed : null);
     } catch {
       setOnlineMeta(null);
     }
@@ -107,15 +125,18 @@ export function DetailPanel({
       }
       setOnlineMeta(result);
       const serialized = JSON.stringify(result);
+      let saveWarning = '';
       if (isTauriRuntime()) {
-        void invokeCommand('set_setting', { key: `meta.${document.id}`, value: serialized }).catch(
-          () => {},
-        );
+        try {
+          await invokeCommand('set_setting', { key: `meta.${document.id}`, value: serialized });
+        } catch {
+          saveWarning = ' (não salvo no banco)';
+        }
       } else {
         try {
           localStorage.setItem(`cerne.meta.${document.id}`, serialized);
         } catch {
-          // ignore quota
+          saveWarning = ' (limite de storage atingido)';
         }
       }
       if (result.coverUrl && !effectiveCover) {
@@ -124,7 +145,7 @@ export function DetailPanel({
           onUpdateCover(document.id, dataUrl);
         }
       }
-      setMetaMsg(`Encontrado via ${result.source}`);
+      setMetaMsg(`Encontrado via ${result.source}${saveWarning}`);
     } catch {
       setMetaMsg('Sem conexão ou bloqueado.');
     } finally {

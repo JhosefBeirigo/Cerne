@@ -1333,7 +1333,17 @@ fn remove_duplicates(
 }
 
 fn is_allowed_ui_setting_key(key: &str) -> bool {
-    key.starts_with("ui.") || key.starts_with("reader.") || key.starts_with("meta.")
+    if key.starts_with("ui.") || key.starts_with("reader.") {
+        return true;
+    }
+    if let Some(id) = key.strip_prefix("meta.") {
+        return !id.is_empty()
+            && id.len() <= 96
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    }
+    false
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2054,6 +2064,13 @@ fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>
 fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
     if !is_allowed_ui_setting_key(&key) {
         return Err("chave de configuração não permitida".to_string());
+    }
+    if key.starts_with("meta.") {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&value).map_err(|_| "metadados JSON inválidos".to_string())?;
+        if !parsed.is_object() {
+            return Err("metadados devem ser um objeto JSON".to_string());
+        }
     }
     let mut db = state
         .db

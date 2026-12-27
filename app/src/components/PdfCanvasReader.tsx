@@ -247,10 +247,24 @@ function NativeMuPdfReader({
           ? 'sepia(0.28) brightness(0.98)'
           : 'none';
 
+  const scrollRootRef = useRef<HTMLDivElement>(null);
+  const lastProgrammaticPageRef = useRef<number>(page);
+
+  // Quando o usuário salta para uma página (atalho `g`, marcador, Home/End) no modo rolagem,
+  // rola até o container daquela página.
+  useEffect(() => {
+    if (layoutMode !== 'scroll') return;
+    if (lastProgrammaticPageRef.current === page) return;
+    const target = scrollRootRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
+    if (!target) return;
+    lastProgrammaticPageRef.current = page;
+    target.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }, [layoutMode, page, totalPages]);
+
   if (layoutMode === 'scroll') {
     const pages = Array.from({ length: Math.max(1, totalPages) }, (_, i) => i + 1);
     return (
-      <div className="flex w-full flex-col items-center gap-6">
+      <div ref={scrollRootRef} className="flex w-full flex-col items-center gap-6">
         {pages.map((p) => (
           <LazyNativePdfPage
             key={p}
@@ -259,7 +273,10 @@ function NativeMuPdfReader({
             maxWidth={maxWidth}
             imgFilter={imgFilter}
             fetchPage={fetchPage}
-            onVisible={onVisiblePageChange}
+            onVisible={(vp) => {
+              lastProgrammaticPageRef.current = vp;
+              onVisiblePageChange?.(vp);
+            }}
             onFirstPageError={p === 1 ? () => onFallbackRef.current() : undefined}
           />
         ))}
@@ -366,6 +383,7 @@ function LazyNativePdfPage({
   return (
     <div
       ref={hostRef}
+      data-pdf-page={page}
       className="flex w-full items-center justify-center rounded-lg bg-black/5 shadow-lg"
       style={{ maxWidth, minHeight: url ? undefined : Math.round(maxWidth * 1.38) }}
     >
@@ -513,10 +531,22 @@ function PdfJsFallbackReader({
           ? 'sepia(0.28) brightness(0.98)'
           : 'none';
 
+  const scrollRootRef = useRef<HTMLDivElement>(null);
+  const lastProgrammaticPageRef = useRef<number>(page);
+
+  useEffect(() => {
+    if (layoutMode !== 'scroll' || !pdfDoc) return;
+    if (lastProgrammaticPageRef.current === page) return;
+    const target = scrollRootRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
+    if (!target) return;
+    lastProgrammaticPageRef.current = page;
+    target.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }, [layoutMode, page, pdfDoc]);
+
   if (layoutMode === 'scroll' && pdfDoc) {
     const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
     return (
-      <div className="flex w-full flex-col items-center gap-4">
+      <div ref={scrollRootRef} className="flex w-full flex-col items-center gap-4">
         {pages.map((p) => (
           <LazyPdfJsPage
             key={p}
@@ -524,7 +554,10 @@ function PdfJsFallbackReader({
             page={p}
             maxWidth={maxWidth}
             canvasFilter={canvasFilter}
-            onVisible={onVisiblePageChange}
+            onVisible={(vp) => {
+              lastProgrammaticPageRef.current = vp;
+              onVisiblePageChange?.(vp);
+            }}
           />
         ))}
       </div>
@@ -640,6 +673,7 @@ function LazyPdfJsPage({
   return (
     <div
       ref={hostRef}
+      data-pdf-page={page}
       className="flex w-full items-center justify-center rounded-lg bg-black/5 shadow-md"
       style={{ maxWidth, minHeight: rendered ? undefined : Math.round(Math.min(maxWidth, 420) * 1.35) }}
     >
