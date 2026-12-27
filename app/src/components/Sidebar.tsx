@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState } from 'react';
+import cerneIcon from '../assets/cerne-icon.png';
 import {
   THEMES,
   type DocFormat,
@@ -364,9 +365,11 @@ export function Sidebar({
       {/* Brand */}
       <div className="flex items-center justify-between px-4 py-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-xs font-bold text-accent-ink">
-            C
-          </div>
+          <img
+            src={cerneIcon}
+            alt="Cerne"
+            className="h-7 w-7 rounded-lg object-cover shadow-sm"
+          />
           <span className="text-sm font-semibold tracking-tight text-ink-primary">Cerne</span>
         </div>
         {onCloseMobile && (

@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import cerneIcon from '../assets/cerne-icon.png';
 import {
   ALL_FORMATS,
   THEMES,
@@ -351,17 +352,26 @@ export function SettingsModal({
 
   return (
     <div
-      className="cerne-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="cerne-pop flex h-[520px] max-h-[88vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-surface-border bg-surface-card shadow-2xl"
+        className="cerne-pop flex h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:h-[540px] sm:max-h-[88vh] sm:flex-row sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Sidebar interna das abas */}
-        <nav className="flex w-44 shrink-0 flex-col border-r border-surface-border bg-surface-panel p-3">
-          <div className="px-2 pb-3 text-xs font-semibold text-ink-primary">Configurações</div>
-          <div className="space-y-0.5">
+        {/* Cabeçalho mobile + abas horizontais roláveis; sidebar vertical no desktop */}
+        <nav className="flex shrink-0 flex-col border-b border-surface-border bg-surface-panel sm:w-44 sm:border-b-0 sm:border-r sm:p-3">
+          <div className="flex items-center justify-between px-4 pb-2 pt-3 sm:px-2 sm:pb-3 sm:pt-0">
+            <div className="text-xs font-semibold text-ink-primary">Configurações</div>
+            <button
+              onClick={onClose}
+              className="rounded-md p-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary sm:hidden"
+              aria-label="Fechar configurações"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex gap-1 overflow-x-auto px-3 pb-2.5 sm:flex-col sm:gap-0.5 sm:overflow-visible sm:px-0 sm:pb-0">
             {tabs.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -369,7 +379,7 @@ export function SettingsModal({
                 <button
                   key={item.id}
                   onClick={() => setTab(item.id)}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs transition sm:w-full sm:gap-2 ${
                     active
                       ? 'bg-accent-soft font-medium text-accent'
                       : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
@@ -384,8 +394,8 @@ export function SettingsModal({
         </nav>
 
         {/* Conteúdo */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-surface-border px-5 py-3.5">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="hidden items-center justify-between border-b border-surface-border px-5 py-3.5 sm:flex">
             <h2 className="text-sm font-semibold text-ink-primary">
               {tabs.find((t) => t.id === tab)?.label}
             </h2>
@@ -398,7 +408,7 @@ export function SettingsModal({
             </button>
           </div>
 
-          <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+          <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs sm:space-y-5 sm:p-5">
             {tab === 'appearance' && (
               <>
                 <div>
@@ -975,29 +985,41 @@ export function SettingsModal({
             )}
 
             {tab === 'about' && (
-              <div className="space-y-3 text-ink-secondary">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-base font-bold text-accent-ink">
-                    C
-                  </div>
-                  <div>
-                    <div className="text-sm font-semibold text-ink-primary">Cerne v0.1.0</div>
-                    <div className="text-[11px] text-ink-muted">
-                      Biblioteca pessoal offline-first · Linux &amp; Android
+              <div className="space-y-4 text-ink-secondary">
+                <div className="flex items-center gap-3.5 rounded-xl border border-surface-border bg-surface-bg p-4">
+                  <img
+                    src={cerneIcon}
+                    alt="Cerne"
+                    className="h-12 w-12 shrink-0 rounded-xl object-cover shadow-sm"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-base font-semibold text-ink-primary">Cerne</div>
+                    <div className="text-xs text-ink-muted">
+                      Biblioteca pessoal offline-first
                     </div>
                   </div>
                 </div>
-                <p className="text-[11px] leading-relaxed">
-                  Núcleo em Rust (9 crates: <code>core-domain</code>, <code>storage-db</code>,{' '}
-                  <code>vault-crypto</code>, <code>sync-engine</code>,{' '}
-                  <code>gdrive-provider</code>, <code>extractor-runtime</code>,{' '}
-                  <code>epub-sanitize</code>, <code>extractors</code>,{' '}
-                  <code>indexer-worker</code>), shell desktop Tauri v2 e interface React +
-                  TypeScript + Tailwind.
-                </p>
-                <div className="rounded-lg border border-surface-border bg-surface-bg p-3 text-[11px]">
-                  Licença: <strong>AGPL-3.0-or-later</strong>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
+                    <div className="text-ink-muted">Versão</div>
+                    <div className="mt-0.5 font-semibold text-ink-primary">v0.1.0</div>
+                  </div>
+                  <div className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
+                    <div className="text-ink-muted">Plataformas</div>
+                    <div className="mt-0.5 font-semibold text-ink-primary">Linux &amp; Android</div>
+                  </div>
+                  <div className="col-span-2 rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
+                    <div className="text-ink-muted">Licença</div>
+                    <div className="mt-0.5 font-semibold text-ink-primary">AGPL-3.0-or-later</div>
+                  </div>
                 </div>
+
+                <p className="text-xs leading-relaxed text-ink-secondary">
+                  Núcleo nativo em Rust com SQLite WAL + FTS5 e Cofre E2EE
+                  (Argon2id + XChaCha20-Poly1305), shell Tauri v2 e interface
+                  React + TypeScript + Tailwind.
+                </p>
               </div>
             )}
           </div>

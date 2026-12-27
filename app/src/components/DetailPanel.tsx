@@ -83,12 +83,12 @@ export function DetailPanel({
   return (
     <>
       <div
-        className="fixed inset-0 z-20 bg-black/35 backdrop-blur-[1px] lg:hidden"
+        className="cerne-fade-in fixed inset-0 z-20 bg-black/40 backdrop-blur-[1px] lg:hidden"
         onClick={onClose}
         aria-hidden="true"
       />
-      <aside className="fixed inset-y-0 right-0 z-30 flex h-full w-full max-w-sm shrink-0 flex-col border-l border-surface-border bg-surface-panel shadow-2xl lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shadow-none">
-      <div className="flex items-center justify-between border-b border-surface-border px-4 py-3">
+      <aside className="cerne-slide-in-right fixed inset-y-0 right-0 z-30 flex h-full w-[86vw] max-w-[340px] shrink-0 flex-col border-l border-surface-border bg-surface-panel shadow-2xl lg:static lg:z-auto lg:w-80 lg:max-w-none lg:animate-none lg:shadow-none">
+      <div className="flex items-center justify-between border-b border-surface-border px-3.5 py-2.5 sm:px-4 sm:py-3">
         <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Detalhes
         </span>
@@ -101,9 +101,9 @@ export function DetailPanel({
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+      <div className="flex-1 space-y-3 overflow-y-auto p-3.5 sm:space-y-4 sm:p-4">
         {effectiveCover && (
-          <div className="mx-auto aspect-[2/3] w-32 overflow-hidden rounded-lg border border-surface-border shadow-sm">
+          <div className="mx-auto aspect-[2/3] w-24 overflow-hidden rounded-lg border border-surface-border shadow-sm sm:w-32">
             <img
               src={effectiveCover}
               alt={`Capa de ${document.title}`}

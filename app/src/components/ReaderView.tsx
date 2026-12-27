@@ -849,7 +849,7 @@ export function ReaderView({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col overflow-hidden transition-colors duration-200"
+      className="cerne-fade-in fixed inset-0 z-50 flex flex-col overflow-hidden transition-colors duration-200"
       style={{
         backgroundColor: t.bg,
         color: t.text,
@@ -1267,8 +1267,17 @@ export function ReaderView({
       {/* Área principal de leitura / edição (clique no centro alterna modo foco total) */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-y-auto py-10"
-        style={{ paddingLeft: prefs.marginX, paddingRight: prefs.marginX }}
+        className={`flex-1 overflow-y-auto ${
+          document.format === 'PDF' ? 'px-1 py-2 sm:px-6 sm:py-6' : 'px-4 py-4 sm:py-10'
+        }`}
+        style={
+          document.format === 'PDF'
+            ? undefined
+            : {
+                paddingLeft: `min(${prefs.marginX}px, 5vw)`,
+                paddingRight: `min(${prefs.marginX}px, 5vw)`,
+              }
+        }
         onClick={() => {
           const selection = window.getSelection()?.toString();
           if (selection && selection.length > 0) return;
