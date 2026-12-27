@@ -24,6 +24,8 @@ export type CerneCommand =
   | 'trash_document'
   | 'restore_document'
   | 'delete_document'
+  | 'find_duplicates'
+  | 'remove_duplicates'
   | 'sanitize_epub_chapter'
   | 'get_setting'
   | 'set_setting'

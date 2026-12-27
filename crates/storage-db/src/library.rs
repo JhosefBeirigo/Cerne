@@ -33,6 +33,36 @@ pub struct FileRecord {
     pub reading_position_ref: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuplicateFileItem {
+    pub id: String,
+    pub filename: String,
+    pub relative_path: String,
+    pub size_bytes: i64,
+    pub seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DuplicateGroup {
+    pub sha256: String,
+    pub size_bytes: i64,
+    pub keep: DuplicateFileItem,
+    pub duplicates: Vec<DuplicateFileItem>,
+}
+
+fn duplicate_name_penalty(filename: &str) -> (u8, usize) {
+    let lower = filename.to_lowercase();
+    let has_copy_marker = lower.contains("(1)")
+        || lower.contains("(2)")
+        || lower.contains("(3)")
+        || lower.contains("copia")
+        || lower.contains("cópia")
+        || lower.contains(" copy")
+        || lower.contains(".epub 1")
+        || lower.contains(".pdf 1");
+    (u8::from(has_copy_marker), filename.len())
+}
+
 pub struct NewLocalFile<'a> {
     pub id: &'a str,
     pub parent_folder_id: Option<&'a str>,
@@ -309,6 +339,79 @@ impl StorageDb {
         }
         tx.commit()?;
         Ok(deleted_ids)
+    }
+
+    pub fn find_duplicate_groups(&self) -> Result<Vec<DuplicateGroup>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT local_sha256, id, filename, relative_path, size_bytes, seq
+             FROM files
+             WHERE is_deleted = 0
+               AND local_sha256 IS NOT NULL
+               AND local_sha256 != ''
+               AND local_sha256 IN (
+                   SELECT local_sha256
+                   FROM files
+                   WHERE is_deleted = 0
+                     AND local_sha256 IS NOT NULL
+                     AND local_sha256 != ''
+                   GROUP BY local_sha256
+                   HAVING COUNT(*) > 1
+               )
+             ORDER BY local_sha256 ASC, seq ASC;",
+        )?;
+
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                DuplicateFileItem {
+                    id: r.get(1)?,
+                    filename: r.get(2)?,
+                    relative_path: r.get(3)?,
+                    size_bytes: r.get(4)?,
+                    seq: r.get(5)?,
+                },
+            ))
+        })?;
+
+        let mut grouped: Vec<(String, Vec<DuplicateFileItem>)> = Vec::new();
+        for row in rows {
+            let (sha, item) = row?;
+            if let Some(last) = grouped.last_mut() {
+                if last.0 == sha {
+                    last.1.push(item);
+                    continue;
+                }
+            }
+            grouped.push((sha, vec![item]));
+        }
+
+        let mut out = Vec::with_capacity(grouped.len());
+        for (sha256, mut items) in grouped {
+            if items.len() < 2 {
+                continue;
+            }
+            // Mantém primeiro o nome mais limpo (sem "(1)", "cópia", etc.), depois mais curto e mais antigo.
+            items.sort_by(|a, b| {
+                duplicate_name_penalty(&a.filename)
+                    .cmp(&duplicate_name_penalty(&b.filename))
+                    .then_with(|| a.seq.cmp(&b.seq))
+            });
+            let keep = items.remove(0);
+            let size_bytes = keep.size_bytes;
+            out.push(DuplicateGroup {
+                sha256,
+                size_bytes,
+                keep,
+                duplicates: items,
+            });
+        }
+        // Ordena por espaço recuperável (maior primeiro).
+        out.sort_by(|a, b| {
+            let freed_a = a.size_bytes.saturating_mul(a.duplicates.len() as i64);
+            let freed_b = b.size_bytes.saturating_mul(b.duplicates.len() as i64);
+            freed_b.cmp(&freed_a)
+        });
+        Ok(out)
     }
 
     pub fn list_active_files(&self) -> Result<Vec<FileRecord>, StorageError> {

@@ -1159,6 +1159,144 @@ fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), St
     Ok(())
 }
 
+#[derive(Serialize)]
+struct DuplicateFileDto {
+    id: String,
+    filename: String,
+    relative_path: String,
+    size_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct DuplicateGroupDto {
+    sha256: String,
+    size_bytes: u64,
+    keep: DuplicateFileDto,
+    duplicates: Vec<DuplicateFileDto>,
+}
+
+#[derive(Serialize)]
+struct RemoveDuplicatesReport {
+    removed_count: usize,
+    freed_bytes: u64,
+    permanent: bool,
+}
+
+/// Busca arquivos públicos exatamente duplicados por hash SHA-256 (`local_sha256`).
+#[tauri::command]
+fn find_duplicates(state: State<'_, AppState>) -> Result<Vec<DuplicateGroupDto>, String> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| "erro de lock no banco".to_string())?;
+    let groups = db
+        .find_duplicate_groups()
+        .map_err(|_| "não foi possível buscar arquivos duplicados".to_string())?;
+    Ok(groups
+        .into_iter()
+        .map(|g| DuplicateGroupDto {
+            sha256: g.sha256,
+            size_bytes: g.size_bytes.max(0) as u64,
+            keep: DuplicateFileDto {
+                id: g.keep.id,
+                filename: g.keep.filename,
+                relative_path: g.keep.relative_path,
+                size_bytes: g.keep.size_bytes.max(0) as u64,
+            },
+            duplicates: g
+                .duplicates
+                .into_iter()
+                .map(|d| DuplicateFileDto {
+                    id: d.id,
+                    filename: d.filename,
+                    relative_path: d.relative_path,
+                    size_bytes: d.size_bytes.max(0) as u64,
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+/// Move cópias duplicadas selecionadas para a Lixeira (`permanent=false`) ou exclui definitivamente.
+#[tauri::command]
+fn remove_duplicates(
+    state: State<'_, AppState>,
+    file_ids: Vec<String>,
+    permanent: bool,
+) -> Result<RemoveDuplicatesReport, String> {
+    if file_ids.is_empty() {
+        return Ok(RemoveDuplicatesReport {
+            removed_count: 0,
+            freed_bytes: 0,
+            permanent,
+        });
+    }
+    if file_ids.len() > 5_000 {
+        return Err("muitos arquivos selecionados de uma vez (limite: 5000)".to_string());
+    }
+    for id in &file_ids {
+        validate_entity_id(id).map_err(|_| "identificador de documento inválido".to_string())?;
+    }
+    let now = now_ms();
+    let mut removed_count = 0usize;
+    let mut freed_bytes = 0u64;
+    let mut files_to_unlink: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+
+    {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        // Mapeia tamanhos ativos antes de remover para somar espaço liberado com precisão.
+        let size_map: std::collections::HashMap<String, u64> = db
+            .list_active_files()
+            .map_err(|_| "falha ao consultar biblioteca".to_string())?
+            .into_iter()
+            .map(|f| (f.id, f.size_bytes.max(0) as u64))
+            .collect();
+
+        for id in &file_ids {
+            let Some(&sz) = size_map.get(id) else {
+                continue;
+            };
+            if permanent {
+                let target_file = safe_local_file_path(&state.data_dir, id)?;
+                let purged = db
+                    .purge_file(id)
+                    .map_err(|_| "não foi possível excluir duplicado".to_string())?;
+                if purged {
+                    let cover = safe_cover_file_path(&state.data_dir, id).ok();
+                    files_to_unlink.push((target_file, cover));
+                    removed_count += 1;
+                    freed_bytes = freed_bytes.saturating_add(sz);
+                }
+            } else {
+                let trashed = db
+                    .soft_delete_file(id, now)
+                    .map_err(|_| "não foi possível mover duplicado para a Lixeira".to_string())?;
+                if trashed {
+                    let _ = db.enqueue_outbox_file("TRASH", id, None, now);
+                    removed_count += 1;
+                    freed_bytes = freed_bytes.saturating_add(sz);
+                }
+            }
+        }
+    }
+
+    for (target_file, cover_path) in files_to_unlink {
+        let _ = fs::remove_file(&target_file);
+        if let Some(cp) = cover_path {
+            let _ = fs::remove_file(&cp);
+        }
+    }
+
+    Ok(RemoveDuplicatesReport {
+        removed_count,
+        freed_bytes,
+        permanent,
+    })
+}
+
 fn is_allowed_ui_setting_key(key: &str) -> bool {
     key.starts_with("ui.") || key.starts_with("reader.")
 }
@@ -2243,6 +2381,8 @@ pub fn run() {
             trash_document,
             restore_document,
             delete_document,
+            find_duplicates,
+            remove_duplicates,
             sanitize_epub_chapter,
             get_setting,
             set_setting,

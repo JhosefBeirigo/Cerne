@@ -13,7 +13,7 @@ use rusqlite::{
 
 pub mod library;
 pub mod sync_store;
-pub use library::{FileRecord, FolderRecord, NewLocalFile};
+pub use library::{DuplicateFileItem, DuplicateGroup, FileRecord, FolderRecord, NewLocalFile};
 pub use sync_store::{FileSyncInfo, OutboxItem};
 
 /// Versão atual do schema (`PRAGMA user_version`).

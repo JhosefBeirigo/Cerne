@@ -9,6 +9,7 @@ import {
   Palette,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -56,6 +57,32 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 type SettingsTab = 'appearance' | 'sync' | 'indexing' | 'vault' | 'about';
 
+interface DuplicateFileDto {
+  id: string;
+  filename: string;
+  relative_path: string;
+  size_bytes: number;
+}
+
+interface DuplicateGroupDto {
+  sha256: string;
+  size_bytes: number;
+  keep: DuplicateFileDto;
+  duplicates: DuplicateFileDto[];
+}
+
+interface RemoveDuplicatesReport {
+  removed_count: number;
+  freed_bytes: number;
+  permanent: boolean;
+}
+
+function formatBytesMb(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
 interface SettingsModalProps {
   open: boolean;
   theme: ThemeId;
@@ -69,6 +96,7 @@ interface SettingsModalProps {
   onToggleSync: () => void;
   onToggleVault: () => void;
   onOpenVaultSetup: () => void;
+  onLibraryChanged?: () => void;
 }
 
 export function SettingsModal({
@@ -84,6 +112,7 @@ export function SettingsModal({
   onToggleSync,
   onToggleVault,
   onOpenVaultSetup,
+  onLibraryChanged,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [driveStatus, setDriveStatus] = useState<GDriveStatusDto | null>(null);
@@ -91,6 +120,9 @@ export function SettingsModal({
   const [clientSecretInput, setClientSecretInput] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
+  const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
+  const [dupBusy, setDupBusy] = useState(false);
+  const [dupMsg, setDupMsg] = useState<string | null>(null);
   const currentUiFontId = normalizeReaderFontId(settings.uiFontFamily ?? 'noto-sans');
   const currentUiFontSize = Math.min(
     24,
@@ -210,10 +242,67 @@ export function SettingsModal({
     onUpdateSettings({ ...settings, indexedFormats: next });
   };
 
+  const handleScanDuplicates = async () => {
+    if (!isTauriRuntime()) {
+      setDupMsg('Disponível no aplicativo desktop (SQLite local).');
+      return;
+    }
+    setDupBusy(true);
+    setDupMsg(null);
+    try {
+      const groups = await invokeCommand<DuplicateGroupDto[]>('find_duplicates');
+      setDupGroups(groups);
+      if (groups.length === 0) {
+        setDupMsg('Nenhum arquivo duplicado encontrado!');
+      }
+    } catch (err) {
+      setDupMsg(typeof err === 'string' ? err : 'Falha ao buscar arquivos duplicados.');
+    } finally {
+      setDupBusy(false);
+    }
+  };
+
+  const handleRemoveDuplicates = async (permanent: boolean) => {
+    if (!dupGroups || dupGroups.length === 0) return;
+    const ids = dupGroups.flatMap((g) => g.duplicates.map((d) => d.id));
+    if (ids.length === 0) return;
+    if (
+      permanent &&
+      !window.confirm(
+        `Excluir permanentemente ${ids.length} cópia(s) duplicada(s)? A cópia original de cada grupo será mantida.`,
+      )
+    ) {
+      return;
+    }
+    setDupBusy(true);
+    setDupMsg(null);
+    try {
+      const report = await invokeCommand<RemoveDuplicatesReport>('remove_duplicates', {
+        fileIds: ids,
+        permanent,
+      });
+      setDupGroups([]);
+      setDupMsg(
+        report.permanent
+          ? `${report.removed_count} cópia(s) excluída(s) · ${formatBytesMb(report.freed_bytes)} liberados.`
+          : `${report.removed_count} cópia(s) movida(s) para a Lixeira · ${formatBytesMb(report.freed_bytes)} recuperáveis.`,
+      );
+      onLibraryChanged?.();
+    } catch (err) {
+      setDupMsg(typeof err === 'string' ? err : 'Falha ao remover duplicados.');
+    } finally {
+      setDupBusy(false);
+    }
+  };
+
+  const dupExtraCount = dupGroups?.reduce((acc, g) => acc + g.duplicates.length, 0) ?? 0;
+  const dupFreedBytes =
+    dupGroups?.reduce((acc, g) => acc + g.size_bytes * g.duplicates.length, 0) ?? 0;
+
   const tabs: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
     { id: 'appearance', label: 'Aparência', icon: Palette },
     { id: 'sync', label: 'Sincronização', icon: Cloud },
-    { id: 'indexing', label: 'Indexação', icon: Database },
+    { id: 'indexing', label: 'Dados & Índice', icon: Database },
     { id: 'vault', label: 'Cofre E2EE', icon: ShieldCheck },
     { id: 'about', label: 'Sobre', icon: Info },
   ];
@@ -565,6 +654,92 @@ export function SettingsModal({
 
             {tab === 'indexing' && (
               <>
+                <div className="rounded-xl border border-surface-border bg-surface-bg/70 p-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-ink-primary">Arquivos duplicados</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted">
+                        Compara o hash exato <code>SHA-256</code> dos arquivos públicos e mantém a
+                        cópia mais limpa de cada grupo.
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void handleScanDuplicates()}
+                      disabled={dupBusy}
+                      className="shrink-0 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-[11px] font-medium text-ink-primary transition hover:bg-surface-hover disabled:opacity-50"
+                    >
+                      {dupBusy ? 'Verificando...' : 'Buscar duplicados'}
+                    </button>
+                  </div>
+
+                  {dupMsg && (
+                    <div className="mt-2.5 rounded-lg bg-surface-panel px-2.5 py-1.5 text-[11px] text-ink-secondary">
+                      {dupMsg}
+                    </div>
+                  )}
+
+                  {dupGroups && dupGroups.length > 0 && (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary">
+                        <span>
+                          <strong>{dupGroups.length}</strong> grupo(s) ·{' '}
+                          <strong>{dupExtraCount}</strong> cópia(s) extra(s) ·{' '}
+                          <strong>{formatBytesMb(dupFreedBytes)}</strong>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => void handleRemoveDuplicates(false)}
+                            disabled={dupBusy}
+                            className="flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-medium text-accent-ink transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Mover para Lixeira ({dupExtraCount})
+                          </button>
+                          <button
+                            onClick={() => void handleRemoveDuplicates(true)}
+                            disabled={dupBusy}
+                            className="rounded-lg border border-warn/40 bg-warn-soft px-2 py-1 font-medium text-warn transition hover:opacity-90 disabled:opacity-50"
+                            title="Excluir cópias duplicadas definitivamente"
+                          >
+                            Excluir
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
+                        {dupGroups.slice(0, 40).map((g) => (
+                          <div
+                            key={g.sha256}
+                            className="rounded-lg border border-surface-border bg-surface-card p-2 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium text-ink-primary">
+                                {g.keep.filename}
+                              </span>
+                              <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                                Manter · {formatBytesMb(g.size_bytes)}
+                              </span>
+                            </div>
+                            <div className="mt-1 space-y-0.5 pl-2 text-ink-muted">
+                              {g.duplicates.map((d) => (
+                                <div key={d.id} className="truncate">
+                                  − {d.filename}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                        {dupGroups.length > 40 && (
+                          <div className="py-1 text-center text-[10px] text-ink-muted">
+                            + {dupGroups.length - 40} grupo(s) adicional(is) serão processados
+                            juntos
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                     Formatos indexados no FTS5 (Zona Pública)

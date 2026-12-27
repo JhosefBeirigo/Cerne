@@ -1984,6 +1984,37 @@ export function App() {
           }
         }}
         onOpenVaultSetup={() => setVaultSetupOpen(true)}
+        onLibraryChanged={() => {
+          if (!isTauriRuntime()) return;
+          void invokeCommand<BackendLibrarySnapshot>('list_library')
+            .then((snap) => {
+              setFolders((prev) => [
+                ...snap.folders,
+                ...prev.filter((f) => f.zone === 'vault'),
+              ]);
+              setDocuments((prev) => [
+                ...snap.documents.map((d) => ({
+                  id: d.id,
+                  zone: d.zone,
+                  title: d.title,
+                  logicalPath: d.logical_path,
+                  folder: d.folder,
+                  format: d.format,
+                  sizeBytes: d.size_bytes,
+                  updatedAt: 'Agora',
+                  readingPercent: d.reading_percent,
+                  currentPage: d.current_page ?? undefined,
+                  totalPages: d.total_pages ?? undefined,
+                  downloaded: d.downloaded,
+                  excerpt: d.excerpt,
+                  coverUrl: d.cover_url ?? undefined,
+                  deletedAt: d.deleted_at ?? undefined,
+                })),
+                ...prev.filter((d) => d.zone === 'vault'),
+              ]);
+            })
+            .catch(() => {});
+        }}
       />
 
       <VaultUnlockModal
