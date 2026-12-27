@@ -20,6 +20,8 @@ import type { EpubBookHandle } from './EpubBookReader';
 
 const PdfCanvasReader = lazy(() => import('./PdfCanvasReader'));
 const EpubBookReader = lazy(() => import('./EpubBookReader'));
+const MarkdownNoteReader = lazy(() => import('./MarkdownNoteReader'));
+const SpreadsheetPreviewReader = lazy(() => import('./SpreadsheetPreviewReader'));
 
 export type ReaderTheme = 'paper' | 'sepia' | 'dark' | 'amoled';
 
@@ -1367,6 +1369,30 @@ export function ReaderView({
                 onProgress={handleEpubProgress}
                 onToggleChrome={handleToggleChrome}
                 onScrollTop={() => scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' })}
+              />
+            </Suspense>
+          ) : document.format === 'MD' && mode === 'read' ? (
+            <Suspense
+              fallback={<div className="py-20 text-center text-xs opacity-65">Carregando nota...</div>}
+            >
+              <MarkdownNoteReader
+                content={fullContent || draft || visibleText}
+                textColor={t.text}
+                borderColor={t.border}
+              />
+            </Suspense>
+          ) : (document.format === 'XLSX' ||
+              document.format === 'XLS' ||
+              document.format === 'ODS') &&
+            binaryData ? (
+            <Suspense
+              fallback={<div className="py-20 text-center text-xs opacity-65">Lendo planilha...</div>}
+            >
+              <SpreadsheetPreviewReader
+                data={binaryData}
+                filename={document.logicalPath || document.title}
+                textColor={t.text}
+                borderColor={t.border}
               />
             </Suspense>
           ) : (

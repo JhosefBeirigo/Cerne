@@ -9,9 +9,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
 import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
+import {
+  extractSmartDocSummary,
+  fetchBookMetadataOnline,
+  type OnlineBookMetadata,
+} from '../lib/metadataEnricher';
 
 interface DetailPanelProps {
   document: LibraryDocument;
@@ -36,6 +41,40 @@ export function DetailPanel({
 }: DetailPanelProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [lazyCover, setLazyCover] = useState<string | null>(null);
+  const [onlineMeta, setOnlineMeta] = useState<OnlineBookMetadata | null>(null);
+  const [metaLoading, setMetaLoading] = useState(false);
+  const [metaMsg, setMetaMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOnlineMeta(null);
+    setMetaMsg(null);
+  }, [document.id]);
+
+  const smartSummary = useMemo(
+    () => extractSmartDocSummary(document.title, document.excerpt, document.format),
+    [document.title, document.excerpt, document.format],
+  );
+
+  const handleFetchOnlineMeta = async () => {
+    setMetaLoading(true);
+    setMetaMsg(null);
+    try {
+      const result = await fetchBookMetadataOnline(document.title, document.author);
+      if (!result) {
+        setMetaMsg('Nenhum resultado encontrado online.');
+        return;
+      }
+      setOnlineMeta(result);
+      if (result.coverUrl && !effectiveCover) {
+        onUpdateCover(document.id, result.coverUrl);
+      }
+      setMetaMsg(`Encontrado via ${result.source}`);
+    } catch {
+      setMetaMsg('Sem conexão ou bloqueado.');
+    } finally {
+      setMetaLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (document.coverUrl) {
@@ -157,19 +196,20 @@ export function DetailPanel({
           )}
           {document.zone === 'public' && (
             <button
-              onClick={() =>
-                window.alert(
-                  'Quando conectado à internet no app Tauri, esta opção buscará capas (ex.: Open Library) mediante confirmação, preservando o modo offline-first.',
-                )
-              }
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
-              title="Buscar capa online (futuro: Open Library)"
+              onClick={() => void handleFetchOnlineMeta()}
+              disabled={metaLoading}
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
+              title="Buscar capa e informações do livro na internet (Open Library / Google Books)"
             >
               <Globe className="h-3.5 w-3.5" />
-              Buscar capa
+              {metaLoading ? 'Buscando...' : 'Buscar online'}
             </button>
           )}
         </div>
+
+        {metaMsg && (
+          <p className="text-center text-[11px] text-ink-muted">{metaMsg}</p>
+        )}
 
         {document.conflict && !document.deletedAt && (
           <div className="rounded-xl border border-warn/30 bg-warn-soft p-3 text-xs text-warn">
@@ -189,13 +229,66 @@ export function DetailPanel({
           </div>
         )}
 
-        <div className="rounded-xl border border-surface-border bg-surface-card p-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            Pré-visualização
+        {/* Resumo inteligente (Boleto / Nota Fiscal / Livro / Doc) */}
+        <div className="space-y-2 rounded-xl border border-surface-border bg-surface-card p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              Resumo inteligente
+            </span>
+            <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+              {smartSummary.docType}
+            </span>
           </div>
-          <p className="mt-2 whitespace-pre-line text-xs leading-relaxed text-ink-secondary">
-            {document.excerpt}
-          </p>
+
+          {(smartSummary.amount || smartSummary.dueDate || smartSummary.issueDate) && (
+            <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px]">
+              {smartSummary.amount && (
+                <div className="rounded-lg border border-surface-border bg-surface-bg px-2 py-1.5">
+                  <div className="text-[10px] text-ink-muted">Valor</div>
+                  <div className="font-semibold text-ink-primary">{smartSummary.amount}</div>
+                </div>
+              )}
+              {smartSummary.dueDate && (
+                <div className="rounded-lg border border-surface-border bg-surface-bg px-2 py-1.5">
+                  <div className="text-[10px] text-ink-muted">Vencimento</div>
+                  <div className="font-semibold text-ink-primary">{smartSummary.dueDate}</div>
+                </div>
+              )}
+              {smartSummary.issueDate && (
+                <div className="rounded-lg border border-surface-border bg-surface-bg px-2 py-1.5">
+                  <div className="text-[10px] text-ink-muted">Emissão</div>
+                  <div className="font-semibold text-ink-primary">{smartSummary.issueDate}</div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {onlineMeta && (
+            <div className="space-y-1 rounded-lg border border-accent/25 bg-accent-soft/20 p-2 text-[11px]">
+              {onlineMeta.author && (
+                <div>
+                  <span className="text-ink-muted">Autor: </span>
+                  <span className="font-medium text-ink-primary">{onlineMeta.author}</span>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 text-ink-muted">
+                {onlineMeta.year && <span>Ano: {onlineMeta.year}</span>}
+                {onlineMeta.pageCount && <span>{onlineMeta.pageCount} págs.</span>}
+                {onlineMeta.publisher && <span className="truncate">{onlineMeta.publisher}</span>}
+              </div>
+              {onlineMeta.description && (
+                <p className="pt-1 leading-relaxed text-ink-secondary">
+                  {onlineMeta.description}
+                </p>
+              )}
+            </div>
+          )}
+
+          {smartSummary.snippet && !onlineMeta?.description && (
+            <p className="whitespace-pre-line text-xs leading-relaxed text-ink-secondary">
+              {smartSummary.snippet}
+            </p>
+          )}
         </div>
 
         <dl className="space-y-2 text-xs">

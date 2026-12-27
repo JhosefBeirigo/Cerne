@@ -1904,7 +1904,7 @@ export function App() {
             <button
               onClick={() => void handleExtractMissingCovers()}
               disabled={coverProgress !== null}
-              className="hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50 sm:flex"
+              className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
               title="Buscar capas de PDFs e EPUBs automaticamente em segundo plano"
             >
               <BookImage className="h-3.5 w-3.5" />
