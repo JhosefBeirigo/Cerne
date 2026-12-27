@@ -17,7 +17,55 @@ pub struct OutboxItem {
     pub status: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSyncInfo {
+    pub id: String,
+    pub drive_file_id: Option<String>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub is_deleted: bool,
+}
+
 impl StorageDb {
+    /// Obtém metadados mínimos de sincronização de um arquivo (`drive_file_id`, nome, MIME, status).
+    pub fn get_file_sync_info(&self, file_id: &str) -> Result<Option<FileSyncInfo>, StorageError> {
+        validate_entity_id(file_id)?;
+        self.conn
+            .query_row(
+                "SELECT id, drive_file_id, filename, mime_type, size_bytes, is_deleted FROM files WHERE id = ?1;",
+                params![file_id],
+                |r| {
+                    Ok(FileSyncInfo {
+                        id: r.get(0)?,
+                        drive_file_id: r.get(1)?,
+                        filename: r.get(2)?,
+                        mime_type: r.get(3)?,
+                        size_bytes: r.get(4)?,
+                        is_deleted: r.get::<_, i64>(5)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Vincula o `drive_file_id` retornado após upload e marca o arquivo como `SYNCED`.
+    pub fn mark_file_synced(
+        &mut self,
+        file_id: &str,
+        drive_file_id: &str,
+        remote_sha256: Option<&str>,
+    ) -> Result<(), StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        self.conn.execute(
+            "UPDATE files SET drive_file_id = ?1, remote_sha256 = ?2, sync_status = 'SYNCED' WHERE id = ?3;",
+            params![drive_file_id, remote_sha256, file_id],
+        )?;
+        Ok(())
+    }
+
     /// Enfileira uma operação de arquivo na `outbox` causal (`PENDING`).
     pub fn enqueue_outbox_file(
         &mut self,

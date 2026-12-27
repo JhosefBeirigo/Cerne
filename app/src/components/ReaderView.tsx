@@ -279,13 +279,42 @@ export function ReaderView({
     setCurrentPage((cur) => Math.max(1, Math.min(numPages, cur)));
   }, []);
 
+  const [initialCfi, setInitialCfi] = useState<string | undefined>(undefined);
+  const cfiTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (document.format !== 'EPUB' || !isTauriRuntime() || document.zone !== 'public') {
+      setInitialCfi(undefined);
+      return;
+    }
+    let cancelled = false;
+    void invokeCommand<string | null>('get_setting', { key: `reader.cfi.${document.id}` })
+      .then((cfi) => {
+        if (!cancelled && cfi) setInitialCfi(cfi);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [document.id, document.format, document.zone]);
+
   const handleEpubProgress = useCallback(
-    (percent: number, page: number, total: number) => {
+    (percent: number, page: number, total: number, cfi?: string) => {
       setCurrentPage(page);
       setEpubTotalPages(total);
       onUpdateProgress(document.id, percent, page, total);
+      if (cfi && isTauriRuntime() && document.zone === 'public') {
+        if (cfiTimerRef.current !== null) window.clearTimeout(cfiTimerRef.current);
+        cfiTimerRef.current = window.setTimeout(() => {
+          void invokeCommand('set_setting', {
+            key: `reader.cfi.${document.id}`,
+            value: cfi,
+          }).catch(() => {});
+          cfiTimerRef.current = null;
+        }, 400);
+      }
     },
-    [document.id, onUpdateProgress],
+    [document.id, document.zone, onUpdateProgress],
   );
 
   const handleToggleChrome = useCallback(() => {
@@ -635,6 +664,7 @@ export function ReaderView({
               <EpubBookReader
                 ref={epubRef}
                 data={binaryData}
+                initialCfi={initialCfi}
                 bgColor={t.bg}
                 textColor={t.text}
                 fontFamily={prefs.fontFamily}

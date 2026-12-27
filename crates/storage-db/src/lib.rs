@@ -12,7 +12,7 @@ use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension, Transacti
 pub mod library;
 pub mod sync_store;
 pub use library::{FileRecord, FolderRecord, NewLocalFile};
-pub use sync_store::OutboxItem;
+pub use sync_store::{FileSyncInfo, OutboxItem};
 
 /// Versão atual do schema (`PRAGMA user_version`).
 pub const SCHEMA_VERSION: u32 = 1;

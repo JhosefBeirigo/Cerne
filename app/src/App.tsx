@@ -1139,6 +1139,31 @@ export function App() {
         };
       }),
     );
+    if (isTauriRuntime()) {
+      void (async () => {
+        const folderIdMap = new Map<string, string>();
+        for (const f of folders) {
+          if (f.zone === 'public') folderIdMap.set(f.id, f.id);
+        }
+        for (const move of moves) {
+          if (!folderIdMap.has(move.toFolderId)) {
+            try {
+              const created = await invokeCommand<{ id: string }>('create_folder', {
+                name: move.toFolderName,
+              });
+              folderIdMap.set(move.toFolderId, created.id);
+            } catch {
+              // ignore duplicate/error
+            }
+          }
+          const realFolderId = folderIdMap.get(move.toFolderId) ?? move.toFolderId;
+          void invokeCommand('move_document', {
+            fileId: move.docId,
+            targetFolderId: realFolderId,
+          }).catch(() => {});
+        }
+      })();
+    }
     showToast(
       `${moves.length} ${moves.length === 1 ? 'item organizado' : 'itens organizados'}`,
       () => {
@@ -1169,6 +1194,34 @@ export function App() {
       }),
     );
     setActiveFilter({ kind: 'folder', folderId: targetId });
+    if (isTauriRuntime()) {
+      void (async () => {
+        let realFolderId = existing?.id;
+        if (!realFolderId) {
+          try {
+            const created = await invokeCommand<{ id: string }>('create_folder', {
+              name: folderName,
+            });
+            realFolderId = created.id;
+            setFolders((prev) =>
+              prev.map((f) => (f.id === targetId ? { ...f, id: created.id } : f)),
+            );
+            setActiveFilter({ kind: 'folder', folderId: created.id });
+          } catch {
+            return;
+          }
+        }
+        for (const did of docIds) {
+          const doc = documents.find((d) => d.id === did);
+          if (doc?.zone === 'public') {
+            void invokeCommand('move_document', {
+              fileId: did,
+              targetFolderId: realFolderId,
+            }).catch(() => {});
+          }
+        }
+      })();
+    }
     showToast(`Pasta "${folderName}" criada com ${docIds.length} itens`, () => {
       setFolders(prevSnap.folders);
       setDocuments(prevSnap.documents);
@@ -1209,7 +1262,7 @@ export function App() {
 
   const documentsRef = useRef(documents);
   documentsRef.current = documents;
-  const progressTimerRef = useRef<number | null>(null);
+  const progressTimersRef = useRef<Map<string, number>>(new Map());
   const handleUpdateProgress = useCallback(
     (id: string, percent: number, page: number, totalPages: number) => {
       const target = documentsRef.current.find((d) => d.id === id);
@@ -1219,18 +1272,20 @@ export function App() {
         ),
       );
       if (isTauriRuntime() && target?.zone === 'public') {
-        if (progressTimerRef.current !== null) {
-          window.clearTimeout(progressTimerRef.current);
+        const prevTimer = progressTimersRef.current.get(id);
+        if (prevTimer !== undefined) {
+          window.clearTimeout(prevTimer);
         }
-        progressTimerRef.current = window.setTimeout(() => {
+        const timer = window.setTimeout(() => {
           void invokeCommand('update_reading_progress', {
             fileId: id,
             percent,
             page,
             totalPages,
           }).catch(() => {});
-          progressTimerRef.current = null;
+          progressTimersRef.current.delete(id);
         }, 350);
+        progressTimersRef.current.set(id, timer);
       }
     },
     [],
@@ -1272,11 +1327,30 @@ export function App() {
   );
 
   const handleToggleSync = () => {
-    setSyncState((prev) => {
-      if (prev === 'offline') return 'syncing';
-      if (prev === 'syncing') return 'synced';
-      return 'offline';
-    });
+    if (!isTauriRuntime()) {
+      setSyncState((prev) => {
+        if (prev === 'offline') return 'syncing';
+        if (prev === 'syncing') return 'synced';
+        return 'offline';
+      });
+      return;
+    }
+    setSyncState('syncing');
+    void invokeCommand<{
+      uploaded_count: number;
+      pulled_changes: number;
+      pending_outbox: number;
+    }>('gdrive_sync_now')
+      .then((res) => {
+        setSyncState('synced');
+        showToast(
+          `Sync concluído · ${res.uploaded_count} enviados · ${res.pulled_changes} remotos · ${res.pending_outbox} pendentes`,
+        );
+      })
+      .catch(() => {
+        setSyncState('offline');
+        showToast('Google Drive desconectado ou indisponível');
+      });
   };
 
   const defaultNoteFolder = activeFilter.kind === 'folder' ? activeFilter.folderId : 'notas';

@@ -4,12 +4,13 @@
 //! - Tokens (+ `client_secret` Desktop) persistidos exclusivamente no **KWallet** (nunca em texto claro)
 //! - Todos os comandos rodam em `spawn_blocking` com guarda `gdrive_epoch` contra corridas.
 
+use std::fs::OpenOptions;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use gdrive_provider::{
     GDriveClient, LoopbackOAuthServer, OAuthConfig, PkceChallenge, ReqwestTransport, TokenSet,
-    build_authorization_url, exchange_code, refresh_access_token,
+    UploadOptions, build_authorization_url, exchange_code, refresh_access_token,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -292,6 +293,7 @@ pub async fn gdrive_disconnect(state: State<'_, AppState>) -> Result<(), String>
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncReportDto {
+    pub uploaded_count: usize,
     pub pulled_changes: usize,
     pub pending_outbox: usize,
     pub last_sync_ms: i64,
@@ -299,11 +301,38 @@ pub struct SyncReportDto {
     pub root_folder_id: String,
 }
 
+enum OutboxExecOutcome {
+    Uploaded {
+        outbox_id: i64,
+        file_id: String,
+        drive_file_id: String,
+        remote_sha256: Option<String>,
+    },
+    Done {
+        outbox_id: i64,
+    },
+    Failed {
+        outbox_id: i64,
+        error: String,
+    },
+}
+
+struct PendingOutboxJob {
+    outbox_id: i64,
+    op: String,
+    file_id: String,
+    drive_file_id: Option<String>,
+    filename: String,
+    mime_type: String,
+    local_path: std::path::PathBuf,
+}
+
 /// Orquestra um ciclo incremental de sincronização com o Google Drive:
 /// 1. Renova token se necessário (guardado por `gdrive_epoch`).
-/// 2. Garante `root_folder_id` (`Cerne/public`, `.meta/*`, `vault/*`).
-/// 3. Obtém `startPageToken` inicial ou consome `changes.list` (resetando o cursor em `410`/`400`).
-/// 4. Persiste novo `startPageToken` e `last_sync_ms` em `app_settings`.
+/// 2. Garante a árvore `Cerne/public`, `.meta/*`, `vault/*`.
+/// 3. Executa operações `PENDING` da `outbox` (`UPLOAD`, `MOVE_RENAME`, `TRASH`).
+/// 4. Obtém `startPageToken` inicial ou consome `changes.list` (sem descartar eventos).
+/// 5. Persiste resultados e cursor em `sync_cursors`.
 #[tauri::command]
 pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto, String> {
     let expected_epoch = *state
@@ -311,7 +340,7 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         .lock()
         .map_err(|_| "erro de lock no sync".to_string())?;
 
-    let (stored_root, stored_token, pending_outbox) = {
+    let (stored_root, stored_token, jobs) = {
         let db = state
             .db
             .lock()
@@ -332,55 +361,178 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                     .flatten()
                     .filter(|s| !s.is_empty())
             });
-        let pending = db
-            .list_pending_outbox(now_ms(), 500)
-            .map(|v| v.len())
-            .unwrap_or(0);
-        (root, tok, pending)
+        let raw_items = db.list_pending_outbox(now_ms(), 50).unwrap_or_default();
+        let mut jobs = Vec::new();
+        for item in raw_items {
+            let Some(fid) = item.file_id else {
+                continue;
+            };
+            let Ok(Some(info)) = db.get_file_sync_info(&fid) else {
+                continue;
+            };
+            let Ok(local_path) = crate::safe_local_file_path(&state.data_dir, &fid) else {
+                continue;
+            };
+            jobs.push(PendingOutboxJob {
+                outbox_id: item.id,
+                op: item.op,
+                file_id: fid,
+                drive_file_id: info.drive_file_id,
+                filename: info.filename,
+                mime_type: info.mime_type,
+                local_path,
+            });
+        }
+        (root, tok, jobs)
     };
 
     let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
-    let (root_id, new_token_to_save, pulled_changes, cursor_reset) = tauri::async_runtime::spawn_blocking(
-        move || -> Result<(String, Option<String>, usize, bool), String> {
+    let (root_id, outcomes, new_token_to_save, pulled_changes, cursor_reset) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
             let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
             let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
-            let root_id = match stored_root {
-                Some(r) => r,
-                None => client
-                    .ensure_root_layout()
-                    .map_err(|e| format!("falha ao preparar árvore Cerne no Drive: {e}"))?
-                    .root_id,
-            };
+            let layout = client
+                .ensure_root_layout()
+                .map_err(|e| format!("falha ao preparar árvore Cerne no Drive: {e}"))?;
+            let root_id = stored_root.unwrap_or(layout.root_id);
+            let public_id = layout.public_id;
 
-            if let Some(cursor) = stored_token {
+            let mut outcomes = Vec::with_capacity(jobs.len());
+            for job in jobs {
+                match job.op.as_str() {
+                    "UPLOAD" => {
+                        let mut opts = OpenOptions::new();
+                        opts.read(true);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::OpenOptionsExt;
+                            opts.custom_flags(
+                                libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                            );
+                        }
+                        let file = match opts.open(&job.local_path) {
+                            Ok(f) => f,
+                            Err(_) => {
+                                outcomes.push(OutboxExecOutcome::Failed {
+                                    outbox_id: job.outbox_id,
+                                    error: "arquivo local ausente ou inválido".to_string(),
+                                });
+                                continue;
+                            }
+                        };
+                        let len = match file.metadata() {
+                            Ok(m) if m.is_file() => {
+                                match usize::try_from(m.len()) {
+                                    Ok(n) => n,
+                                    Err(_) => {
+                                        outcomes.push(OutboxExecOutcome::Failed {
+                                            outbox_id: job.outbox_id,
+                                            error: "tamanho de arquivo excede limite".to_string(),
+                                        });
+                                        continue;
+                                    }
+                                }
+                            }
+                            _ => {
+                                outcomes.push(OutboxExecOutcome::Failed {
+                                    outbox_id: job.outbox_id,
+                                    error: "entrada local não é arquivo regular".to_string(),
+                                });
+                                continue;
+                            }
+                        };
+                        let is_md = job.filename.to_ascii_lowercase().ends_with(".md");
+                        let upload_opts = UploadOptions {
+                            app_properties: None,
+                            keep_revision_forever: is_md,
+                            resume_session_uri: None,
+                        };
+                        match client.upload_resumable_streaming(
+                            &public_id,
+                            job.drive_file_id.as_deref(),
+                            &job.filename,
+                            &job.mime_type,
+                            len,
+                            file,
+                            &upload_opts,
+                        ) {
+                            Ok(meta) => outcomes.push(OutboxExecOutcome::Uploaded {
+                                outbox_id: job.outbox_id,
+                                file_id: job.file_id,
+                                drive_file_id: meta.id,
+                                remote_sha256: None,
+                            }),
+                            Err(e) => outcomes.push(OutboxExecOutcome::Failed {
+                                outbox_id: job.outbox_id,
+                                error: format!("upload falhou: {e}"),
+                            }),
+                        }
+                    }
+                    "TRASH" => {
+                        if let Some(ref did) = job.drive_file_id {
+                            match client.trash_file(did) {
+                                Ok(()) => outcomes.push(OutboxExecOutcome::Done {
+                                    outbox_id: job.outbox_id,
+                                }),
+                                Err(e) => outcomes.push(OutboxExecOutcome::Failed {
+                                    outbox_id: job.outbox_id,
+                                    error: format!("lixeira remota falhou: {e}"),
+                                }),
+                            }
+                        } else {
+                            outcomes.push(OutboxExecOutcome::Done {
+                                outbox_id: job.outbox_id,
+                            });
+                        }
+                    }
+                    "MOVE_RENAME" => {
+                        if let Some(ref did) = job.drive_file_id {
+                            match client.move_rename(did, Some(&job.filename), None, None) {
+                                Ok(_) => outcomes.push(OutboxExecOutcome::Done {
+                                    outbox_id: job.outbox_id,
+                                }),
+                                Err(e) => outcomes.push(OutboxExecOutcome::Failed {
+                                    outbox_id: job.outbox_id,
+                                    error: format!("renomeação remota falhou: {e}"),
+                                }),
+                            }
+                        } else {
+                            outcomes.push(OutboxExecOutcome::Done {
+                                outbox_id: job.outbox_id,
+                            });
+                        }
+                    }
+                    _ => outcomes.push(OutboxExecOutcome::Done {
+                        outbox_id: job.outbox_id,
+                    }),
+                }
+            }
+
+            let (new_tok, pulled, reset) = if let Some(cursor) = stored_token {
                 match client.list_changes(&cursor) {
                     Ok(page) => {
                         let count = page.changes.len();
-                        // Não avança o cursor enquanto houver alterações remotas não aplicadas ao banco local,
-                        // evitando perda silenciosa de eventos entre ciclos de sync.
                         let next_tok = if count == 0 {
                             Some(page.new_start_page_token)
                         } else {
                             None
                         };
-                        Ok((root_id, next_tok, count, false))
+                        (next_tok, count, false)
                     }
-                    Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => {
-                        // Sinaliza necessidade de reconciliação completa antes de sobrescrever o cursor.
-                        Ok((root_id, None, 0, true))
-                    }
-                    Err(e) => Err(format!("falha ao sincronizar alterações do Drive: {e}")),
+                    Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => (None, 0, true),
+                    Err(e) => return Err(format!("falha ao sincronizar alterações do Drive: {e}")),
                 }
             } else {
                 let fresh = client
                     .get_start_page_token()
                     .map_err(|e| format!("falha ao obter startPageToken inicial: {e}"))?;
-                Ok((root_id, Some(fresh), 0, false))
-            }
-        },
-    )
-    .await
-    .map_err(|_| "falha na tarefa de sincronização".to_string())??;
+                (Some(fresh), 0, false)
+            };
+
+            Ok((root_id, outcomes, new_tok, pulled, reset))
+        })
+        .await
+        .map_err(|_| "falha na tarefa de sincronização".to_string())??;
 
     let cur_epoch = *state
         .gdrive_epoch
@@ -391,11 +543,33 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
     }
 
     let sync_ts = now_ms();
-    {
+    let mut uploaded_count = 0usize;
+    let pending_outbox = {
         let mut db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
+        for outcome in outcomes {
+            match outcome {
+                OutboxExecOutcome::Uploaded {
+                    outbox_id,
+                    file_id,
+                    drive_file_id,
+                    remote_sha256,
+                } => {
+                    let _ =
+                        db.mark_file_synced(&file_id, &drive_file_id, remote_sha256.as_deref());
+                    let _ = db.mark_outbox_done(outbox_id);
+                    uploaded_count += 1;
+                }
+                OutboxExecOutcome::Done { outbox_id } => {
+                    let _ = db.mark_outbox_done(outbox_id);
+                }
+                OutboxExecOutcome::Failed { outbox_id, error } => {
+                    let _ = db.mark_outbox_failed(outbox_id, &error, sync_ts);
+                }
+            }
+        }
         db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id)
             .map_err(|_| "falha ao salvar root_folder_id".to_string())?;
         if let Some(new_token) = new_token_to_save {
@@ -406,9 +580,13 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         }
         db.set_setting(SETTING_LAST_SYNC_MS, &sync_ts.to_string())
             .map_err(|_| "falha ao salvar timestamp de sync".to_string())?;
-    }
+        db.list_pending_outbox(sync_ts, 500)
+            .map(|v| v.len())
+            .unwrap_or(0)
+    };
 
     Ok(SyncReportDto {
+        uploaded_count,
         pulled_changes,
         pending_outbox,
         last_sync_ms: sync_ts,
