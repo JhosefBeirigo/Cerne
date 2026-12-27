@@ -34,11 +34,14 @@ interface GDriveStatusDto {
   builtin_oauth_configured?: boolean;
 }
 
+export type SyncProviderId = 'local' | 'webdav' | 'syncthing' | 's3' | 'gdrive';
+
 export interface AppSettings {
   defaultView: 'grid' | 'list';
   showContinueShelf: boolean;
   syncReadingProgress: boolean;
   syncIntervalMinutes: number;
+  syncProvider?: SyncProviderId;
   maxIndexMb: number;
   indexedFormats: DocFormat[];
   ocrEnabled: boolean;
@@ -53,6 +56,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showContinueShelf: true,
   syncReadingProgress: true,
   syncIntervalMinutes: 15,
+  syncProvider: 'local',
   maxIndexMb: 2,
   indexedFormats: ['PDF', 'EPUB', 'DOCX', 'MD', 'TXT'],
   ocrEnabled: false,
@@ -667,6 +671,71 @@ export function SettingsModal({
 
             {tab === 'sync' && (
               <>
+                <div className="space-y-2 rounded-xl border border-surface-border bg-surface-bg p-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Provedor preferido de sincronização
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    {(
+                      [
+                        ['webdav', 'WebDAV', 'Koofr / Nextcloud'],
+                        ['syncthing', 'Syncthing', 'P2P sem nuvem'],
+                        ['s3', 'S3-compatível', 'R2 / Backblaze B2'],
+                        ['gdrive', 'Google Drive', 'BYOC (OAuth)'],
+                        ['local', 'Só local', 'Sem nuvem'],
+                      ] as const
+                    ).map(([id, label, hint]) => {
+                      const active = (settings.syncProvider ?? 'local') === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ ...settings, syncProvider: id })}
+                          className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                            active
+                              ? 'border-accent bg-accent-soft/60 text-accent'
+                              : 'border-surface-border bg-surface-card text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold">{label}</div>
+                          <div className="text-[10px] opacity-80">{hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(settings.syncProvider === 'webdav' ||
+                    settings.syncProvider === 'syncthing' ||
+                    settings.syncProvider === 's3') && (
+                    <div className="rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-secondary">
+                      {settings.syncProvider === 'webdav' && (
+                        <>
+                          <strong>WebDAV:</strong> funciona com <strong>Koofr (10 GB grátis)</strong>,{' '}
+                          <strong>InfiniCLOUD (20 GB)</strong> e <strong>Nextcloud</strong> usando
+                          apenas URL + Usuário + Senha de app. O transporte nativo WebDAV em Rust
+                          será ativado na próxima release (<code>v1.1.0</code>).
+                        </>
+                      )}
+                      {settings.syncProvider === 'syncthing' && (
+                        <>
+                          <strong>Syncthing (já funciona hoje):</strong> instale o Syncthing no
+                          Linux e no Android e compartilhe a pasta local da biblioteca{' '}
+                          <code>~/.local/share/cerne/files</code> — grátis, ilimitado e sem nuvem
+                          de terceiros.
+                        </>
+                      )}
+                      {settings.syncProvider === 's3' && (
+                        <>
+                          <strong>S3-compatível:</strong> ideal para{' '}
+                          <strong>Cloudflare R2 (10 GB grátis)</strong> ou{' '}
+                          <strong>Backblaze B2 (10 GB grátis)</strong> com Endpoint + Bucket +
+                          Access Key. O cliente nativo S3 em Rust será ativado na{' '}
+                          <code>v1.1.0</code>.
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <div className="space-y-3 rounded-xl border border-surface-border bg-surface-bg p-4">
                   <div className="flex items-center justify-between">
                     <div>

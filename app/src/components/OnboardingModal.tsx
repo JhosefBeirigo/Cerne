@@ -1,6 +1,15 @@
 /** Assistente de configuração inicial (exibido na primeira vez que o usuário abre o Cerne). */
 
-import { Check, ChevronDown, Folder, Sparkles } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  Cloud,
+  Database,
+  Folder,
+  HardDrive,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { THEMES, type ThemeId } from '../lib/cerneApi';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
@@ -9,6 +18,7 @@ import {
   getStackGroups,
   type StackPresetId,
 } from '../lib/sidebarStacks';
+import type { SyncProviderId } from './SettingsModal';
 
 interface OnboardingModalProps {
   open: boolean;
@@ -16,11 +26,55 @@ interface OnboardingModalProps {
   uiFontFamily: string;
   uiFontSize: number;
   stacksPreset: StackPresetId;
+  syncProvider: SyncProviderId;
   onChangeTheme: (theme: ThemeId) => void;
   onChangeTypography: (fontId: string, fontSize: number) => void;
   onChangeStacksPreset: (preset: StackPresetId) => void;
+  onChangeSyncProvider: (provider: SyncProviderId) => void;
   onComplete: () => void;
 }
+
+const SYNC_OPTIONS: {
+  id: SyncProviderId;
+  title: string;
+  badge?: string;
+  description: string;
+  icon: typeof Cloud;
+}[] = [
+  {
+    id: 'webdav',
+    title: 'WebDAV (Koofr / InfiniCLOUD / Nextcloud)',
+    badge: 'Mais fácil',
+    description: '10–20 GB grátis. Configura só com URL + Usuário + Senha de app, sem API OAuth.',
+    icon: Cloud,
+  },
+  {
+    id: 'syncthing',
+    title: 'Syncthing (P2P sem nuvem)',
+    badge: 'Ilimitado',
+    description: 'Sincroniza Linux e Android direto via Wi-Fi ou internet, sem conta na nuvem.',
+    icon: RefreshCw,
+  },
+  {
+    id: 's3',
+    title: 'S3-compatível (Cloudflare R2 / Backblaze B2)',
+    badge: '10 GB grátis',
+    description: 'Usa Endpoint + Bucket + Access Key, sem navegador nem expiração de token.',
+    icon: Database,
+  },
+  {
+    id: 'gdrive',
+    title: 'Google Drive (BYOC)',
+    description: 'Usa o escopo restrito drive.file na sua própria conta Google.',
+    icon: Cloud,
+  },
+  {
+    id: 'local',
+    title: 'Apenas neste dispositivo',
+    description: '100% offline. Você pode ativar a sincronização quando quiser.',
+    icon: HardDrive,
+  },
+];
 
 export function OnboardingModal({
   open,
@@ -28,12 +82,14 @@ export function OnboardingModal({
   uiFontFamily,
   uiFontSize,
   stacksPreset,
+  syncProvider,
   onChangeTheme,
   onChangeTypography,
   onChangeStacksPreset,
+  onChangeSyncProvider,
   onComplete,
 }: OnboardingModalProps) {
-  const [step, setStep] = useState<0 | 1>(0);
+  const [step, setStep] = useState<0 | 1 | 2>(0);
   useEffect(() => {
     if (open) setStep(0);
   }, [open]);
@@ -55,7 +111,7 @@ export function OnboardingModal({
             <div>
               <h2 className="text-sm font-semibold text-ink-primary">Bem-vindo ao Cerne</h2>
               <p className="text-[11px] text-ink-muted">
-                Passo {step + 1} de 2 · Você pode alterar tudo depois em Configurações
+                Passo {step + 1} de 3 · Você pode alterar tudo depois em Configurações
               </p>
             </div>
           </div>
@@ -162,7 +218,7 @@ export function OnboardingModal({
                 </p>
               </div>
             </>
-          ) : (
+          ) : step === 1 ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -222,21 +278,69 @@ export function OnboardingModal({
                 </div>
               </div>
             </div>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  Como deseja sincronizar sua biblioteca? (opcional)
+                </div>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  Escolha a opção mais prática para você. Todos os métodos mantêm seus arquivos
+                  offline-first.
+                </p>
+              </div>
+              <div className="space-y-2">
+                {SYNC_OPTIONS.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = syncProvider === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeSyncProvider(opt.id)}
+                      className={`flex w-full items-start justify-between gap-3 rounded-xl border p-3 text-left transition ${
+                        active
+                          ? 'border-accent bg-accent-soft/70 text-accent'
+                          : 'border-surface-border bg-surface-bg text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <Icon className="mt-0.5 h-4 w-4 shrink-0 opacity-85" />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-ink-primary">
+                            <span className={active ? 'text-accent' : ''}>{opt.title}</span>
+                            {opt.badge && (
+                              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[9px] font-semibold text-accent">
+                                {opt.badge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] leading-snug opacity-85">
+                            {opt.description}
+                          </div>
+                        </div>
+                      </div>
+                      {active && <Check className="mt-0.5 h-4 w-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
 
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-surface-border bg-surface-panel/60 px-6 py-3.5">
           <button
-            onClick={() => (step === 1 ? setStep(0) : onComplete())}
+            onClick={() => (step > 0 ? setStep((s) => (s - 1) as 0 | 1 | 2) : onComplete())}
             className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
           >
-            {step === 1 ? 'Voltar' : 'Configurar depois'}
+            {step > 0 ? 'Voltar' : 'Configurar depois'}
           </button>
 
-          {step === 0 ? (
+          {step < 2 ? (
             <button
-              onClick={() => setStep(1)}
+              onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2)}
               className="rounded-lg bg-accent px-4 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
             >
               Próximo

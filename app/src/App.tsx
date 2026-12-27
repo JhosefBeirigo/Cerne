@@ -153,6 +153,14 @@ function parseSettings(raw: string | null): AppSettings {
             parsed.stacksPreset === 'detailed'
               ? parsed.stacksPreset
               : DEFAULT_SETTINGS.stacksPreset,
+          syncProvider:
+            parsed.syncProvider === 'webdav' ||
+            parsed.syncProvider === 'syncthing' ||
+            parsed.syncProvider === 's3' ||
+            parsed.syncProvider === 'gdrive' ||
+            parsed.syncProvider === 'local'
+              ? parsed.syncProvider
+              : DEFAULT_SETTINGS.syncProvider,
           onboardingDone:
             typeof parsed.onboardingDone === 'boolean'
               ? parsed.onboardingDone
@@ -2309,6 +2317,7 @@ export function App() {
         uiFontFamily={settings.uiFontFamily ?? 'noto-sans'}
         uiFontSize={settings.uiFontSize ?? 16}
         stacksPreset={settings.stacksPreset ?? 'detailed'}
+        syncProvider={settings.syncProvider ?? 'local'}
         onChangeTheme={setTheme}
         onChangeTypography={(fontId, fontSize) =>
           setSettings((prev) => ({
@@ -2319,6 +2328,9 @@ export function App() {
         }
         onChangeStacksPreset={(preset) =>
           setSettings((prev) => ({ ...prev, stacksPreset: preset }))
+        }
+        onChangeSyncProvider={(provider) =>
+          setSettings((prev) => ({ ...prev, syncProvider: provider }))
         }
         onComplete={() => {
           setSettings((prev) => ({ ...prev, onboardingDone: true }));
