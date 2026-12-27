@@ -547,3 +547,42 @@ fn changes_errors_and_sync_adapter() {
     assert_eq!(listed.len(), 1);
     assert!(adapter.server_time_ms().expect("server time") > 0);
 }
+
+#[test]
+fn loopback_oauth_server_receives_and_validates_code() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    use gdrive_provider::LoopbackOAuthServer;
+
+    let server = LoopbackOAuthServer::bind().expect("bind loopback");
+    let redirect = server.redirect_uri().to_string();
+    let cfg = OAuthConfig::new("cid", redirect.clone());
+    let pkce = PkceChallenge::generate().expect("pkce");
+    let expected_state = pkce.state().to_string();
+
+    let addr = redirect
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/callback")
+        .unwrap()
+        .to_string();
+    let state_for_client = expected_state.clone();
+    let client_thread = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(&addr).expect("connect");
+        let req = format!(
+            "GET /callback?code=loopback-code-99&state={state_for_client} HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+    });
+
+    let code = server
+        .wait_for_code(&cfg, &expected_state, Duration::from_secs(5))
+        .expect("code");
+    assert_eq!(code.as_str(), "loopback-code-99");
+    client_thread.join().unwrap();
+}

@@ -1,7 +1,10 @@
 //! Provedor Google Drive API v3 (`drive.file`) e fluxo OAuth 2.0 PKCE (+ `state`).
 
 pub mod drive;
+pub mod loopback;
 pub mod oauth;
+#[cfg(feature = "reqwest-transport")]
+pub mod reqwest_transport;
 
 use std::fmt;
 
@@ -12,10 +15,13 @@ pub use drive::{
     escape_drive_query_literal, parse_http_date_ms, parse_rfc3339_ms, validate_drive_id,
     validate_upload_session_uri,
 };
+pub use loopback::LoopbackOAuthServer;
 pub use oauth::{
     DRIVE_FILE_SCOPE, GOOGLE_AUTH_ENDPOINT, GOOGLE_TOKEN_ENDPOINT, OAuthConfig, PkceChallenge,
     TokenSet, build_authorization_url, exchange_code, refresh_access_token, validate_callback,
 };
+#[cfg(feature = "reqwest-transport")]
+pub use reqwest_transport::ReqwestTransport;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GDriveError {
