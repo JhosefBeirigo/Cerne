@@ -8,7 +8,7 @@
 
 O **Cerne** reúne seus **livros (EPUB), PDFs, documentos do dia a dia (boletos, notas fiscais, contratos), planilhas (`.xlsx`) e notas em Markdown** em um único aplicativo rápido, gratuito e **sem servidor central**.
 
-> **Licença:** `AGPL-3.0-or-later` · **Versão atual:** `v1.3.3`  
+> **Licença:** `AGPL-3.0-or-later` · **Versão atual:** `v1.3.4`  
 > **Stack:** Rust (SQLite WAL + FTS5, `unsafe_code = "deny"`) · Tauri v2 · React 18 + TypeScript + Tailwind  
 > **Downloads:** [GitHub Releases](https://github.com/JhosefBeirigo/Cerne/releases/latest)
 
