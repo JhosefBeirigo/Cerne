@@ -287,9 +287,116 @@ export async function extractEpubCover(data: ArrayBuffer): Promise<string | null
       return await normalizeCoverBytes(best.bytes);
     }
 
-    return null;
+    // 4) Fallback final: "print" estilizado da 1ª página/título do EPUB em <canvas>,
+    // para que nenhum livro fique sem capa visual.
+    const firstHtmlEntry = entries
+      .filter(([name]) => /\.(xhtml|html|htm)$/i.test(name))
+      .sort(([a], [b]) => a.localeCompare(b, 'pt-BR', { numeric: true }))[0]?.[1];
+    let firstTitle = '';
+    let firstSnippet = '';
+    if (firstHtmlEntry) {
+      const html = await firstHtmlEntry.async('string').catch(() => '');
+      const text = html
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const titleMatch = html.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i);
+      if (titleMatch?.[1]) {
+        firstTitle = titleMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      }
+      firstSnippet = text.slice(0, 220);
+    }
+    return renderTextPageCover(firstTitle || 'Livro', firstSnippet);
   } catch (err) {
     console.warn('[cerne] falha ao extrair capa de EPUB:', err);
+    return null;
+  }
+}
+
+function renderTextPageCover(title: string, snippet: string): string | null {
+  try {
+    const w = 360;
+    const h = 540;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    // Fundo estilo página de livro clássica (papel creme)
+    ctx.fillStyle = '#f4ecd8';
+    ctx.fillRect(0, 0, w, h);
+
+    // Moldura sutil
+    ctx.strokeStyle = '#c8b89a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(18, 18, w - 36, h - 36);
+
+    // Faixa superior discreta
+    ctx.fillStyle = '#7a654a';
+    ctx.font = '600 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('CERNE · EPUB', w / 2, 54);
+
+    // Título quebrado em linhas
+    ctx.fillStyle = '#2d2419';
+    ctx.font = 'bold 26px Georgia, serif';
+    const words = title.slice(0, 80).split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const test = current ? `${current} ${word}` : word;
+      if (ctx.measureText(test).width > w - 76 && current) {
+        lines.push(current);
+        current = word;
+      } else {
+        current = test;
+      }
+      if (lines.length >= 4) break;
+    }
+    if (current && lines.length < 4) lines.push(current);
+
+    let y = 135;
+    for (const line of lines) {
+      ctx.fillText(line, w / 2, y);
+      y += 34;
+    }
+
+    // Linha divisória
+    ctx.strokeStyle = '#c8b89a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(96, y + 10);
+    ctx.lineTo(w - 96, y + 10);
+    ctx.stroke();
+
+    // Prévia do texto da 1ª página
+    if (snippet) {
+      ctx.fillStyle = '#5c4d3a';
+      ctx.font = '14px Georgia, serif';
+      ctx.textAlign = 'left';
+      const sWords = snippet.split(/\s+/);
+      let sLine = '';
+      let sy = y + 42;
+      for (const word of sWords) {
+        const test = sLine ? `${sLine} ${word}` : word;
+        if (ctx.measureText(test).width > w - 72 && sLine) {
+          ctx.fillText(sLine, 36, sy);
+          sLine = word;
+          sy += 22;
+          if (sy > h - 46) break;
+        } else {
+          sLine = test;
+        }
+      }
+      if (sLine && sy <= h - 46) ctx.fillText(sLine, 36, sy);
+    }
+
+    const out = canvas.toDataURL('image/jpeg', 0.84);
+    return out.length <= MAX_COVER_DATA_URL_LEN ? out : null;
+  } catch {
     return null;
   }
 }

@@ -1,7 +1,8 @@
-import { AlertTriangle, CheckCircle2, Cloud, FileText, Lock } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cloud, FileText, Lock, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
 import { getCachedCover, invalidateCachedCover, loadCoverLazy } from '../lib/coverCache';
+import { extractSmartDocSummary } from '../lib/metadataEnricher';
 
 interface DocumentListProps {
   documents: LibraryDocument[];
@@ -84,7 +85,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
     return (
       <div
         ref={containerRef}
-        className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-panel"
+        className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-panel shadow-md ring-1 ring-black/10"
       >
         <img
           src={effectiveCover}
@@ -96,8 +97,19 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
           }}
           className="cerne-fade-in h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
+        {doc.favorite && (
+          <Star className="absolute left-2 top-2 h-3.5 w-3.5 rounded bg-black/45 p-0.5 text-amber-300" fill="currentColor" />
+        )}
         {doc.zone === 'vault' && (
           <Lock className="absolute right-2 top-2 h-3.5 w-3.5 rounded bg-black/50 p-0.5 text-vault" />
+        )}
+        {doc.readingPercent > 0 && (
+          <div className="absolute inset-x-0 bottom-0 h-1 bg-black/35">
+            <div
+              className="h-full bg-accent transition-all duration-300"
+              style={{ width: `${doc.readingPercent}%` }}
+            />
+          </div>
         )}
       </div>
     );
@@ -172,9 +184,14 @@ export function DocumentList({
 
   if (documents.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center p-12 text-center">
-        <FileText className="mb-3 h-8 w-8 text-ink-muted opacity-40" />
-        <p className="text-sm text-ink-secondary">Nenhum item encontrado</p>
+      <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+        <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-surface-border bg-surface-panel">
+          <FileText className="h-6 w-6 text-ink-muted opacity-60" />
+        </div>
+        <p className="text-sm font-medium text-ink-primary">Nenhum item por aqui</p>
+        <p className="mt-1 max-w-xs text-xs text-ink-muted">
+          Use o botão <strong>Importar</strong> no topo ou mude o filtro para visualizar seus arquivos.
+        </p>
       </div>
     );
   }
@@ -232,6 +249,12 @@ export function DocumentList({
     <div className="divide-y divide-surface-border/60">
       {visibleDocs.map((doc) => {
         const selected = doc.id === selectedId;
+        const smart = extractSmartDocSummary(doc.title, doc.excerpt, doc.format);
+        const showSmartBadge =
+          smart.docType === 'Boleto' ||
+          smart.docType === 'Nota Fiscal' ||
+          smart.docType === 'Contrato' ||
+          smart.docType === 'Relatório';
         return (
           <button
             key={doc.id}
@@ -245,7 +268,7 @@ export function DocumentList({
               onContextMenu(e, doc);
             }}
             onClick={() => onSelect(doc.id)}
-            className={`flex w-full items-center gap-4 px-6 py-3 text-left transition ${
+            className={`flex w-full items-center gap-3 px-4 py-3 text-left transition sm:gap-4 sm:px-6 ${
               selected ? 'bg-accent-soft/45' : 'hover:bg-surface-hover/60'
             }`}
           >
@@ -254,12 +277,20 @@ export function DocumentList({
             </span>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <span className="truncate text-sm text-ink-primary">{doc.title}</span>
+                {doc.favorite && <Star className="h-3 w-3 shrink-0 text-amber-400" fill="currentColor" />}
+                {showSmartBadge && (
+                  <span className="hidden shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[9px] font-semibold text-accent sm:inline">
+                    {smart.docType}
+                  </span>
+                )}
                 {doc.zone === 'vault' && <Lock className="h-3 w-3 shrink-0 text-vault" />}
                 {doc.conflict && <AlertTriangle className="h-3 w-3 shrink-0 text-warn" />}
               </div>
               <div className="truncate text-[11px] text-ink-muted">
+                {smart.amount ? `${smart.amount} · ` : ''}
+                {smart.dueDate ? `Venc. ${smart.dueDate} · ` : ''}
                 {doc.author ? `${doc.author} · ` : ''}
                 {doc.logicalPath}
               </div>

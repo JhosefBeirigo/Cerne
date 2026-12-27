@@ -1,5 +1,6 @@
 import {
   BookImage,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   CloudOff,
@@ -10,6 +11,7 @@ import {
   Menu,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Trash2,
   Upload,
@@ -1870,8 +1872,8 @@ export function App() {
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {/* Top bar minimalista */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-1.5 px-2.5 pt-1 sm:gap-3 sm:px-6">
+        {/* Top bar minimalista translúcida */}
+        <header className="flex h-14 shrink-0 items-center justify-between gap-1.5 bg-surface-bg/85 px-2.5 pt-1 backdrop-blur-md sm:gap-3 sm:px-6">
           <button
             onClick={() => setMobileNavOpen(true)}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary md:hidden"
@@ -2162,22 +2164,37 @@ export function App() {
                     <button
                       key={doc.id}
                       onClick={() => setReaderDocId(doc.id)}
-                      className="flex flex-col justify-between rounded-xl border border-surface-border/80 bg-surface-card p-3 text-left transition hover:border-accent/50 hover:bg-surface-hover/50"
+                      className="group flex items-center gap-3 rounded-xl border border-surface-border/80 bg-surface-card p-3 text-left transition hover:border-accent/50 hover:bg-surface-hover/50"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-semibold tracking-wider text-ink-muted">
-                          {doc.format}
-                        </span>
-                        <span className="text-[10px] text-accent">{doc.readingPercent}%</span>
+                      <div className="flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-surface-border bg-surface-panel text-[9px] font-semibold text-ink-muted shadow-sm">
+                        {doc.coverUrl ? (
+                          <img
+                            src={doc.coverUrl}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          doc.format
+                        )}
                       </div>
-                      <p className="mt-1.5 truncate text-xs font-medium text-ink-primary">
-                        {doc.title}
-                      </p>
-                      <div className="mt-2 h-0.5 w-full overflow-hidden rounded-full bg-surface-border">
-                        <div
-                          className="h-full rounded-full bg-accent"
-                          style={{ width: `${doc.readingPercent}%` }}
-                        />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-medium text-ink-primary">
+                            {doc.title}
+                          </span>
+                          <span className="shrink-0 text-[10px] font-semibold text-accent">
+                            {doc.readingPercent}%
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-border">
+                          <div
+                            className="h-full rounded-full bg-accent transition-all duration-300"
+                            style={{ width: `${doc.readingPercent}%` }}
+                          />
+                        </div>
+                        <div className="mt-1.5 text-[10px] font-medium text-accent opacity-85 group-hover:opacity-100">
+                          Retomar leitura →
+                        </div>
                       </div>
                     </button>
                   ))}
@@ -2196,6 +2213,46 @@ export function App() {
           />
         </div>
         )}
+
+        {/* Barra de navegação inferior no mobile (uso confortável com 1 mão) */}
+        <nav
+          aria-label="Navegação rápida mobile"
+          className="flex h-14 shrink-0 items-center justify-around border-t border-surface-border bg-surface-panel/90 px-2 backdrop-blur-md md:hidden"
+        >
+          <button
+            onClick={() => setActiveFilter({ kind: 'all' })}
+            className={`flex flex-col items-center gap-0.5 rounded-lg px-3 py-1 text-[10px] font-medium transition ${
+              activeFilter.kind === 'all' ? 'text-accent' : 'text-ink-muted'
+            }`}
+          >
+            <BookOpen className="h-4 w-4" />
+            Biblioteca
+          </button>
+          <button
+            onClick={() => {
+              setPaletteOpen(false);
+              searchRef.current?.focus();
+            }}
+            className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1 text-[10px] font-medium text-ink-muted transition hover:text-ink-primary"
+          >
+            <Search className="h-4 w-4" />
+            Buscar
+          </button>
+          <button
+            onClick={() => setSanitizeOpen(true)}
+            className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1 text-[10px] font-medium text-ink-muted transition hover:text-ink-primary"
+          >
+            <Sparkles className="h-4 w-4" />
+            Sanitizar
+          </button>
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1 text-[10px] font-medium text-ink-muted transition hover:text-ink-primary"
+          >
+            <Settings className="h-4 w-4" />
+            Ajustes
+          </button>
+        </nav>
       </main>
 
       {selectedDoc && (
