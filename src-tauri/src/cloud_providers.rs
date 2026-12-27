@@ -30,7 +30,7 @@ const S3_KWALLET_ENTRY: &str = "s3-credentials";
 const S3_SECRET_ACCOUNT: &str = "s3-sync";
 const S3_SECRET_LABEL: &str = "Cerne — S3 Sync";
 
-const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,7 +162,7 @@ fn ensure_webdav_collection(
         .send()
         .map_err(|_| "falha ao criar pasta remota WebDAV".to_string())?;
     let code = resp.status().as_u16();
-    if matches!(code, 200 | 201 | 204 | 301 | 405) {
+    if matches!(code, 200 | 201 | 204 | 405) {
         Ok(())
     } else {
         Err(format!(
@@ -347,6 +347,10 @@ pub async fn webdav_connect(
         if user.is_empty() || password.is_empty() {
             return Err("Usuário e senha de app são obrigatórios".to_string());
         }
+        let (detected, _) = kwallet::detect_backend();
+        if !detected.is_available() {
+            return Err(detected.as_label().to_string());
+        }
         let clean_url = parsed.as_str().trim_end_matches('/').to_string();
         let client = build_client()?;
         let propfind =
@@ -525,6 +529,10 @@ pub async fn s3_connect(
         let ak = access_key.trim().to_string();
         if ak.is_empty() || secret_key.is_empty() {
             return Err("Access Key e Secret Key são obrigatórios".to_string());
+        }
+        let (detected, _) = kwallet::detect_backend();
+        if !detected.is_available() {
+            return Err(detected.as_label().to_string());
         }
         let endpoint_path = parsed.path().trim_end_matches('/').to_string();
         let clean_endpoint = parsed.as_str().trim_end_matches('/').to_string();

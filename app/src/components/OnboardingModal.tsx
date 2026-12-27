@@ -326,10 +326,12 @@ export function OnboardingModal({
                   );
                 })}
               </div>
-              <p className="text-[10px] text-ink-muted">
-                Depois de concluir, conecte o provedor escolhido em{' '}
-                <strong>Configurações → Sincronização</strong>.
-              </p>
+              {syncProvider !== 'local' && (
+                <p className="text-[10px] text-ink-muted">
+                  Depois de concluir, conecte o provedor escolhido em{' '}
+                  <strong>Configurações → Sincronização</strong>.
+                </p>
+              )}
             </div>
           )}
         </div>

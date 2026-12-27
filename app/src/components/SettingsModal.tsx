@@ -192,7 +192,7 @@ export function SettingsModal({
   };
 
   useEffect(() => {
-    if (!open) {
+    if (!open || tab !== 'sync') {
       setClientSecretInput('');
       setDriveMsg(null);
       setWebdavPass('');
@@ -200,9 +200,9 @@ export function SettingsModal({
       setS3AccessKey('');
       setS3SecretKey('');
       setS3Msg(null);
-      return;
+      if (!open || tab !== 'sync') return;
     }
-    if (!isTauriRuntime() || tab !== 'sync') return;
+    if (!isTauriRuntime()) return;
     let cancelled = false;
     void invokeCommand<GDriveStatusDto>('gdrive_status')
       .then((status) => {
@@ -913,6 +913,8 @@ export function SettingsModal({
                             <div className="space-y-1.5">
                               <input
                                 type="url"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={webdavUrl}
                                 onChange={(e) => setWebdavUrl(e.target.value)}
                                 placeholder="https://app.koofr.net/dav/Koofr"
@@ -920,6 +922,8 @@ export function SettingsModal({
                               />
                               <input
                                 type="text"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={webdavUser}
                                 onChange={(e) => setWebdavUser(e.target.value)}
                                 placeholder="Usuário / e-mail"
@@ -927,6 +931,8 @@ export function SettingsModal({
                               />
                               <input
                                 type="password"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={webdavPass}
                                 onChange={(e) => setWebdavPass(e.target.value)}
                                 placeholder="Senha de app"
@@ -1022,6 +1028,8 @@ export function SettingsModal({
                             <div className="space-y-1.5">
                               <input
                                 type="url"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={s3Endpoint}
                                 onChange={(e) => setS3Endpoint(e.target.value)}
                                 placeholder="https://<account>.r2.cloudflarestorage.com"
@@ -1030,6 +1038,8 @@ export function SettingsModal({
                               <div className="grid grid-cols-2 gap-1.5">
                                 <input
                                   type="text"
+                                  autoComplete="off"
+                                  spellCheck={false}
                                   value={s3Bucket}
                                   onChange={(e) => setS3Bucket(e.target.value)}
                                   placeholder="Bucket"
@@ -1037,6 +1047,8 @@ export function SettingsModal({
                                 />
                                 <input
                                   type="text"
+                                  autoComplete="off"
+                                  spellCheck={false}
                                   value={s3Region}
                                   onChange={(e) => setS3Region(e.target.value)}
                                   placeholder="Região (auto)"
@@ -1045,6 +1057,8 @@ export function SettingsModal({
                               </div>
                               <input
                                 type="text"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={s3AccessKey}
                                 onChange={(e) => setS3AccessKey(e.target.value)}
                                 placeholder="Access Key ID"
@@ -1052,6 +1066,8 @@ export function SettingsModal({
                               />
                               <input
                                 type="password"
+                                autoComplete="off"
+                                spellCheck={false}
                                 value={s3SecretKey}
                                 onChange={(e) => setS3SecretKey(e.target.value)}
                                 placeholder="Secret Access Key"
@@ -1268,36 +1284,40 @@ export function SettingsModal({
                 </div>
                 )}
 
-                <ToggleRow
-                  title="Sincronizar páginas e progresso"
-                  description="Mantém a última página lida sincronizada (Google Drive / ReadingV1). WebDAV e S3 hoje fazem backup manual dos arquivos."
-                  checked={settings.syncReadingProgress}
-                  onChange={(v) => onUpdateSettings({ ...settings, syncReadingProgress: v })}
-                />
+                {(settings.syncProvider ?? 'local') === 'gdrive' && (
+                  <>
+                    <ToggleRow
+                      title="Sincronizar páginas e progresso"
+                      description="Mantém a última página lida sincronizada (Google Drive / ReadingV1)."
+                      checked={settings.syncReadingProgress}
+                      onChange={(v) => onUpdateSettings({ ...settings, syncReadingProgress: v })}
+                    />
 
-                <div className="flex items-center justify-between border-t border-surface-border pt-4">
-                  <div>
-                    <div className="font-medium text-ink-primary">Intervalo automático</div>
-                    <div className="text-[11px] text-ink-muted">
-                      Aplicável ao Google Drive em segundo plano
+                    <div className="flex items-center justify-between border-t border-surface-border pt-4">
+                      <div>
+                        <div className="font-medium text-ink-primary">Intervalo automático</div>
+                        <div className="text-[11px] text-ink-muted">
+                          Frequência de checagem em segundo plano
+                        </div>
+                      </div>
+                      <select
+                        value={settings.syncIntervalMinutes}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            ...settings,
+                            syncIntervalMinutes: Number(e.target.value),
+                          })
+                        }
+                        className="rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none"
+                      >
+                        <option value={5}>5 minutos</option>
+                        <option value={15}>15 minutos</option>
+                        <option value={30}>30 minutos</option>
+                        <option value={60}>1 hora</option>
+                      </select>
                     </div>
-                  </div>
-                  <select
-                    value={settings.syncIntervalMinutes}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        ...settings,
-                        syncIntervalMinutes: Number(e.target.value),
-                      })
-                    }
-                    className="rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none"
-                  >
-                    <option value={5}>5 minutos</option>
-                    <option value={15}>15 minutos</option>
-                    <option value={30}>30 minutos</option>
-                    <option value={60}>1 hora</option>
-                  </select>
-                </div>
+                  </>
+                )}
               </>
             )}
 

@@ -20,6 +20,8 @@ import org.json.JSONObject
 class MainActivity : TauriActivity() {
   @Volatile
   private var immersiveReader = false
+  @Volatile
+  private var volumePagingEnabled = false
   private var lastCutoutDp = intArrayOf(0, 0, 0, 0)
   private var webViewRef: WebView? = null
   private val pendingOAuth = AtomicReference<String?>(null)
@@ -38,7 +40,15 @@ class MainActivity : TauriActivity() {
           applyBars()
           pushCutoutCssVars(webViewRef ?: findWebView(window.decorView), lastCutoutDp)
         }
+        if (!active) {
+          volumePagingEnabled = false
+        }
       }
+    }
+
+    @JavascriptInterface
+    fun setVolumePagingEnabled(enabled: Boolean) {
+      volumePagingEnabled = enabled
     }
   }
 
@@ -66,6 +76,8 @@ class MainActivity : TauriActivity() {
       put("state", uri.getQueryParameter("state") ?: JSONObject.NULL)
       put("error", uri.getQueryParameter("error") ?: JSONObject.NULL)
     }.toString()
+    // Evita replay do mesmo code/state caso a Activity seja recriada.
+    intent.data = null
     val wv = webViewRef ?: findWebView(window.decorView)
     if (wv != null) {
       dispatchOAuthToWebView(wv, payload)
@@ -155,7 +167,7 @@ class MainActivity : TauriActivity() {
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val code = event.keyCode
     if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
-      if (immersiveReader) {
+      if (immersiveReader && volumePagingEnabled) {
         val webView = webViewRef ?: findWebView(window.decorView)
         if (webView != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
           val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) "up" else "down"

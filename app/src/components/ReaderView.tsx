@@ -852,15 +852,29 @@ export function ReaderView({
   useEffect(() => {
     const win = window as unknown as {
       __cerneReaderActive?: boolean;
-      CerneAndroid?: { setReaderActive?: (active: boolean) => void };
+      CerneAndroid?: {
+        setReaderActive?: (active: boolean) => void;
+        setVolumePagingEnabled?: (enabled: boolean) => void;
+      };
     };
     win.__cerneReaderActive = true;
     win.CerneAndroid?.setReaderActive?.(true);
     return () => {
       win.__cerneReaderActive = false;
+      win.CerneAndroid?.setVolumePagingEnabled?.(false);
       win.CerneAndroid?.setReaderActive?.(false);
     };
   }, []);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      CerneAndroid?: { setVolumePagingEnabled?: (enabled: boolean) => void };
+    };
+    win.CerneAndroid?.setVolumePagingEnabled?.(!isEditable && mode === 'read');
+    return () => {
+      win.CerneAndroid?.setVolumePagingEnabled?.(false);
+    };
+  }, [isEditable, mode]);
 
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
@@ -1124,7 +1138,7 @@ export function ReaderView({
       {/* Painel de marcadores e anotações por livro */}
       {bookmarksOpen && chromeVisible && document.zone === 'public' && (
         <div
-          className="cerne-pop fixed right-3 z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-2xl border p-4 text-xs shadow-2xl sm:right-24"
+          className="cerne-pop fixed right-3 z-50 max-h-[70dvh] w-72 max-w-[calc(100vw-1.5rem)] space-y-3 overflow-y-auto rounded-2xl border p-4 text-xs shadow-2xl sm:right-24"
           style={{
             backgroundColor: t.panel,
             borderColor: t.border,
@@ -1206,7 +1220,7 @@ export function ReaderView({
       {/* Guia rápido de atalhos (estilo SumatraPDF / KOReader) */}
       {shortcutsOpen && chromeVisible && (
         <div
-          className="cerne-pop fixed right-14 z-50 w-72 rounded-2xl border p-4 text-xs shadow-2xl"
+          className="cerne-pop fixed right-14 z-50 max-h-[70dvh] w-72 overflow-y-auto rounded-2xl border p-4 text-xs shadow-2xl"
           style={{
             backgroundColor: t.panel,
             borderColor: t.border,
@@ -1267,7 +1281,7 @@ export function ReaderView({
       {/* Painel de customização independente */}
       {settingsOpen && chromeVisible && (
         <div
-          className="cerne-pop fixed right-4 z-50 w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-2xl"
+          className="cerne-pop fixed right-4 z-50 max-h-[70dvh] w-72 space-y-4 overflow-y-auto rounded-2xl border p-4 text-xs shadow-2xl"
           style={{
             backgroundColor: t.panel,
             borderColor: t.border,
