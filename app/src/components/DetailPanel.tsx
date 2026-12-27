@@ -14,6 +14,7 @@ import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
 interface DetailPanelProps {
   document: LibraryDocument;
   onClose: () => void;
+  onOpenReader: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onUpdateCover: (id: string, coverUrl: string) => void;
 }
@@ -21,6 +22,7 @@ interface DetailPanelProps {
 export function DetailPanel({
   document,
   onClose,
+  onOpenReader,
   onToggleFavorite,
   onUpdateCover,
 }: DetailPanelProps) {
@@ -161,7 +163,10 @@ export function DetailPanel({
       </div>
 
       <div className="space-y-2 border-t border-surface-border p-4">
-        <button className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-ink transition hover:opacity-90">
+        <button
+          onClick={() => onOpenReader(document.id)}
+          className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-ink transition hover:opacity-90"
+        >
           <BookOpen className="h-4 w-4" />
           Abrir documento
         </button>

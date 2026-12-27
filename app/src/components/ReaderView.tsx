@@ -1,0 +1,481 @@
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Edit3,
+  Eye,
+  Lock,
+  Settings2,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import type { LibraryDocument } from '../lib/cerneApi';
+
+export type ReaderTheme = 'paper' | 'sepia' | 'dark' | 'amoled';
+
+interface ReaderPrefs {
+  theme: ReaderTheme;
+  fontFamily: 'serif' | 'sans';
+  fontSize: number;
+  maxWidth: number;
+  lineHeight: number;
+  marginX: number;
+}
+
+const DEFAULT_PREFS: ReaderPrefs = {
+  theme: 'sepia',
+  fontFamily: 'serif',
+  fontSize: 18,
+  maxWidth: 700,
+  lineHeight: 1.75,
+  marginX: 32,
+};
+
+const READER_THEME_STYLES: Record<
+  ReaderTheme,
+  { bg: string; panel: string; text: string; muted: string; border: string; label: string; swatch: string }
+> = {
+  paper: {
+    bg: '#faf8f3',
+    panel: '#f1ede4',
+    text: '#1f1c18',
+    muted: '#6e655a',
+    border: '#ded7c9',
+    label: 'Papel',
+    swatch: '#faf8f3',
+  },
+  sepia: {
+    bg: '#f4ecd8',
+    panel: '#eadec2',
+    text: '#3b2f21',
+    muted: '#7a654a',
+    border: '#d6c6a4',
+    label: 'Sépia',
+    swatch: '#f4ecd8',
+  },
+  dark: {
+    bg: '#1c1b18',
+    panel: '#252320',
+    text: '#e8e2d8',
+    muted: '#9b9284',
+    border: '#36332e',
+    label: 'Escuro',
+    swatch: '#1c1b18',
+  },
+  amoled: {
+    bg: '#000000',
+    panel: '#0e0e0e',
+    text: '#dcdcdc',
+    muted: '#808080',
+    border: '#262626',
+    label: 'AMOLED',
+    swatch: '#000000',
+  },
+};
+
+function loadPrefs(): ReaderPrefs {
+  try {
+    const raw = localStorage.getItem('cerne-reader-prefs');
+    if (raw) {
+      return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<ReaderPrefs>) };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_PREFS;
+}
+
+function buildSamplePages(doc: LibraryDocument): string[] {
+  if (doc.format === 'MD' || doc.format === 'TXT') {
+    return [doc.excerpt];
+  }
+  return [
+    `${doc.excerpt}\n\nEste é o modo de leitura nativa do Cerne. Quando conectado ao streaming do Tauri v2, os capítulos do EPUB (sanitizados por allowlist) e as páginas do PDF serão carregados sob demanda — inclusive diretamente do contêiner cifrado do Cofre E2EE usando leitura aleatória (ContainerReader).`,
+    `Capítulo seguinte — Continuidade entre dispositivos.\n\nSua posição de leitura (página atual, percentual e referência CFI/página) é sincronizada de forma offline-first entre Linux e Android usando merge LWW (last-write-wins) por relógio lógico híbrido (ReadingV1 em crates/sync-engine).`,
+    `Modo foco e conforto visual.\n\nClique no centro da página para ocultar todas as barras e ler sem distrações. Use o ícone de ajustes no canto superior direito para alternar entre Papel, Sépia, Escuro e AMOLED, fonte serifada ou sans-serif, tamanho do texto, largura da coluna e entrelinha.`,
+  ];
+}
+
+interface ReaderViewProps {
+  document: LibraryDocument;
+  onClose: () => void;
+  onUpdateProgress: (id: string, percent: number, page: number, totalPages: number) => void;
+  onUpdateContent: (id: string, content: string) => void;
+}
+
+export function ReaderView({
+  document,
+  onClose,
+  onUpdateProgress,
+  onUpdateContent,
+}: ReaderViewProps) {
+  const isEditable = document.format === 'MD' || document.format === 'TXT';
+  const [prefs, setPrefs] = useState<ReaderPrefs>(loadPrefs);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mode, setMode] = useState<'read' | 'edit'>('read');
+  const [draft, setDraft] = useState(document.excerpt);
+  const [savedLabel, setSavedLabel] = useState<'Salvo' | 'Salvando...'>('Salvo');
+
+  const pages = useMemo(() => buildSamplePages(document), [document]);
+  const totalPages = document.totalPages && document.totalPages > 0 ? document.totalPages : pages.length;
+  const initialPage = useMemo(() => {
+    if (document.currentPage && document.currentPage >= 1) {
+      return Math.min(document.currentPage, totalPages);
+    }
+    if (document.readingPercent > 0) {
+      return Math.max(1, Math.round((document.readingPercent / 100) * totalPages));
+    }
+    return 1;
+  }, [document.currentPage, document.readingPercent, totalPages]);
+
+  const [currentPage, setCurrentPage] = useState(initialPage);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cerne-reader-prefs', JSON.stringify(prefs));
+    } catch {
+      // ignore
+    }
+  }, [prefs]);
+
+  useEffect(() => {
+    setDraft(document.excerpt);
+    setCurrentPage(initialPage);
+    setMode('read');
+    setChromeVisible(true);
+  }, [document.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-save local para notas Markdown/TXT.
+  useEffect(() => {
+    if (!isEditable || mode !== 'edit') return;
+    setSavedLabel('Salvando...');
+    const timer = window.setTimeout(() => {
+      onUpdateContent(document.id, draft);
+      setSavedLabel('Salvo');
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [draft, isEditable, mode, document.id, onUpdateContent]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (mode === 'edit') {
+        if (e.key === 'Escape') setMode('read');
+        return;
+      }
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'ArrowRight' && !isEditable) {
+        goToPage(currentPage + 1);
+      } else if (e.key === 'ArrowLeft' && !isEditable) {
+        goToPage(currentPage - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const goToPage = (next: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, next));
+    setCurrentPage(clamped);
+    const pct = Math.round((clamped / totalPages) * 100);
+    onUpdateProgress(document.id, pct, clamped, totalPages);
+  };
+
+  const t = READER_THEME_STYLES[prefs.theme];
+  const visibleText = pages[(currentPage - 1) % pages.length];
+  const progressPct = Math.round((currentPage / totalPages) * 100);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col transition-colors duration-200"
+      style={{ backgroundColor: t.bg, color: t.text }}
+    >
+      {/* Barra superior (oculta no modo foco total) */}
+      <header
+        className={`flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 transition-all duration-200 ${
+          chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0'
+        }`}
+        style={{ backgroundColor: t.panel, borderColor: t.border }}
+      >
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            onClick={onClose}
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition hover:opacity-75"
+            style={{ color: t.muted }}
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Biblioteca
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-semibold">{document.title}</span>
+              {document.zone === 'vault' && <Lock className="h-3 w-3 shrink-0 opacity-70" />}
+            </div>
+            {document.author && (
+              <div className="truncate text-[11px]" style={{ color: t.muted }}>
+                {document.author}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {isEditable && (
+            <>
+              <span className="mr-1 text-[11px]" style={{ color: t.muted }}>
+                {mode === 'edit' ? savedLabel : ''}
+              </span>
+              <button
+                onClick={() => setMode((m) => (m === 'read' ? 'edit' : 'read'))}
+                className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-80"
+                style={{ borderColor: t.border }}
+              >
+                {mode === 'read' ? (
+                  <>
+                    <Edit3 className="h-3.5 w-3.5" />
+                    Editar
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" />
+                    Ler
+                  </>
+                )}
+              </button>
+            </>
+          )}
+          <button
+            onClick={() => setSettingsOpen((o) => !o)}
+            className="rounded-lg border p-1.5 transition hover:opacity-80"
+            style={{ borderColor: t.border }}
+            title="Aparência da leitura"
+            aria-label="Aparência da leitura"
+          >
+            <Settings2 className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Painel de customização independente */}
+      {settingsOpen && chromeVisible && (
+        <div
+          className="fixed right-4 top-16 z-50 w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-2xl"
+          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+        >
+          <div>
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
+              Tema de leitura
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {(Object.keys(READER_THEME_STYLES) as ReaderTheme[]).map((id) => {
+                const opt = READER_THEME_STYLES[id];
+                const active = prefs.theme === id;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => setPrefs((p) => ({ ...p, theme: id }))}
+                    className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 text-[10px] transition ${
+                      active ? 'ring-2 ring-accent' : ''
+                    }`}
+                    style={{ borderColor: t.border }}
+                  >
+                    <span
+                      className="h-5 w-full rounded border border-black/15"
+                      style={{ backgroundColor: opt.swatch }}
+                    />
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
+              Tipografia
+            </div>
+            <div className="flex gap-1.5">
+              {(
+                [
+                  ['serif', 'Serifada'],
+                  ['sans', 'Sans-serif'],
+                ] as const
+              ).map(([fam, label]) => (
+                <button
+                  key={fam}
+                  onClick={() => setPrefs((p) => ({ ...p, fontFamily: fam }))}
+                  className={`flex-1 rounded-lg border py-1.5 font-medium transition ${
+                    prefs.fontFamily === fam ? 'ring-2 ring-accent' : ''
+                  }`}
+                  style={{ borderColor: t.border }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <SliderRow
+            label={`Fonte (${prefs.fontSize}px)`}
+            min={14}
+            max={26}
+            step={1}
+            value={prefs.fontSize}
+            muted={t.muted}
+            onChange={(v) => setPrefs((p) => ({ ...p, fontSize: v }))}
+          />
+          <SliderRow
+            label={`Coluna (${prefs.maxWidth}px)`}
+            min={520}
+            max={960}
+            step={20}
+            value={prefs.maxWidth}
+            muted={t.muted}
+            onChange={(v) => setPrefs((p) => ({ ...p, maxWidth: v }))}
+          />
+          <SliderRow
+            label={`Entrelinha (${prefs.lineHeight.toFixed(2)})`}
+            min={1.4}
+            max={2.1}
+            step={0.05}
+            value={prefs.lineHeight}
+            muted={t.muted}
+            onChange={(v) => setPrefs((p) => ({ ...p, lineHeight: v }))}
+          />
+          <SliderRow
+            label={`Margem (${prefs.marginX}px)`}
+            min={16}
+            max={80}
+            step={4}
+            value={prefs.marginX}
+            muted={t.muted}
+            onChange={(v) => setPrefs((p) => ({ ...p, marginX: v }))}
+          />
+        </div>
+      )}
+
+      {/* Área principal de leitura / edição (clique no centro alterna modo foco total) */}
+      <div
+        className="flex-1 overflow-y-auto py-10"
+        style={{ paddingLeft: prefs.marginX, paddingRight: prefs.marginX }}
+        onClick={() => {
+          if (mode === 'read' && !settingsOpen) {
+            setChromeVisible((v) => !v);
+          } else if (settingsOpen) {
+            setSettingsOpen(false);
+          }
+        }}
+      >
+        <div
+          className="mx-auto w-full transition-all"
+          style={{
+            maxWidth: prefs.maxWidth,
+            fontFamily:
+              prefs.fontFamily === 'serif'
+                ? 'Georgia, Cambria, "Times New Roman", serif'
+                : 'Inter, system-ui, -apple-system, sans-serif',
+            fontSize: prefs.fontSize,
+            lineHeight: prefs.lineHeight,
+          }}
+        >
+          {mode === 'edit' && isEditable ? (
+            <textarea
+              autoFocus
+              value={draft}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setDraft(e.target.value)}
+              className="min-h-[65vh] w-full resize-none bg-transparent outline-none"
+              style={{
+                color: t.text,
+                fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+                fontSize: Math.max(13, prefs.fontSize - 2),
+                lineHeight: prefs.lineHeight,
+              }}
+              placeholder="Escreva sua nota..."
+            />
+          ) : (
+            <article className="select-text whitespace-pre-line">{visibleText}</article>
+          )}
+        </div>
+      </div>
+
+      {/* Barra inferior de progresso (oculta no modo foco total ou edição) */}
+      {!isEditable && (
+        <footer
+          className={`flex h-12 shrink-0 items-center justify-between gap-4 border-t px-6 text-xs transition-all duration-200 ${
+            chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'
+          }`}
+          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.muted }}
+        >
+          <button
+            onClick={() => goToPage(currentPage - 1)}
+            disabled={currentPage <= 1}
+            className="flex items-center gap-1 rounded px-2 py-1 transition hover:opacity-80 disabled:opacity-30"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            Anterior
+          </button>
+
+          <div className="flex flex-1 items-center gap-3">
+            <input
+              type="range"
+              min={1}
+              max={totalPages}
+              value={currentPage}
+              onChange={(e) => goToPage(Number(e.target.value))}
+              className="flex-1 accent-accent"
+              aria-label="Página atual"
+            />
+            <span className="w-28 shrink-0 text-right tabular-nums">
+              pág. {currentPage}/{totalPages} ({progressPct}%)
+            </span>
+          </div>
+
+          <button
+            onClick={() => goToPage(currentPage + 1)}
+            disabled={currentPage >= totalPages}
+            className="flex items-center gap-1 rounded px-2 py-1 transition hover:opacity-80 disabled:opacity-30"
+          >
+            Próxima
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </footer>
+      )}
+    </div>
+  );
+}
+
+function SliderRow({
+  label,
+  min,
+  max,
+  step,
+  value,
+  muted,
+  onChange,
+}: {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  muted: string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="block space-y-1">
+      <div className="flex justify-between text-[11px]" style={{ color: muted }}>
+        <span>{label}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full accent-accent"
+      />
+    </label>
+  );
+}

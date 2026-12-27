@@ -17,6 +17,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { DetailPanel } from './components/DetailPanel';
 import { DocumentList } from './components/DocumentList';
 import { NewNoteModal } from './components/NewNoteModal';
+import { ReaderView } from './components/ReaderView';
 import { Sidebar, type NavFilter } from './components/Sidebar';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { DEFAULT_AUTO_RULES, type AutoRule, type MoveSuggestion } from './lib/autoOrganize';
@@ -59,6 +60,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('grid');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
@@ -353,6 +355,33 @@ export function App() {
     setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, coverUrl } : d)));
   };
 
+  const handleUpdateProgress = (
+    id: string,
+    percent: number,
+    page: number,
+    totalPages: number,
+  ) => {
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === id ? { ...d, readingPercent: percent, currentPage: page, totalPages } : d,
+      ),
+    );
+  };
+
+  const handleUpdateContent = (id: string, content: string) => {
+    const sizeBytes = Math.max(64, new Blob([content]).size);
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === id ? { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' } : d,
+      ),
+    );
+  };
+
+  const readerDoc = useMemo(
+    () => documents.find((d) => d.id === readerDocId) ?? null,
+    [documents, readerDocId],
+  );
+
   const handleToggleSync = () => {
     setSyncState((prev) => {
       if (prev === 'offline') return 'syncing';
@@ -588,8 +617,18 @@ export function App() {
         <DetailPanel
           document={selectedDoc}
           onClose={() => setSelectedId(null)}
+          onOpenReader={(id) => setReaderDocId(id)}
           onToggleFavorite={handleToggleFavorite}
           onUpdateCover={handleUpdateCover}
+        />
+      )}
+
+      {readerDoc && (
+        <ReaderView
+          document={readerDoc}
+          onClose={() => setReaderDocId(null)}
+          onUpdateProgress={handleUpdateProgress}
+          onUpdateContent={handleUpdateContent}
         />
       )}
 
