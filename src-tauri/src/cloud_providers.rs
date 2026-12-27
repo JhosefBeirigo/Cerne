@@ -442,8 +442,9 @@ pub async fn webdav_disconnect() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
-    let _guard = try_acquire_sync(&WEBDAV_SYNC_ACTIVE)?;
+    let guard = try_acquire_sync(&WEBDAV_SYNC_ACTIVE)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
         let state = app.state::<AppState>();
         let creds = load_webdav_creds().ok_or_else(|| "WebDAV não conectado".to_string())?;
         let client = build_client()?;
@@ -645,8 +646,9 @@ pub async fn s3_disconnect() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
-    let _guard = try_acquire_sync(&S3_SYNC_ACTIVE)?;
+    let guard = try_acquire_sync(&S3_SYNC_ACTIVE)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
         let state = app.state::<AppState>();
         let creds = load_s3_creds().ok_or_else(|| "S3 não conectado".to_string())?;
         let parsed = validate_endpoint_url(&creds.endpoint)?;

@@ -855,11 +855,12 @@ export function ReaderView({
     const win = window as unknown as {
       CerneAndroid?: { setVolumePagingEnabled?: (enabled: boolean) => void };
     };
-    win.CerneAndroid?.setVolumePagingEnabled?.(!isEditable && mode === 'read');
+    const anyOverlayOpen = gotoOpen || settingsOpen || bookmarksOpen || shortcutsOpen;
+    win.CerneAndroid?.setVolumePagingEnabled?.(!isEditable && mode === 'read' && !anyOverlayOpen);
     return () => {
       win.CerneAndroid?.setVolumePagingEnabled?.(false);
     };
-  }, [isEditable, mode]);
+  }, [isEditable, mode, gotoOpen, settingsOpen, bookmarksOpen, shortcutsOpen]);
 
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;

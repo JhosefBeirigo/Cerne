@@ -1032,11 +1032,12 @@ export function SettingsModal({
                     <div className="space-y-1 rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-secondary">
                       <div>
                         <strong>Syncthing (já funciona hoje):</strong> instale nos dois aparelhos e
-                        compartilhe a pasta da biblioteca — grátis, ilimitado e sem nuvem.
+                        compartilhe uma pasta de livros em comum — grátis, ilimitado e sem nuvem.
                       </div>
                       <div>
-                        Linux: <code>~/.local/share/cerne/files</code> · Android:{' '}
-                        <code>Android/data/org.cerne.library/files/files</code>
+                        Linux: <code>~/.local/share/cerne/files</code> · No Android, use o
+                        Syncthing para sincronizar uma pasta acessível e importe os arquivos pelo
+                        app.
                       </div>
                     </div>
                   )}
@@ -1213,7 +1214,12 @@ export function SettingsModal({
                         </span>
                       </div>
 
-                      {!driveStatus?.connected ? (
+                      {driveStatus?.keyring_available === false ? (
+                        <div className="rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-muted">
+                          {driveStatus.keyring_backend}. Use <strong>Syncthing</strong> para
+                          sincronizar entre Linux e Android.
+                        </div>
+                      ) : !driveStatus?.connected ? (
                         <div className="space-y-2 pt-1">
                           {driveStatus?.builtin_oauth_configured && !showCustomOAuth ? (
                             <>

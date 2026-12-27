@@ -56,9 +56,11 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun notifyWebViewReady() {
       webViewReady = true
-      val wv = webViewRef ?: findWebView(window.decorView)
-      if (wv != null) {
-        pendingOAuth.getAndSet(null)?.let { dispatchOAuthToWebView(wv, it) }
+      runOnUiThread {
+        val wv = webViewRef ?: findWebView(window.decorView)
+        if (wv != null) {
+          pendingOAuth.getAndSet(null)?.let { dispatchOAuthToWebView(wv, it) }
+        }
       }
     }
   }
@@ -141,6 +143,7 @@ class MainActivity : TauriActivity() {
       val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
       val status = insets.getInsets(WindowInsetsCompat.Type.statusBars())
       val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+      val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
       val density = resources.displayMetrics.density.coerceAtLeast(1f)
       val cutoutDp = intArrayOf(
         kotlin.math.ceil(cutout.left / density).toInt(),
@@ -151,12 +154,13 @@ class MainActivity : TauriActivity() {
       lastCutoutDp = cutoutDp
 
       if (immersiveReader) {
-        view.setPadding(0, 0, 0, 0)
+        // Respeita o teclado virtual (ime) ao editar notas ou usar "Ir para".
+        view.setPadding(0, 0, 0, ime.bottom)
       } else {
         val left = maxOf(cutout.left, nav.left)
         val top = maxOf(cutout.top, status.top)
         val right = maxOf(cutout.right, nav.right)
-        val bottom = maxOf(cutout.bottom, nav.bottom)
+        val bottom = maxOf(cutout.bottom, nav.bottom, ime.bottom)
         view.setPadding(left, top, right, bottom)
       }
       pushCutoutCssVars(webViewRef ?: findWebView(window.decorView), cutoutDp)
@@ -213,5 +217,10 @@ class MainActivity : TauriActivity() {
     if (hasFocus) {
       applyBars()
     }
+  }
+
+  override fun onDestroy() {
+    webViewRef = null
+    super.onDestroy()
   }
 }
