@@ -1599,6 +1599,22 @@ export function SettingsModal({
                   React + TypeScript + Tailwind.
                 </p>
 
+                <div className="space-y-1.5 rounded-xl border border-surface-border bg-surface-bg p-3.5 text-[11px]">
+                  <div className="font-semibold text-ink-primary">Créditos</div>
+                  <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                    <span>Autoria e desenvolvimento</span>
+                    <span className="font-medium text-ink-primary">Jhosef Beirigo</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                    <span>Coautoria</span>
+                    <span className="font-medium text-ink-primary">Gemini</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                    <span>Ícone e tema Lis</span>
+                    <span className="font-medium text-ink-primary">Elisama</span>
+                  </div>
+                </div>
+
                 <div className="space-y-2 rounded-xl border border-surface-border bg-surface-bg p-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">

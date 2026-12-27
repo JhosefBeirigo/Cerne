@@ -88,7 +88,6 @@ function parseTheme(saved: string | null): ThemeId {
       'lis',
       'dracula',
       'catppuccin-mocha',
-      'catppuccin-latte',
       'nord',
       'gruvbox-dark',
       'solarized-light',

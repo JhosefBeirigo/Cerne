@@ -8,7 +8,6 @@ export type ThemeId =
   | 'lis'
   | 'dracula'
   | 'catppuccin-mocha'
-  | 'catppuccin-latte'
   | 'nord'
   | 'gruvbox-dark'
   | 'solarized-light';
@@ -25,7 +24,6 @@ export const THEMES: ThemeOption[] = [
   { id: 'lis', label: 'Lis', swatch: '#a855f7' },
   { id: 'dracula', label: 'Dracula', swatch: '#bd93f9' },
   { id: 'catppuccin-mocha', label: 'Catppuccin Mocha', swatch: '#cba6f7' },
-  { id: 'catppuccin-latte', label: 'Catppuccin Latte', swatch: '#8839ef' },
   { id: 'nord', label: 'Nord', swatch: '#88c0d0' },
   { id: 'gruvbox-dark', label: 'Gruvbox Dark', swatch: '#b8bb26' },
   { id: 'solarized-light', label: 'Solarized Light', swatch: '#2aa198' },

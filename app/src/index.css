@@ -98,25 +98,6 @@
   --warn-soft: #422936;
 }
 
-/* Catppuccin Latte */
-[data-theme='catppuccin-latte'] {
-  --bg: #eff1f5;
-  --panel: #e6e9ef;
-  --card: #ffffff;
-  --hover: #dce0e8;
-  --border: #ccd0da;
-  --ink-primary: #4c4f69;
-  --ink-secondary: #5c5f77;
-  --ink-muted: #7c7f93;
-  --accent: #8839ef;
-  --accent-soft: #ece1fb;
-  --accent-ink: #ffffff;
-  --vault: #df8e1d;
-  --vault-soft: #fbf0dd;
-  --warn: #d20f39;
-  --warn-soft: #f9dfe5;
-}
-
 /* Nord */
 [data-theme='nord'] {
   --bg: #2e3440;
@@ -225,7 +206,6 @@ select optgroup {
 
 :root,
 [data-theme='cerne-light'],
-[data-theme='catppuccin-latte'],
 [data-theme='solarized-light'] {
   color-scheme: light;
 }
