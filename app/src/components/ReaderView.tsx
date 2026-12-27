@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bookmark,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   Lock,
   ScrollText,
   Settings2,
+  X,
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryDocument } from '../lib/cerneApi';
@@ -154,6 +156,76 @@ export function ReaderView({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [bookmarks, setBookmarks] = useState<{ page: number; label: string; createdAt: number }[]>([]);
+  const [bookNote, setBookNote] = useState('');
+  const [annotationsLoaded, setAnnotationsLoaded] = useState(false);
+
+  // Carrega marcadores e anotação do livro (apenas Zona Pública para não vazar metadados do Cofre).
+  useEffect(() => {
+    setAnnotationsLoaded(false);
+    setBookmarks([]);
+    setBookNote('');
+    if (document.zone !== 'public') return;
+    const key = `reader.notes.${document.id}`;
+    const applyRaw = (raw: string | null) => {
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as {
+          bookmarks?: { page: number; label: string; createdAt: number }[];
+          note?: string;
+        };
+        if (Array.isArray(parsed.bookmarks)) {
+          setBookmarks(
+            parsed.bookmarks.filter(
+              (b) => typeof b?.page === 'number' && Number.isFinite(b.page) && b.page >= 1,
+            ),
+          );
+        }
+        if (typeof parsed.note === 'string') setBookNote(parsed.note);
+      } catch {
+        // ignore JSON inválido
+      }
+    };
+    if (isTauriRuntime()) {
+      let cancelled = false;
+      void invokeCommand<string | null>('get_setting', { key })
+        .then((raw) => {
+          if (!cancelled) applyRaw(raw);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setAnnotationsLoaded(true);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    try {
+      applyRaw(localStorage.getItem(key));
+    } catch {
+      // ignore
+    }
+    setAnnotationsLoaded(true);
+  }, [document.id, document.zone]);
+
+  useEffect(() => {
+    if (!annotationsLoaded || document.zone !== 'public') return;
+    const key = `reader.notes.${document.id}`;
+    const timer = window.setTimeout(() => {
+      const payload = JSON.stringify({ bookmarks, note: bookNote });
+      if (isTauriRuntime()) {
+        void invokeCommand('set_setting', { key, value: payload }).catch(() => {});
+        return;
+      }
+      try {
+        localStorage.setItem(key, payload);
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [bookmarks, bookNote, annotationsLoaded, document.id, document.zone]);
   const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [fullContent, setFullContent] = useState(document.excerpt);
   const [draft, setDraft] = useState(document.excerpt);
@@ -188,6 +260,20 @@ export function ReaderView({
   }, [document.currentPage, document.readingPercent, document.format, totalPages]);
 
   const [currentPage, setCurrentPage] = useState(initialPage);
+
+  const toggleCurrentBookmark = useCallback(() => {
+    if (document.zone !== 'public') return;
+    const unit = document.format === 'EPUB' ? 'Cap.' : 'Pág.';
+    setBookmarks((prev) => {
+      if (prev.some((b) => b.page === currentPage)) {
+        return prev.filter((b) => b.page !== currentPage);
+      }
+      return [
+        ...prev,
+        { page: currentPage, label: `${unit} ${currentPage}`, createdAt: Date.now() },
+      ].sort((a, b) => a.page - b.page);
+    });
+  }, [document.zone, document.format, currentPage]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -450,7 +536,9 @@ export function ReaderView({
         return;
       }
       if (e.key === 'Escape') {
-        if (shortcutsOpen) {
+        if (bookmarksOpen) {
+          setBookmarksOpen(false);
+        } else if (shortcutsOpen) {
           setShortcutsOpen(false);
         } else if (settingsOpen) {
           setSettingsOpen(false);
@@ -541,6 +629,11 @@ export function ReaderView({
       }
       if (isEditable) return;
 
+      if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        toggleCurrentBookmark();
+        return;
+      }
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         handleToggleChrome();
@@ -651,6 +744,8 @@ export function ReaderView({
     document.id,
     settingsOpen,
     shortcutsOpen,
+    bookmarksOpen,
+    toggleCurrentBookmark,
     isEditable,
     currentPage,
     totalPages,
@@ -813,6 +908,25 @@ export function ReaderView({
               A+
             </button>
           </div>
+          {!isEditable && document.zone === 'public' && (
+            <button
+              onClick={() => setBookmarksOpen((o) => !o)}
+              className="relative rounded-lg border p-1.5 transition hover:opacity-80"
+              style={{ borderColor: t.border }}
+              title="Marcadores e anotações (B para marcar)"
+              aria-label="Marcadores e anotações"
+            >
+              <Bookmark
+                className="h-4 w-4"
+                fill={bookmarks.some((b) => b.page === currentPage) ? 'currentColor' : 'none'}
+              />
+              {bookmarks.length > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-accent-ink">
+                  {bookmarks.length}
+                </span>
+              )}
+            </button>
+          )}
           <button
             onClick={() => setShortcutsOpen((o) => !o)}
             className="rounded-lg border p-1.5 transition hover:opacity-80"
@@ -833,6 +947,73 @@ export function ReaderView({
           </button>
         </div>
       </header>
+
+      {/* Painel de marcadores e anotações por livro */}
+      {bookmarksOpen && chromeVisible && document.zone === 'public' && (
+        <div
+          className="cerne-pop fixed right-24 top-16 z-50 w-72 space-y-3 rounded-2xl border p-4 text-xs shadow-2xl"
+          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
+              Marcadores &amp; Nota
+            </span>
+            <button
+              onClick={toggleCurrentBookmark}
+              className="rounded-md bg-accent px-2 py-0.5 text-[10px] font-medium text-accent-ink transition hover:opacity-90"
+            >
+              {bookmarks.some((b) => b.page === currentPage) ? 'Remover atual' : '+ Marcar aqui'}
+            </button>
+          </div>
+
+          {bookmarks.length === 0 ? (
+            <div className="py-1 text-[11px] opacity-60">
+              Nenhum marcador ainda. Pressione <kbd className="rounded border px-1 font-mono text-[10px]" style={{ borderColor: t.border }}>B</kbd> para marcar.
+            </div>
+          ) : (
+            <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+              {bookmarks.map((bm) => (
+                <div
+                  key={bm.page}
+                  className="flex items-center justify-between rounded-lg border px-2 py-1 text-[11px]"
+                  style={{ borderColor: t.border }}
+                >
+                  <button
+                    onClick={() => {
+                      goToPage(bm.page);
+                      setBookmarksOpen(false);
+                    }}
+                    className="flex-1 truncate text-left font-medium hover:underline"
+                  >
+                    {bm.label}
+                  </button>
+                  <button
+                    onClick={() => setBookmarks((prev) => prev.filter((x) => x.page !== bm.page))}
+                    className="ml-2 opacity-60 hover:opacity-100"
+                    aria-label="Remover marcador"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="border-t pt-2.5" style={{ borderColor: t.border }}>
+            <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
+              Anotações deste livro
+            </label>
+            <textarea
+              value={bookNote}
+              onChange={(e) => setBookNote(e.target.value)}
+              rows={4}
+              placeholder="Ideias, citações ou resumo..."
+              className="w-full resize-none rounded-lg border bg-transparent p-2 text-[11px] outline-none"
+              style={{ borderColor: t.border, color: t.text }}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Guia rápido de atalhos (estilo SumatraPDF / KOReader) */}
       {shortcutsOpen && chromeVisible && (
@@ -864,6 +1045,7 @@ export function ReaderView({
               ['g / Ctrl + G', 'Ir para página / capítulo'],
               ['r', 'Alternar Rolagem / Páginas'],
               ['f', 'Modo foco (ocultar barras)'],
+              ['b', 'Marcar / desmarcar página atual'],
               ['?', 'Mostrar / ocultar este guia'],
             ].map(([keys, desc]) => (
               <div key={keys} className="flex items-center justify-between gap-2">
