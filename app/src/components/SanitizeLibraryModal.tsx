@@ -3,13 +3,19 @@ import {
   Check,
   Copy,
   FileText,
+  Globe,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { LibraryDocument } from '../lib/cerneApi';
-import { cleanBookTitle } from '../lib/filenameSanitizer';
+import {
+  cleanBookTitle,
+  extractEpubTitleAuthor,
+  formatBookDisplayName,
+} from '../lib/filenameSanitizer';
+import { fetchBookMetadataOnline } from '../lib/metadataEnricher';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 type SanitizeTab = 'covers' | 'names' | 'duplicates';
@@ -64,6 +70,9 @@ export function SanitizeLibraryModal({
 }: SanitizeLibraryModalProps) {
   const [tab, setTab] = useState<SanitizeTab>('covers');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [resolvedNames, setResolvedNames] = useState<Map<string, string>>(new Map());
+  const [nameBusy, setNameBusy] = useState(false);
+  const [nameStatus, setNameStatus] = useState<string | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
   const [dupMsg, setDupMsg] = useState<string | null>(null);
@@ -84,13 +93,18 @@ export function SanitizeLibraryModal({
   const renameSuggestions = useMemo(() => {
     const out: Array<{ id: string; format: string; before: string; after: string }> = [];
     for (const d of publicDocs) {
-      const cleaned = cleanBookTitle(d.title);
-      if (cleaned && cleaned !== d.title) {
-        out.push({ id: d.id, format: d.format, before: d.title, after: cleaned });
+      const resolved = resolvedNames.get(d.id);
+      const after =
+        resolved ??
+        (d.format === 'EPUB' || d.author
+          ? formatBookDisplayName(d.title, d.author)
+          : cleanBookTitle(d.title));
+      if (after && after !== d.title) {
+        out.push({ id: d.id, format: d.format, before: d.title, after });
       }
     }
     return out;
-  }, [publicDocs]);
+  }, [publicDocs, resolvedNames]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,6 +112,94 @@ export function SanitizeLibraryModal({
   }, [open, renameSuggestions.length]);
 
   if (!open) return null;
+
+  const handleEnrichNamesLocal = async () => {
+    const epubs = publicDocs.filter((d) => d.format === 'EPUB');
+    if (epubs.length === 0) {
+      setNameStatus('Nenhum EPUB para ler metadados internos.');
+      return;
+    }
+    if (!isTauriRuntime()) {
+      setNameStatus('Leitura local de EPUB disponível no app instalado.');
+      return;
+    }
+    setNameBusy(true);
+    setNameStatus(null);
+    let found = 0;
+    const nextMap = new Map(resolvedNames);
+    for (let i = 0; i < epubs.length; i++) {
+      const doc = epubs[i];
+      setNameStatus(`Lendo EPUB ${i + 1}/${epubs.length}…`);
+      try {
+        const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>('read_document_bytes', {
+          fileId: doc.id,
+        });
+        const buf =
+          raw instanceof ArrayBuffer
+            ? raw
+            : raw instanceof Uint8Array
+              ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
+              : new Uint8Array(raw).buffer;
+        const meta = await extractEpubTitleAuthor(buf);
+        if (meta?.title || meta?.author) {
+          const full = formatBookDisplayName(meta.title ?? doc.title, meta.author ?? doc.author);
+          if (full && full !== doc.title) {
+            nextMap.set(doc.id, full);
+            found += 1;
+          }
+        }
+      } catch {
+        // ignore individual failure
+      }
+    }
+    setResolvedNames(nextMap);
+    setNameStatus(
+      found > 0
+        ? `${found} livro(s) identificado(s) com Obra — Escritor (offline)!`
+        : 'Nenhum novo título encontrado nos arquivos internos.',
+    );
+    setNameBusy(false);
+  };
+
+  const handleEnrichNamesOnline = async () => {
+    const books = publicDocs.filter((d) => d.format === 'EPUB' || d.format === 'PDF');
+    if (books.length === 0) {
+      setNameStatus('Nenhum livro/PDF encontrado.');
+      return;
+    }
+    setNameBusy(true);
+    setNameStatus(null);
+    let found = 0;
+    const nextMap = new Map(resolvedNames);
+    for (let i = 0; i < books.length; i++) {
+      const doc = books[i];
+      setNameStatus(`Buscando ${i + 1}/${books.length}: ${doc.title}…`);
+      try {
+        const meta = await fetchBookMetadataOnline(doc.title, doc.author);
+        if (meta?.title) {
+          const full = formatBookDisplayName(meta.title, meta.author ?? doc.author);
+          if (full && full !== doc.title) {
+            nextMap.set(doc.id, full);
+            found += 1;
+          }
+          try {
+            localStorage.setItem(`cerne.meta.${doc.id}`, JSON.stringify(meta));
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    setResolvedNames(nextMap);
+    setNameStatus(
+      found > 0
+        ? `${found} livro(s) atualizado(s) no padrão Obra — Escritor!`
+        : 'Nenhum nome adicional encontrado online.',
+    );
+    setNameBusy(false);
+  };
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -280,16 +382,47 @@ export function SanitizeLibraryModal({
 
           {tab === 'names' && (
             <div className="space-y-3">
+              <div className="space-y-2 rounded-xl border border-surface-border bg-surface-bg p-3.5">
+                <div className="text-xs font-semibold text-ink-primary">
+                  Padronizar livros: <span className="text-accent">Nome da Obra — Escritor</span>
+                </div>
+                <p className="text-[11px] text-ink-muted">
+                  Lê o título e autor real dentro dos EPUBs (offline) ou consulta em português no
+                  Google Books / Open Library. Você revisa e aprova antes de renomear.
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    onClick={() => void handleEnrichNamesLocal()}
+                    disabled={nameBusy}
+                    className="flex items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-[11px] font-medium text-ink-primary transition hover:bg-surface-hover disabled:opacity-50"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    Ler metadados (EPUB offline)
+                  </button>
+                  <button
+                    onClick={() => void handleEnrichNamesOnline()}
+                    disabled={nameBusy}
+                    className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-accent-ink transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Buscar Obra — Escritor online
+                  </button>
+                </div>
+                {nameStatus && (
+                  <div className="pt-1 text-[11px] text-ink-secondary">{nameStatus}</div>
+                )}
+              </div>
+
               {renameSuggestions.length === 0 ? (
                 <div className="rounded-xl border border-surface-border bg-surface-bg p-5 text-center text-ink-muted">
                   <Check className="mx-auto mb-2 h-6 w-6 text-accent" />
-                  Todos os nomes de livros e arquivos já estão limpos!
+                  Nenhum ajuste de nome pendente. Use os botões acima para buscar o nome completo dos livros.
                 </div>
               ) : (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-ink-muted">
-                      {renameSuggestions.length} nome(s) com ruído detectado (ex.: <code>_</code>, <code>z-lib</code>, <code>(1)</code>)
+                      {renameSuggestions.length} sugestão(ões) prontas
                     </span>
                     <button
                       onClick={handleApplyRenames}

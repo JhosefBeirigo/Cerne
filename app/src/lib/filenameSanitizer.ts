@@ -1,6 +1,7 @@
 /**
  * Limpa nomes sujos de arquivos e livros baixados da internet
- * (ex.: "(z-lib.org)", "Anna's Archive", "[epub]", "_", "(1)", hashes, espaços duplos).
+ * (ex.: "(z-lib.org)", "Anna's Archive", "[epub]", "_", "(1)", hashes, espaços duplos)
+ * e formata livros no padrão **"Nome da Obra — Escritor"**.
  */
 const NOISE_PATTERNS: RegExp[] = [
   /\((?:z-?lib(?:rary)?|libgen|pdfdrive|b-?ok|annas?['’]?s?\s*archive)[^)]*\)/gi,
@@ -21,15 +22,77 @@ export function cleanBookTitle(rawTitle: string): string {
     s = s.replace(re, ' ');
   }
 
-  // Substitui underscores por espaços (mas preserva hífens entre palavras)
   s = s.replace(/_+/g, ' ');
-  // Remove traços/pontuações sobrando nas pontas
   s = s.replace(/^[\s\-–—·,.;:]+|[\s\-–—·,.;:]+$/g, '');
-  // Normaliza múltiplos espaços
   s = s.replace(/\s{2,}/g, ' ').trim();
-
-  // Remove parênteses vazios que possam ter sobrado
   s = s.replace(/\(\s*\)|\[\s*\]/g, '').replace(/\s{2,}/g, ' ').trim();
 
   return s || rawTitle.trim();
+}
+
+export function formatBookDisplayName(title: string, author?: string | null): string {
+  const cleanTitle = cleanBookTitle(title);
+  const cleanAuthor = author
+    ? author.replace(/\s+/g, ' ').replace(/^[\s\-–—]+|[\s\-–—]+$/g, '').trim()
+    : '';
+  if (!cleanAuthor) return cleanTitle;
+  // Evita duplicar o nome do autor se já estiver no título
+  if (cleanTitle.toLowerCase().includes(cleanAuthor.toLowerCase())) {
+    return cleanTitle;
+  }
+  return `${cleanTitle} — ${cleanAuthor}`;
+}
+
+/**
+ * Lê título (`dc:title`) e autor (`dc:creator`) diretamente do OPF de um EPUB (100% offline).
+ */
+export async function extractEpubTitleAuthor(
+  bytes: ArrayBuffer,
+): Promise<{ title?: string; author?: string } | null> {
+  try {
+    const JSZipModule = await import('jszip');
+    const JSZip =
+      (JSZipModule as unknown as { default?: typeof JSZipModule }).default ?? JSZipModule;
+    const zip = await JSZip.loadAsync(bytes);
+
+    let opfPath: string | null = null;
+    const containerEntry = zip.file('META-INF/container.xml');
+    if (containerEntry) {
+      const containerXml = await containerEntry.async('string');
+      const m = containerXml.match(/full-path\s*=\s*["']([^"']+)["']/i);
+      if (m?.[1]) opfPath = m[1];
+    }
+    if (!opfPath) {
+      const found = Object.keys(zip.files).find((k) => /\.opf$/i.test(k));
+      if (found) opfPath = found;
+    }
+    if (!opfPath) return null;
+
+    const opfEntry = zip.file(opfPath);
+    if (!opfEntry) return null;
+    const opfXml = await opfEntry.async('string');
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(opfXml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) return null;
+
+    const pick = (localName: string): string | undefined => {
+      const all = doc.getElementsByTagName('*');
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        if ((el.localName ?? el.tagName).toLowerCase() === localName) {
+          const val = el.textContent?.replace(/\s+/g, ' ').trim();
+          if (val) return val;
+        }
+      }
+      return undefined;
+    };
+
+    const title = pick('title');
+    const author = pick('creator');
+    if (!title && !author) return null;
+    return { title, author };
+  } catch {
+    return null;
+  }
 }
