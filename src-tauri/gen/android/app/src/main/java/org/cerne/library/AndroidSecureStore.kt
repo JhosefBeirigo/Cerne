@@ -19,11 +19,12 @@ import javax.crypto.spec.GCMParameterSpec
  */
 object AndroidSecureStore {
   private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-  private const val KEY_ALIAS = "cerne_gdrive_oauth_key_v1"
   private const val PREFS_NAME = "cerne_secure_prefs"
   private const val PREF_TOKEN_KEY = "gdrive_oauth_blob"
   private const val GCM_TAG_BITS = 128
   private val ALLOWED_KEYS = setOf("gdrive", "webdav", "s3")
+
+  private fun keyAliasFor(key: String): String = "cerne_key_${key}_v1"
 
   private fun prefKeyFor(key: String): String? {
     return when (key) {
@@ -35,14 +36,15 @@ object AndroidSecureStore {
   }
 
   @Synchronized
-  private fun getOrCreateKey(): SecretKey {
+  private fun getOrCreateKey(key: String): SecretKey {
+    val alias = keyAliasFor(key)
     val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-    val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+    val existing = ks.getKey(alias, null) as? SecretKey
     if (existing != null) return existing
 
     val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
     val spec = KeyGenParameterSpec.Builder(
-      KEY_ALIAS,
+      alias,
       KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
     )
       .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -54,12 +56,13 @@ object AndroidSecureStore {
   }
 
   @Synchronized
-  private fun recreateKey(): SecretKey {
+  private fun recreateKey(key: String): SecretKey {
+    val alias = keyAliasFor(key)
     val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-    if (ks.containsAlias(KEY_ALIAS)) {
-      ks.deleteEntry(KEY_ALIAS)
+    if (ks.containsAlias(alias)) {
+      ks.deleteEntry(alias)
     }
-    return getOrCreateKey()
+    return getOrCreateKey(key)
   }
 
   fun saveSecret(context: Context, plaintext: String, key: String = "gdrive"): Boolean {
@@ -79,9 +82,9 @@ object AndroidSecureStore {
         Base64.encodeToString(payload, Base64.NO_WRAP)
       }
       val encoded = try {
-        encryptWith(getOrCreateKey())
+        encryptWith(getOrCreateKey(key))
       } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
-        encryptWith(recreateKey())
+        encryptWith(recreateKey(key))
       }
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
@@ -106,7 +109,7 @@ object AndroidSecureStore {
       val iv = payload.copyOfRange(1, 1 + ivLen)
       val ciphertext = payload.copyOfRange(1 + ivLen, payload.size)
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+      cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(key), GCMParameterSpec(GCM_TAG_BITS, iv))
       cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
       String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     } catch (_: Exception) {

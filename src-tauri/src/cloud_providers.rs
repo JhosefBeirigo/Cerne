@@ -9,7 +9,6 @@
 //! - Caminhos remotos usam `{id}-{filename}` para evitar colisão entre pastas distintas.
 //! - Zero código `unsafe` (HMAC-SHA256 RFC 2104 puro sobre `sha2::Sha256`).
 
-use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -32,6 +31,32 @@ const S3_SECRET_LABEL: &str = "Cerne — S3 Sync";
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
+
+static WEBDAV_SYNC_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static S3_SYNC_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct SyncGuard(&'static std::sync::atomic::AtomicBool);
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn try_acquire_sync(flag: &'static std::sync::atomic::AtomicBool) -> Result<SyncGuard, String> {
+    if flag
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err("já existe uma sincronização em andamento".to_string());
+    }
+    Ok(SyncGuard(flag))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct WebDavCreds {
@@ -128,20 +153,6 @@ fn validate_bucket_name(raw: &str) -> Result<String, String> {
         return Err("Nome de bucket deve usar apenas a-z, 0-9, '-' e '.'".to_string());
     }
     Ok(clean)
-}
-
-fn read_local_file_safe(path: &Path) -> Option<Vec<u8>> {
-    let file = open_readonly_safe(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_UPLOAD_BYTES {
-        return None;
-    }
-    let mut buf = Vec::with_capacity(meta.len().min(4 * 1024 * 1024) as usize);
-    file.take(MAX_UPLOAD_BYTES + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_UPLOAD_BYTES {
-        return None;
-    }
-    Some(buf)
 }
 
 fn remote_object_name(id: &str, filename: &str) -> String {
@@ -263,15 +274,14 @@ fn utc_sigv4_timestamps() -> (String, String) {
     (date, datetime)
 }
 
-fn s3_sign_headers(
+fn s3_sign_headers_hash(
     creds: &S3Creds,
     method: &str,
     host: &str,
     canonical_uri: &str,
-    payload: &[u8],
+    payload_hash: &str,
 ) -> (String, String, String) {
     let (date, amz_date) = utc_sigv4_timestamps();
-    let payload_hash = sha256_hex(payload);
     let canonical_headers =
         format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
     let signed_headers = "host;x-amz-content-sha256;x-amz-date";
@@ -293,7 +303,18 @@ fn s3_sign_headers(
         "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={sig}",
         creds.access_key
     );
-    (amz_date, payload_hash, auth)
+    (amz_date, payload_hash.to_string(), auth)
+}
+
+fn s3_sign_headers(
+    creds: &S3Creds,
+    method: &str,
+    host: &str,
+    canonical_uri: &str,
+    payload: &[u8],
+) -> (String, String, String) {
+    let payload_hash = sha256_hex(payload);
+    s3_sign_headers_hash(creds, method, host, canonical_uri, &payload_hash)
 }
 
 fn load_webdav_creds() -> Option<WebDavCreds> {
@@ -421,6 +442,7 @@ pub async fn webdav_disconnect() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
+    let _guard = try_acquire_sync(&WEBDAV_SYNC_ACTIVE)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let creds = load_webdav_creds().ok_or_else(|| "WebDAV não conectado".to_string())?;
@@ -537,7 +559,7 @@ pub async fn s3_connect(
             .to_string();
         let host_with_port = match parsed.port() {
             Some(p) => format!("{host}:{p}"),
-            None => host,
+            None => host.clone(),
         };
         let clean_bucket = validate_bucket_name(&bucket)?;
         let final_region = validate_region(region.as_deref().unwrap_or("auto"))?;
@@ -551,7 +573,7 @@ pub async fn s3_connect(
         }
         let endpoint_path = parsed.path().trim_end_matches('/').to_string();
         let clean_endpoint = parsed.as_str().trim_end_matches('/').to_string();
-        let use_vhost = s3_is_aws_virtual_host(&host_with_port);
+        let use_vhost = s3_is_aws_virtual_host(&host);
         let req_host = if use_vhost {
             format!("{clean_bucket}.{host_with_port}")
         } else {
@@ -623,6 +645,7 @@ pub async fn s3_disconnect() -> Result<(), String> {
 
 #[tauri::command]
 pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
+    let _guard = try_acquire_sync(&S3_SYNC_ACTIVE)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let creds = load_s3_creds().ok_or_else(|| "S3 não conectado".to_string())?;
@@ -633,10 +656,10 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
             .to_string();
         let host_with_port = match parsed.port() {
             Some(p) => format!("{host}:{p}"),
-            None => host,
+            None => host.clone(),
         };
         let endpoint_path = parsed.path().trim_end_matches('/').to_string();
-        let use_vhost = s3_is_aws_virtual_host(&host_with_port);
+        let use_vhost = s3_is_aws_virtual_host(&host);
         let req_host = if use_vhost {
             format!("{}.{}", creds.bucket, host_with_port)
         } else {
@@ -662,7 +685,7 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                 last_error.get_or_insert_with(|| format!("caminho inválido em {}", f.filename));
                 continue;
             };
-            let Some(bytes) = read_local_file_safe(&path) else {
+            let Some((file, len)) = open_local_file_for_stream(&path) else {
                 skipped += 1;
                 last_error.get_or_insert_with(|| {
                     format!("ignorado (>64 MiB ou ilegível): {}", f.filename)
@@ -679,14 +702,14 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                 )
             };
             let (amz_date, payload_hash, auth) =
-                s3_sign_headers(&creds, "PUT", &req_host, &canonical_uri, &bytes);
+                s3_sign_headers_hash(&creds, "PUT", &req_host, &canonical_uri, "UNSIGNED-PAYLOAD");
             match client
                 .put(format!("{origin}{canonical_uri}"))
                 .header("x-amz-date", amz_date)
                 .header("x-amz-content-sha256", payload_hash)
                 .header("Authorization", auth)
                 .header("Content-Type", &f.mime_type)
-                .body(bytes)
+                .body(reqwest::blocking::Body::sized(file, len))
                 .send()
             {
                 Ok(r) if r.status().is_success() => uploaded += 1,

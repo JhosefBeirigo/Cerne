@@ -339,6 +339,11 @@ export function OnboardingModal({
                       No Android, recomendamos <strong>Syncthing</strong> (WebDAV, S3 e Google
                       Drive BYOC estão disponíveis no app Linux por enquanto).
                     </>
+                  ) : syncProvider === 'syncthing' ? (
+                    <>
+                      Configure a pasta no app <strong>Syncthing</strong> usando o caminho indicado
+                      em <strong>Configurações → Sincronização</strong>.
+                    </>
                   ) : (
                     <>
                       Depois de concluir, conecte o provedor escolhido em{' '}

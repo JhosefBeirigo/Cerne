@@ -191,59 +191,84 @@ export function SettingsModal({
     });
   };
 
+  const selectedProvider = settings.syncProvider ?? 'local';
+
   useEffect(() => {
-    if (!open || tab !== 'sync') {
-      setClientSecretInput('');
-      setDriveMsg(null);
-      setWebdavPass('');
-      setWebdavMsg(null);
-      setS3AccessKey('');
-      setS3SecretKey('');
-      setS3Msg(null);
-      return;
-    }
-    if (!isTauriRuntime()) return;
+    setClientSecretInput('');
+    setDriveMsg(null);
+    setWebdavPass('');
+    setWebdavMsg(null);
+    setS3AccessKey('');
+    setS3SecretKey('');
+    setS3Msg(null);
+    if (!open || tab !== 'sync' || !isTauriRuntime()) return;
     let cancelled = false;
-    void invokeCommand<GDriveStatusDto>('gdrive_status')
-      .then((status) => {
-        if (cancelled) return;
-        setDriveStatus(status);
-        if (status.client_id) setClientIdInput(status.client_id);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setDriveMsg('Falha ao consultar status do keyring local.');
-        }
-      });
-    void invokeCommand<ProviderStatusDto>('webdav_status')
-      .then((st) => {
-        if (cancelled) return;
-        setWebdavStatus(st);
-        if (st.endpoint) setWebdavUrl(st.endpoint);
-        if (st.account) setWebdavUser(st.account);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setWebdavMsg({ text: 'Falha ao consultar status do WebDAV/keyring.', isError: true });
-        }
-      });
-    void invokeCommand<ProviderStatusDto>('s3_status')
-      .then((st) => {
-        if (cancelled) return;
-        setS3Status(st);
-        if (st.endpoint) setS3Endpoint(st.endpoint);
-        if (st.account) setS3Bucket(st.account);
-        if (st.region) setS3Region(st.region);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setS3Msg({ text: 'Falha ao consultar status do S3/keyring.', isError: true });
-        }
-      });
+    if (selectedProvider === 'gdrive') {
+      void invokeCommand<GDriveStatusDto>('gdrive_status')
+        .then((status) => {
+          if (cancelled) return;
+          setDriveStatus(status);
+          if (status.client_id) setClientIdInput(status.client_id);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setDriveStatus({
+              connected: false,
+              keyring_available: false,
+              keyring_backend: 'Indisponível',
+              client_id: '',
+              root_folder_id: null,
+            });
+            setDriveMsg('Falha ao consultar status do keyring local.');
+          }
+        });
+    } else if (selectedProvider === 'webdav') {
+      void invokeCommand<ProviderStatusDto>('webdav_status')
+        .then((st) => {
+          if (cancelled) return;
+          setWebdavStatus(st);
+          if (st.endpoint) setWebdavUrl(st.endpoint);
+          if (st.account) setWebdavUser(st.account);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setWebdavStatus({
+              connected: false,
+              endpoint: '',
+              account: '',
+              keyring_available: false,
+              keyring_backend: 'Indisponível',
+            });
+            setWebdavMsg({ text: 'Falha ao consultar status do WebDAV/keyring.', isError: true });
+          }
+        });
+    } else if (selectedProvider === 's3') {
+      void invokeCommand<ProviderStatusDto>('s3_status')
+        .then((st) => {
+          if (cancelled) return;
+          setS3Status(st);
+          if (st.endpoint) setS3Endpoint(st.endpoint);
+          if (st.account) setS3Bucket(st.account);
+          if (st.region) setS3Region(st.region);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setS3Status({
+              connected: false,
+              endpoint: '',
+              account: '',
+              region: 'auto',
+              keyring_available: false,
+              keyring_backend: 'Indisponível',
+            });
+            setS3Msg({ text: 'Falha ao consultar status do S3/keyring.', isError: true });
+          }
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [open, tab]);
+  }, [open, tab, selectedProvider]);
 
   if (!open) return null;
 
@@ -297,7 +322,7 @@ export function SettingsModal({
       const errInfo = r.last_error ? ` · ${r.last_error}` : '';
       setWebdavMsg({
         text: `Enviado(s): ${r.uploaded} · Ignorado(s): ${r.skipped} · Falha(s): ${r.failed}${errInfo}`,
-        isError: r.failed > 0,
+        isError: r.failed > 0 || r.skipped > 0,
       });
     } catch (err) {
       setWebdavMsg({
@@ -364,7 +389,7 @@ export function SettingsModal({
       const errInfo = r.last_error ? ` · ${r.last_error}` : '';
       setS3Msg({
         text: `Enviado(s): ${r.uploaded} · Ignorado(s): ${r.skipped} · Falha(s): ${r.failed}${errInfo}`,
-        isError: r.failed > 0,
+        isError: r.failed > 0 || r.skipped > 0,
       });
     } catch (err) {
       setS3Msg({

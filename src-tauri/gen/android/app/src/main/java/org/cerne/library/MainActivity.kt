@@ -140,6 +140,7 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
       val status = insets.getInsets(WindowInsetsCompat.Type.statusBars())
+      val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
       val density = resources.displayMetrics.density.coerceAtLeast(1f)
       val cutoutDp = intArrayOf(
         kotlin.math.ceil(cutout.left / density).toInt(),
@@ -152,8 +153,11 @@ class MainActivity : TauriActivity() {
       if (immersiveReader) {
         view.setPadding(0, 0, 0, 0)
       } else {
+        val left = maxOf(cutout.left, nav.left)
         val top = maxOf(cutout.top, status.top)
-        view.setPadding(cutout.left, top, cutout.right, cutout.bottom)
+        val right = maxOf(cutout.right, nav.right)
+        val bottom = maxOf(cutout.bottom, nav.bottom)
+        view.setPadding(left, top, right, bottom)
       }
       pushCutoutCssVars(webViewRef ?: findWebView(window.decorView), cutoutDp)
       insets
