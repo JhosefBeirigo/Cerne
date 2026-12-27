@@ -229,6 +229,39 @@ export function SettingsModal({
     }
   };
 
+  const handleImportOAuthJson = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 64 * 1024) {
+      setDriveMsg('Arquivo muito grande para credenciais OAuth (máx. 64 KB).');
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        installed?: { client_id?: unknown; client_secret?: unknown };
+        web?: { client_id?: unknown; client_secret?: unknown };
+        client_id?: unknown;
+        client_secret?: unknown;
+      };
+      const source = parsed.installed ?? parsed.web ?? parsed;
+      const cid = typeof source?.client_id === 'string' ? source.client_id.trim() : '';
+      const csec = typeof source?.client_secret === 'string' ? source.client_secret.trim() : '';
+      if (!cid || !cid.endsWith('.apps.googleusercontent.com')) {
+        setDriveMsg(
+          'JSON inválido: não encontrei um client_id do Google Cloud (.apps.googleusercontent.com).',
+        );
+        return;
+      }
+      setClientIdInput(cid);
+      if (csec) setClientSecretInput(csec);
+      setDriveMsg(
+        `Credenciais carregadas de "${file.name}". Clique em "Conectar Google Drive".`,
+      );
+    } catch {
+      setDriveMsg('Não foi possível ler este arquivo .json.');
+    }
+  };
+
   const handleEnsureLayout = async () => {
     setDriveBusy(true);
     setDriveMsg(null);
@@ -637,6 +670,18 @@ export function SettingsModal({
                                   ← Voltar para Entrar com Google (1 clique)
                                 </button>
                               )}
+                              <label className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-dashed border-surface-border bg-surface-bg px-2.5 py-1.5 font-medium text-ink-secondary transition hover:border-accent/60 hover:bg-surface-hover hover:text-ink-primary">
+                                <span>Importar JSON do Google Cloud</span>
+                                <input
+                                  type="file"
+                                  accept="application/json,.json"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    void handleImportOAuthJson(e.target.files?.[0]);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
                               <input
                                 type="text"
                                 autoComplete="off"
