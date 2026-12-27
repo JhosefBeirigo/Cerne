@@ -13,6 +13,11 @@ const COVER_ACCENT: Record<LibraryDocument['format'], string> = {
   PDF: 'from-warn/20 via-surface-card to-surface-panel',
   EPUB: 'from-accent/20 via-surface-card to-surface-panel',
   DOCX: 'from-vault/20 via-surface-card to-surface-panel',
+  ODT: 'from-vault/15 via-surface-card to-surface-panel',
+  XLSX: 'from-accent/25 via-surface-card to-surface-panel',
+  ODS: 'from-accent/20 via-surface-card to-surface-panel',
+  XLS: 'from-accent/15 via-surface-card to-surface-panel',
+  HTML: 'from-warn/15 via-surface-card to-surface-panel',
   MD: 'from-accent/10 via-surface-card to-surface-panel',
   TXT: 'from-ink-muted/10 via-surface-card to-surface-panel',
 };

@@ -464,6 +464,18 @@ export function App() {
         if (activeFilter.kind === 'favorites' && !doc.favorite) return false;
         if (activeFilter.kind === 'conflicts' && !doc.conflict) return false;
         if (activeFilter.kind === 'folder' && doc.folder !== activeFilter.folderId) return false;
+        if (activeFilter.kind === 'format') {
+          if (doc.zone !== 'public') return false;
+          if (activeFilter.format === 'XLSX') {
+            if (!['XLSX', 'ODS', 'XLS'].includes(doc.format)) return false;
+          } else if (activeFilter.format === 'DOCX') {
+            if (!['DOCX', 'ODT', 'HTML'].includes(doc.format)) return false;
+          } else if (activeFilter.format === 'MD') {
+            if (!['MD', 'TXT'].includes(doc.format)) return false;
+          } else if (doc.format !== activeFilter.format) {
+            return false;
+          }
+        }
       }
 
       if (!q) return true;

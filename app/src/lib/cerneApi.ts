@@ -1,5 +1,5 @@
 export type Zone = 'public' | 'vault';
-export type DocFormat = 'PDF' | 'EPUB' | 'DOCX' | 'MD' | 'TXT';
+export type DocFormat = 'PDF' | 'EPUB' | 'DOCX' | 'ODT' | 'XLSX' | 'ODS' | 'XLS' | 'HTML' | 'MD' | 'TXT';
 export type SyncState = 'offline' | 'synced' | 'syncing';
 
 export type ThemeId =
