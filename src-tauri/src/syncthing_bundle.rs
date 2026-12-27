@@ -30,11 +30,14 @@ const BUNDLE_FORMAT: &str = "cerne-syncthing-bundle";
 const BUNDLE_VERSION: u32 = 1;
 const MANIFEST_FILENAME: &str = "cerne-sync.json";
 const SETTING_BUNDLE_DIR: &str = "syncthing.bundle_dir";
+const SETTING_DISPLAY_DIR: &str = "syncthing.display_dir";
 const SETTING_FAVORITES: &str = "ui.favorites";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 
 #[cfg(target_os = "android")]
 const ANDROID_CANDIDATE_DIRS: &[&str] = &[
+    "/storage/emulated/0/Documents/Cerne",
+    "/storage/emulated/0/Cerne",
     "/storage/emulated/0/Cerne-Sync",
     "/storage/emulated/0/Documents/Cerne-Sync",
     "/storage/emulated/0/Download/Cerne-Sync",
@@ -87,6 +90,7 @@ pub struct BundleBook {
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncthingBundleInfoDto {
     pub saved_dir: Option<String>,
+    pub display_dir: Option<String>,
     pub detected_dir: Option<String>,
     pub has_manifest: bool,
     pub book_count: usize,
@@ -196,15 +200,22 @@ fn read_manifest_summary(dir: &Path) -> Option<(usize, usize, Option<i64>)> {
 pub async fn syncthing_get_bundle_info(
     state: State<'_, AppState>,
 ) -> Result<SyncthingBundleInfoDto, String> {
-    let saved_dir = {
+    let (saved_dir, display_dir) = {
         let db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        db.get_setting(SETTING_BUNDLE_DIR)
+        let s = db
+            .get_setting(SETTING_BUNDLE_DIR)
             .ok()
             .flatten()
-            .filter(|s| !s.trim().is_empty())
+            .filter(|s| !s.trim().is_empty());
+        let d = db
+            .get_setting(SETTING_DISPLAY_DIR)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
+        (s, d)
     };
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "android")]
@@ -231,7 +242,8 @@ pub async fn syncthing_get_bundle_info(
             .and_then(|d| read_manifest_summary(Path::new(d)));
 
         Ok(SyncthingBundleInfoDto {
-            saved_dir,
+            saved_dir: saved_dir.clone(),
+            display_dir: display_dir.or(saved_dir),
             detected_dir,
             has_manifest: summary.is_some(),
             book_count: summary.map(|s| s.0).unwrap_or(0),
@@ -245,12 +257,32 @@ pub async fn syncthing_get_bundle_info(
 }
 
 #[tauri::command]
-pub async fn syncthing_pick_bundle_dir() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        Ok(pick_directory_native()?.map(|p| p.to_string_lossy().into_owned()))
+pub async fn syncthing_pick_bundle_dir(
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    let picked = tauri::async_runtime::spawn_blocking(crate::android_bridge::pick_directory)
+        .await
+        .map_err(|_| "falha ao abrir seletor de pasta Android".to_string())??;
+    #[cfg(not(target_os = "android"))]
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        Ok::<Option<(String, Option<String>)>, String>(pick_directory_native()?.map(|p| {
+            let s = p.to_string_lossy().into_owned();
+            (s.clone(), Some(s))
+        }))
     })
     .await
-    .map_err(|_| "falha ao abrir seletor de pasta".to_string())?
+    .map_err(|_| "falha ao abrir seletor de pasta".to_string())??;
+
+    let Some((actual_dir, display_opt)) = picked else {
+        return Ok(None);
+    };
+    let display = display_opt.unwrap_or_else(|| actual_dir.clone());
+    if let Ok(mut db) = state.db.lock() {
+        let _ = db.set_setting(SETTING_BUNDLE_DIR, &actual_dir);
+        let _ = db.set_setting(SETTING_DISPLAY_DIR, &display);
+    }
+    Ok(Some(display))
 }
 
 #[tauri::command]
@@ -472,14 +504,45 @@ pub async fn syncthing_export_bundle(
 #[tauri::command]
 pub async fn syncthing_import_bundle(
     app: AppHandle,
+    state: State<'_, AppState>,
     source_dir: Option<String>,
 ) -> Result<Option<SyncthingBundleReportDto>, String> {
+    let saved_display_dir = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.get_setting(SETTING_DISPLAY_DIR).ok().flatten())
+        .filter(|s| !s.trim().is_empty());
+
     let dir = match source_dir
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(p) => PathBuf::from(p),
+        Some(p) => {
+            #[cfg(target_os = "android")]
+            {
+                let mut resolved = PathBuf::from(p);
+                let is_friendly_same = saved_display_dir.as_deref() == Some(p);
+                if is_friendly_same
+                    || p.contains("/cache/syncthing_bundle")
+                    || !resolved.join(MANIFEST_FILENAME).is_file()
+                {
+                    if let Ok(Ok(Some((refreshed, _)))) = tauri::async_runtime::spawn_blocking(
+                        crate::android_bridge::refresh_picked_tree,
+                    )
+                    .await
+                    {
+                        resolved = PathBuf::from(refreshed);
+                    }
+                }
+                resolved
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                PathBuf::from(p)
+            }
+        }
         None => {
             let picked = tauri::async_runtime::spawn_blocking(pick_directory_native)
                 .await
@@ -508,11 +571,24 @@ pub async fn syncthing_import_bundle(
             }
         };
         let _ = meta;
-        let raw = fs::read(&manifest_path)
-            .map_err(|_| "falha ao ler manifesto cerne-sync.json".to_string())?;
-        let manifest: SyncthingBundleManifest = serde_json::from_slice(&raw)
-            .map_err(|_| "manifesto cerne-sync.json inválido ou corrompido".to_string())?;
+        let raw = match fs::read(&manifest_path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                emit_sync_progress(&app, "Syncthing", "error", 0, 0, 0, 0, 1, "", true);
+                return Err(format!(
+                    "Sem permissão ou falha ao ler {MANIFEST_FILENAME}: {e}. Toque no botão Pasta e selecione a pasta novamente."
+                ));
+            }
+        };
+        let manifest: SyncthingBundleManifest = match serde_json::from_slice(&raw) {
+            Ok(m) => m,
+            Err(_) => {
+                emit_sync_progress(&app, "Syncthing", "error", 0, 0, 0, 0, 1, "", true);
+                return Err("manifesto cerne-sync.json inválido ou corrompido".to_string());
+            }
+        };
         if manifest.format != BUNDLE_FORMAT {
+            emit_sync_progress(&app, "Syncthing", "error", 0, 0, 0, 0, 1, "", true);
             return Err("formato de manifesto Syncthing não reconhecido".to_string());
         }
 
@@ -723,6 +799,7 @@ pub async fn syncthing_import_bundle(
 
         // Mescla favoritos sem apagar os locais.
         let dir_str = dir.to_string_lossy().into_owned();
+        let display_out = saved_display_dir.unwrap_or_else(|| dir_str.clone());
         if let Ok(mut db) = state.db.lock() {
             let mut merged: HashSet<String> = db
                 .get_setting(SETTING_FAVORITES)
@@ -753,7 +830,7 @@ pub async fn syncthing_import_bundle(
         );
 
         Ok(Some(SyncthingBundleReportDto {
-            bundle_dir: dir_str,
+            bundle_dir: display_out,
             total,
             processed,
             skipped,

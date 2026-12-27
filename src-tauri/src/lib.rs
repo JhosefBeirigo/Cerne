@@ -1508,9 +1508,13 @@ fn pick_directory_native() -> Result<Option<PathBuf>, String> {
         }
         Err(last_err.unwrap_or_else(|| "falha ao abrir seletor de pasta nativo".to_string()))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
     {
-        Err("seletor nativo de pasta disponível apenas no Linux".to_string())
+        return android_bridge::pick_directory().map(|opt| opt.map(|(p, _)| PathBuf::from(p)));
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        Err("seletor nativo de pasta disponível apenas no Linux e Android".to_string())
     }
 }
 

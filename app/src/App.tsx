@@ -468,6 +468,127 @@ export function App() {
     }
   }, [settingsHydrated, settings.onboardingDone]);
 
+  // Sincronização automática do Syncthing: ao abrir, ao voltar para o app e periodicamente.
+  useEffect(() => {
+    if (!settingsHydrated || !isTauriRuntime()) return;
+    if ((settings.syncProvider ?? 'local') !== 'syncthing') return;
+    if (settings.autoSyncOnOpen === false) return;
+    let cancelled = false;
+    let lastRunMs = 0;
+    const isAndroidDevice = /android/i.test(navigator.userAgent);
+
+    const runSyncthingSync = (notifyIfEmpty = false) => {
+      if (cancelled || syncInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastRunMs < 30_000) return;
+      lastRunMs = now;
+      void invokeCommand<{
+        saved_dir: string | null;
+        detected_dir: string | null;
+        display_dir?: string | null;
+      }>('syncthing_get_bundle_info')
+        .then(async (info) => {
+          if (cancelled || syncInFlightRef.current) return;
+          const dir = info.detected_dir || info.saved_dir;
+          if (!dir) return;
+          syncInFlightRef.current = true;
+          setSyncState('syncing');
+          if (isAndroidDevice) {
+            const rep = await invokeCommand<{
+              processed: number;
+              skipped: number;
+              covers: number;
+              failed: number;
+            } | null>('syncthing_import_bundle', { sourceDir: info.display_dir || dir });
+            if (cancelled || !rep) return;
+            setSyncState(rep.failed === 0 ? 'synced' : 'offline');
+            if (rep.processed > 0 || rep.covers > 0) {
+              void invokeCommand<BackendLibrarySnapshot>('list_library')
+                .then((snap) => {
+                  if (cancelled) return;
+                  setFolders((prev) => [
+                    ...snap.folders,
+                    ...prev.filter((f) => f.zone === 'vault'),
+                  ]);
+                  setDocuments((prev) => {
+                    const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                    return [
+                      ...snap.documents.map((d) => ({
+                        id: d.id,
+                        zone: d.zone,
+                        title: d.title,
+                        logicalPath: d.logical_path,
+                        folder: d.folder,
+                        format: d.format,
+                        sizeBytes: d.size_bytes,
+                        updatedAt: 'Agora',
+                        readingPercent: Math.round(d.reading_percent),
+                        currentPage: d.current_page ?? undefined,
+                        totalPages: d.total_pages ?? undefined,
+                        downloaded: d.downloaded,
+                        favorite: favMap.get(d.id) ?? false,
+                        excerpt: d.excerpt,
+                        coverUrl: d.cover_url ?? undefined,
+                        hasCover: Boolean(d.has_cover || d.cover_url),
+                        deletedAt: d.deleted_at ?? undefined,
+                      })),
+                      ...prev.filter((d) => d.zone === 'vault'),
+                    ];
+                  });
+                })
+                .catch(() => {});
+              showToast(
+                `Syncthing · ${rep.processed} livro(s) novo(s) · ${rep.covers} capa(s) importada(s)`,
+              );
+            } else if (notifyIfEmpty) {
+              showToast('Syncthing · Biblioteca já está em dia');
+            }
+          } else {
+            const rep = await invokeCommand<{
+              processed: number;
+              skipped: number;
+              covers: number;
+              failed: number;
+            } | null>('syncthing_export_bundle', { targetDir: dir });
+            if (cancelled || !rep) return;
+            setSyncState(rep.failed === 0 ? 'synced' : 'offline');
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSyncState('offline');
+        })
+        .finally(() => {
+          syncInFlightRef.current = false;
+        });
+    };
+
+    if (!syncthingAutoSyncedRef.current) {
+      syncthingAutoSyncedRef.current = true;
+      runSyncthingSync(false);
+    }
+
+    const mins = Math.max(5, Math.min(120, settings.syncIntervalMinutes || 15));
+    const timer = window.setInterval(() => runSyncthingSync(false), mins * 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runSyncthingSync(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    settingsHydrated,
+    settings.syncProvider,
+    settings.autoSyncOnOpen,
+    settings.syncIntervalMinutes,
+    showToast,
+  ]);
+
   // Sync automático em segundo plano conforme `settings.syncIntervalMinutes`.
   useEffect(() => {
     if (!settingsHydrated || !isTauriRuntime()) return;
@@ -1724,6 +1845,7 @@ export function App() {
   const documentsRef = useRef(documents);
   documentsRef.current = documents;
   const syncInFlightRef = useRef(false);
+  const syncthingAutoSyncedRef = useRef(false);
   const progressTimersRef = useRef<Map<string, number>>(new Map());
   const handleUpdateProgress = useCallback(
     (id: string, percent: number, page: number, totalPages: number) => {
@@ -1798,6 +1920,130 @@ export function App() {
       return;
     }
     if (syncInFlightRef.current || syncState === 'syncing') return;
+
+    const provider = settings.syncProvider ?? 'local';
+    if (provider === 'local') {
+      showToast('Modo "Só local" ativo. Escolha um provedor em Configurações.');
+      setSettingsOpen(true);
+      return;
+    }
+
+    const refreshLibrary = () => {
+      void invokeCommand<BackendLibrarySnapshot>('list_library')
+        .then((snap) => {
+          setFolders((prev) => [
+            ...snap.folders,
+            ...prev.filter((f) => f.zone === 'vault'),
+          ]);
+          setDocuments((prev) => {
+            const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+            return [
+              ...snap.documents.map((d) => ({
+                id: d.id,
+                zone: d.zone,
+                title: d.title,
+                logicalPath: d.logical_path,
+                folder: d.folder,
+                format: d.format,
+                sizeBytes: d.size_bytes,
+                updatedAt: 'Agora',
+                readingPercent: Math.round(d.reading_percent),
+                currentPage: d.current_page ?? undefined,
+                totalPages: d.total_pages ?? undefined,
+                downloaded: d.downloaded,
+                favorite: favMap.get(d.id) ?? false,
+                excerpt: d.excerpt,
+                coverUrl: d.cover_url ?? undefined,
+                hasCover: Boolean(d.has_cover || d.cover_url),
+                deletedAt: d.deleted_at ?? undefined,
+              })),
+              ...prev.filter((d) => d.zone === 'vault'),
+            ];
+          });
+        })
+        .catch(() => {});
+    };
+
+    if (provider === 'syncthing') {
+      syncInFlightRef.current = true;
+      setSyncState('syncing');
+      const isAndroidDevice = /android/i.test(navigator.userAgent);
+      void invokeCommand<{
+        saved_dir: string | null;
+        detected_dir: string | null;
+        has_manifest: boolean;
+      }>('syncthing_get_bundle_info')
+        .then(async (info) => {
+          const dir = info.detected_dir || info.saved_dir;
+          if (!dir) {
+            setSyncState('offline');
+            showToast('Escolha a pasta do Syncthing em Configurações → Sincronização.');
+            setSettingsOpen(true);
+            return;
+          }
+          if (isAndroidDevice) {
+            const rep = await invokeCommand<{
+              processed: number;
+              skipped: number;
+              covers: number;
+              failed: number;
+            } | null>('syncthing_import_bundle', { sourceDir: dir });
+            if (rep) {
+              setSyncState(rep.failed === 0 ? 'synced' : 'offline');
+              refreshLibrary();
+              showToast(
+                `Syncthing · ${rep.processed} novo(s) · ${rep.skipped} já presente(s) · ${rep.covers} capa(s)`,
+              );
+            } else {
+              setSyncState('offline');
+            }
+          } else {
+            const rep = await invokeCommand<{
+              processed: number;
+              skipped: number;
+              covers: number;
+              failed: number;
+            } | null>('syncthing_export_bundle', { targetDir: dir });
+            if (rep) {
+              setSyncState(rep.failed === 0 ? 'synced' : 'offline');
+              showToast(
+                `Syncthing exportado · ${rep.processed} novo(s) · ${rep.skipped} em dia · ${rep.covers} capa(s)`,
+              );
+            } else {
+              setSyncState('offline');
+            }
+          }
+        })
+        .catch((err) => {
+          setSyncState('offline');
+          showToast(typeof err === 'string' && err.trim() ? err : 'Falha ao sincronizar Syncthing');
+        })
+        .finally(() => {
+          syncInFlightRef.current = false;
+        });
+      return;
+    }
+
+    if (provider === 'webdav' || provider === 's3') {
+      syncInFlightRef.current = true;
+      setSyncState('syncing');
+      const cmd = provider === 'webdav' ? 'webdav_sync_now' : 's3_sync_now';
+      const label = provider === 'webdav' ? 'WebDAV' : 'S3';
+      void invokeCommand<{ uploaded: number; skipped: number; failed: number }>(cmd)
+        .then((r) => {
+          setSyncState(r.failed === 0 ? 'synced' : 'offline');
+          showToast(`${label} · ${r.uploaded} enviado(s) · ${r.skipped} ignorado(s) · ${r.failed} falha(s)`);
+        })
+        .catch((err) => {
+          setSyncState('offline');
+          showToast(typeof err === 'string' && err.trim() ? err : `Falha ao sincronizar ${label}`);
+        })
+        .finally(() => {
+          syncInFlightRef.current = false;
+        });
+      return;
+    }
+
     syncInFlightRef.current = true;
     setSyncState('syncing');
     void invokeCommand<{
@@ -1811,39 +2057,7 @@ export function App() {
       .then((res) => {
         setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
         if (res.applied_changes > 0 || res.conflict_count > 0) {
-          void invokeCommand<BackendLibrarySnapshot>('list_library')
-            .then((snap) => {
-              setFolders((prev) => [
-                ...snap.folders,
-                ...prev.filter((f) => f.zone === 'vault'),
-              ]);
-              setDocuments((prev) => {
-                const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
-                return [
-                  ...snap.documents.map((d) => ({
-                    id: d.id,
-                    zone: d.zone,
-                    title: d.title,
-                    logicalPath: d.logical_path,
-                    folder: d.folder,
-                    format: d.format,
-                    sizeBytes: d.size_bytes,
-                    updatedAt: 'Agora',
-                    readingPercent: Math.round(d.reading_percent),
-                    currentPage: d.current_page ?? undefined,
-                    totalPages: d.total_pages ?? undefined,
-                    downloaded: d.downloaded,
-                    favorite: favMap.get(d.id) ?? false,
-                    excerpt: d.excerpt,
-                    coverUrl: d.cover_url ?? undefined,
-                    hasCover: Boolean(d.has_cover || d.cover_url),
-                    deletedAt: d.deleted_at ?? undefined,
-                  })),
-                  ...prev.filter((d) => d.zone === 'vault'),
-                ];
-              });
-            })
-            .catch(() => {});
+          refreshLibrary();
         }
         if (res.cursor_reset) {
           showToast(

@@ -47,6 +47,7 @@ interface CloudSyncReportDto {
 
 interface SyncthingBundleInfoDto {
   saved_dir: string | null;
+  display_dir?: string | null;
   detected_dir: string | null;
   has_manifest: boolean;
   book_count: number;
@@ -81,6 +82,7 @@ export interface AppSettings {
   showContinueShelf: boolean;
   syncReadingProgress: boolean;
   syncIntervalMinutes: number;
+  autoSyncOnOpen?: boolean;
   syncProvider?: SyncProviderId;
   maxIndexMb: number;
   indexedFormats: DocFormat[];
@@ -96,6 +98,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showContinueShelf: true,
   syncReadingProgress: true,
   syncIntervalMinutes: 15,
+  autoSyncOnOpen: true,
   syncProvider: 'local',
   maxIndexMb: 2,
   indexedFormats: ['PDF', 'EPUB', 'DOCX', 'MD', 'TXT'],
@@ -274,7 +277,7 @@ export function SettingsModal({
         .then((info) => {
           if (cancelled) return;
           setStInfo(info);
-          setStDirInput((prev) => prev || info.detected_dir || info.saved_dir || '');
+          setStDirInput((prev) => prev || info.display_dir || info.detected_dir || info.saved_dir || '');
         })
         .catch(() => {});
     } else if (selectedProvider === 's3') {
@@ -1226,6 +1229,43 @@ export function SettingsModal({
                           {syncProgress?.provider === 'Syncthing' && (
                             <SyncProgressCard progress={syncProgress} />
                           )}
+
+                          <div className="space-y-2 rounded-lg bg-surface-bg/70 px-2.5 py-2 text-[10px] text-ink-secondary">
+                            <label className="flex cursor-pointer items-center justify-between gap-2">
+                              <span>Sincronizar automaticamente (ao abrir e em uso)</span>
+                              <input
+                                type="checkbox"
+                                checked={settings.autoSyncOnOpen ?? true}
+                                onChange={(e) =>
+                                  onUpdateSettings({
+                                    ...settings,
+                                    autoSyncOnOpen: e.target.checked,
+                                  })
+                                }
+                                className="h-3.5 w-3.5 accent-accent"
+                              />
+                            </label>
+                            {(settings.autoSyncOnOpen ?? true) && (
+                              <div className="flex items-center justify-between gap-2 border-t border-surface-border/60 pt-1.5">
+                                <span className="text-ink-muted">Intervalo durante o uso</span>
+                                <select
+                                  value={settings.syncIntervalMinutes || 15}
+                                  onChange={(e) =>
+                                    onUpdateSettings({
+                                      ...settings,
+                                      syncIntervalMinutes: Number(e.target.value),
+                                    })
+                                  }
+                                  className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] text-ink-primary outline-none focus:border-accent"
+                                >
+                                  <option value={5}>5 min</option>
+                                  <option value={15}>15 min</option>
+                                  <option value={30}>30 min</option>
+                                  <option value={60}>60 min</option>
+                                </select>
+                              </div>
+                            )}
+                          </div>
 
                           {stMsg && (
                             <div

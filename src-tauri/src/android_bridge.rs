@@ -37,6 +37,13 @@ struct OkResp {
     ok: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PickDirResp {
+    path: Option<String>,
+    display_path: Option<String>,
+}
+
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("cerne-android")
         .setup(|_app, api| {
@@ -101,4 +108,30 @@ pub fn open_oauth_url(url: &str) -> Result<(), String> {
     } else {
         Err("não foi possível abrir o navegador Android".to_string())
     }
+}
+
+pub fn pick_directory() -> Result<Option<(String, Option<String>)>, String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: PickDirResp = handle
+        .run_mobile_plugin("pickDirectory", serde_json::json!({}))
+        .map_err(|e| format!("falha ao abrir seletor de pastas Android: {e}"))?;
+    Ok(resp
+        .path
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| (p, resp.display_path.filter(|d| !d.trim().is_empty()))))
+}
+
+pub fn refresh_picked_tree() -> Result<Option<(String, Option<String>)>, String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: PickDirResp = handle
+        .run_mobile_plugin("refreshPickedTree", serde_json::json!({}))
+        .map_err(|e| format!("falha ao atualizar pasta Syncthing Android: {e}"))?;
+    Ok(resp
+        .path
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| (p, resp.display_path.filter(|d| !d.trim().is_empty()))))
 }
