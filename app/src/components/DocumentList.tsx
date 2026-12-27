@@ -32,7 +32,10 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
     return null;
   });
 
+  const [brokenImg, setBrokenImg] = useState(false);
+
   useEffect(() => {
+    setBrokenImg(false);
     if (doc.coverUrl) {
       setLazyCover(doc.coverUrl);
       return;
@@ -76,7 +79,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
 
   const effectiveCover = doc.coverUrl ?? lazyCover;
 
-  if (effectiveCover) {
+  if (effectiveCover && !brokenImg) {
     return (
       <div
         ref={containerRef}
@@ -86,6 +89,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
           src={effectiveCover}
           alt={`Capa de ${doc.title}`}
           loading="lazy"
+          onError={() => setBrokenImg(true)}
           className="cerne-fade-in h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
         {doc.zone === 'vault' && (
@@ -127,6 +131,9 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
   );
 }
 
+const INITIAL_VISIBLE = 60;
+const VISIBLE_STEP = 60;
+
 export function DocumentList({
   documents,
   selectedId,
@@ -134,6 +141,30 @@ export function DocumentList({
   onContextMenu,
   viewMode,
 }: DocumentListProps) {
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  // Reseta a janela visível quando o conjunto de documentos muda significativamente (ex.: novo filtro).
+  useEffect(() => {
+    setVisibleCount((cur) => Math.max(INITIAL_VISIBLE, Math.min(cur, documents.length || INITIAL_VISIBLE)));
+  }, [documents.length]);
+
+  useEffect(() => {
+    if (visibleCount >= documents.length) return;
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((c) => Math.min(documents.length, c + VISIBLE_STEP));
+        }
+      },
+      { rootMargin: '320px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleCount, documents.length]);
+
   if (documents.length === 0) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center p-12 text-center">
@@ -143,42 +174,58 @@ export function DocumentList({
     );
   }
 
+  const visibleDocs = documents.slice(0, visibleCount);
+  const hasMore = visibleCount < documents.length;
+
   if (viewMode === 'grid') {
     return (
-      <div className="grid grid-cols-2 gap-5 p-6 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-        {documents.map((doc) => {
-          const selected = doc.id === selectedId;
-          return (
+      <>
+        <div className="grid grid-cols-2 gap-5 p-6 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+          {visibleDocs.map((doc) => {
+            const selected = doc.id === selectedId;
+            return (
+              <button
+                key={doc.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/x-cerne-doc', doc.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onContextMenu(e, doc);
+                }}
+                onClick={() => onSelect(doc.id)}
+                className={`group flex flex-col rounded-xl p-1.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
+                  selected ? 'ring-2 ring-accent/70' : 'hover:bg-surface-hover/60'
+                }`}
+              >
+                <BookCover doc={doc} />
+                <span className="mt-2 truncate px-0.5 text-xs font-medium text-ink-primary">
+                  {doc.title}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {hasMore && (
+          <div ref={sentinelRef} className="pb-8 pt-2 text-center">
             <button
-              key={doc.id}
-              draggable
-              onDragStart={(e) => {
-                e.dataTransfer.setData('application/x-cerne-doc', doc.id);
-                e.dataTransfer.effectAllowed = 'move';
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onContextMenu(e, doc);
-              }}
-              onClick={() => onSelect(doc.id)}
-              className={`group flex flex-col rounded-xl p-1.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
-                selected ? 'ring-2 ring-accent/70' : 'hover:bg-surface-hover/60'
-              }`}
+              type="button"
+              onClick={() => setVisibleCount((c) => Math.min(documents.length, c + VISIBLE_STEP))}
+              className="rounded-lg border border-surface-border bg-surface-card px-4 py-1.5 text-xs text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
             >
-              <BookCover doc={doc} />
-              <span className="mt-2 truncate px-0.5 text-xs font-medium text-ink-primary">
-                {doc.title}
-              </span>
+              Mostrar mais ({documents.length - visibleCount} restantes)
             </button>
-          );
-        })}
-      </div>
+          </div>
+        )}
+      </>
     );
   }
 
   return (
     <div className="divide-y divide-surface-border/60">
-      {documents.map((doc) => {
+      {visibleDocs.map((doc) => {
         const selected = doc.id === selectedId;
         return (
           <button
@@ -231,6 +278,17 @@ export function DocumentList({
           </button>
         );
       })}
+      {hasMore && (
+        <div ref={sentinelRef} className="py-4 text-center">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((c) => Math.min(documents.length, c + VISIBLE_STEP))}
+            className="rounded-lg border border-surface-border bg-surface-card px-4 py-1.5 text-xs text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+          >
+            Mostrar mais ({documents.length - visibleCount} restantes)
+          </button>
+        </div>
+      )}
     </div>
   );
 }

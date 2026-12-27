@@ -1019,8 +1019,9 @@ export function App() {
               void (created.format === 'PDF' ? extractPdfCover(buf) : extractEpubCover(buf))
                 .then((coverUrl) => {
                   if (!coverUrl) return;
+                  setCachedCover(created.id, coverUrl);
                   setDocuments((prev) =>
-                    prev.map((d) => (d.id === created.id ? { ...d, coverUrl } : d)),
+                    prev.map((d) => (d.id === created.id ? { ...d, hasCover: true } : d)),
                   );
                   void invokeCommand('save_cover', {
                     fileId: created.id,
