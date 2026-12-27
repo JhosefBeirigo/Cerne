@@ -107,7 +107,7 @@ function parsePrefs(raw: string | null): ReaderPrefs {
           maxWidth: clamp(parsed.maxWidth, 520, 960, DEFAULT_PREFS.maxWidth),
           lineHeight: clamp(parsed.lineHeight, 1.4, 2.1, DEFAULT_PREFS.lineHeight),
           marginX: clamp(parsed.marginX, 16, 80, DEFAULT_PREFS.marginX),
-          layoutMode: parsed.layoutMode === 'paged' ? 'paged' : 'scroll',
+          layoutMode: parsed.layoutMode === 'scroll' ? 'scroll' : 'paged',
         };
       }
     }
@@ -868,6 +868,7 @@ export function ReaderView({
       __cernePageFlip?: (dir: 'up' | 'down') => void;
     };
     const flipPage = (dir: 'up' | 'down') => {
+      if (isEditable || mode === 'edit') return;
       if (document.format === 'EPUB') {
         if (dir === 'up') epubRef.current?.prev();
         else epubRef.current?.next();
@@ -896,7 +897,7 @@ export function ReaderView({
       delete win.__cernePageFlip;
       window.removeEventListener('cerne-volume-key', onVolumeKey);
     };
-  }, [document.format, document.id, totalPages, onUpdateProgress]);
+  }, [document.format, document.id, totalPages, onUpdateProgress, isEditable, mode]);
 
   const t = READER_THEME_STYLES[prefs.theme];
   const visibleText = pages[(currentPage - 1) % pages.length];
@@ -1128,8 +1129,13 @@ export function ReaderView({
       {/* Painel de marcadores e anotações por livro */}
       {bookmarksOpen && chromeVisible && document.zone === 'public' && (
         <div
-          className="cerne-pop fixed right-3 top-16 z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-2xl border p-4 text-xs shadow-2xl sm:right-24"
-          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+          className="cerne-pop fixed right-3 z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-2xl border p-4 text-xs shadow-2xl sm:right-24"
+          style={{
+            backgroundColor: t.panel,
+            borderColor: t.border,
+            color: t.text,
+            top: 'calc(4rem + var(--cerne-cutout-top, env(safe-area-inset-top)))',
+          }}
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
@@ -1205,8 +1211,13 @@ export function ReaderView({
       {/* Guia rápido de atalhos (estilo SumatraPDF / KOReader) */}
       {shortcutsOpen && chromeVisible && (
         <div
-          className="cerne-pop fixed right-14 top-16 z-50 w-72 rounded-2xl border p-4 text-xs shadow-2xl"
-          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+          className="cerne-pop fixed right-14 z-50 w-72 rounded-2xl border p-4 text-xs shadow-2xl"
+          style={{
+            backgroundColor: t.panel,
+            borderColor: t.border,
+            color: t.text,
+            top: 'calc(4rem + var(--cerne-cutout-top, env(safe-area-inset-top)))',
+          }}
         >
           <div className="mb-2.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
@@ -1261,8 +1272,13 @@ export function ReaderView({
       {/* Painel de customização independente */}
       {settingsOpen && chromeVisible && (
         <div
-          className="cerne-pop fixed right-4 top-16 z-50 w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-2xl"
-          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+          className="cerne-pop fixed right-4 z-50 w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-2xl"
+          style={{
+            backgroundColor: t.panel,
+            borderColor: t.border,
+            color: t.text,
+            top: 'calc(4rem + var(--cerne-cutout-top, env(safe-area-inset-top)))',
+          }}
         >
           <div>
             <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
@@ -1400,10 +1416,8 @@ export function ReaderView({
         onClick={() => {
           const selection = window.getSelection()?.toString();
           if (selection && selection.length > 0) return;
-          if (mode === 'read' && !settingsOpen) {
-            setChromeVisible((v) => !v);
-          } else if (settingsOpen) {
-            setSettingsOpen(false);
+          if (mode === 'read') {
+            handleToggleChrome();
           }
         }}
       >
@@ -1524,7 +1538,12 @@ export function ReaderView({
           } flex h-11 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs transition-all duration-200 sm:h-12 sm:gap-4 sm:px-6 ${
             chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'
           }`}
-          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.muted }}
+          style={{
+            backgroundColor: t.panel,
+            borderColor: t.border,
+            color: t.muted,
+            paddingBottom: isEpub ? 'var(--cerne-cutout-bottom, env(safe-area-inset-bottom))' : undefined,
+          }}
         >
           <button
             onClick={() => goToPage(currentPage - 1)}

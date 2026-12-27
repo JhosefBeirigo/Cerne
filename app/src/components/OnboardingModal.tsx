@@ -65,6 +65,7 @@ const SYNC_OPTIONS: {
   {
     id: 'gdrive',
     title: 'Google Drive (BYOC)',
+    badge: 'Desktop (BYOC)',
     description: 'Usa o escopo restrito drive.file na sua própria conta Google.',
     icon: Cloud,
   },
@@ -325,6 +326,10 @@ export function OnboardingModal({
                   );
                 })}
               </div>
+              <p className="text-[10px] text-ink-muted">
+                Depois de concluir, conecte o provedor escolhido em{' '}
+                <strong>Configurações → Sincronização</strong>.
+              </p>
             </div>
           )}
         </div>

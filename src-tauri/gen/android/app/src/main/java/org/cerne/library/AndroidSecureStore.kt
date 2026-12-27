@@ -59,6 +59,7 @@ object AndroidSecureStore {
     return try {
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
       cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+      cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
       val iv = cipher.iv
       val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
       val payload = ByteArray(1 + iv.size + ciphertext.size)
@@ -89,6 +90,7 @@ object AndroidSecureStore {
       val ciphertext = payload.copyOfRange(1 + ivLen, payload.size)
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
       cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+      cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
       String(cipher.doFinal(ciphertext), Charsets.UTF_8)
     } catch (_: Exception) {
       null

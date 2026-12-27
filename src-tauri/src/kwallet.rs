@@ -272,10 +272,16 @@ pub fn delete_named_secret(kwallet_entry: &str, secret_account: &str) -> Result<
             &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
             Some(""),
         );
-        if let Err(e) = res {
-            if active == KeyringBackend::KWallet {
-                active_err = Some(e);
+        match res {
+            Ok((true, _)) => {}
+            Ok((false, _)) if active == KeyringBackend::KWallet => {
+                active_err = Some(
+                    "KWallet recusou a remoção da credencial (verifique se o wallet está aberto)"
+                        .to_string(),
+                );
             }
+            Err(e) if active == KeyringBackend::KWallet => active_err = Some(e),
+            _ => {}
         }
     }
     if let Some(st) = find_trusted_bin("secret-tool") {
@@ -290,10 +296,13 @@ pub fn delete_named_secret(kwallet_entry: &str, secret_account: &str) -> Result<
             ],
             None,
         );
-        if let Err(e) = res {
-            if active == KeyringBackend::SecretService {
-                active_err = Some(e);
+        match res {
+            Ok((true, _)) => {}
+            Ok((false, _)) if active == KeyringBackend::SecretService => {
+                active_err = Some("Secret Service recusou a remoção da credencial".to_string());
             }
+            Err(e) if active == KeyringBackend::SecretService => active_err = Some(e),
+            _ => {}
         }
     }
     match active_err {

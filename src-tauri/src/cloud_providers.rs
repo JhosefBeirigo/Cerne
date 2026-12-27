@@ -75,6 +75,8 @@ pub struct ProviderStatusDto {
 pub struct CloudSyncReportDto {
     pub uploaded: usize,
     pub skipped: usize,
+    pub failed: usize,
+    pub last_error: Option<String>,
     pub provider: String,
 }
 
@@ -86,10 +88,30 @@ fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
     if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback) {
         return Err("URL deve usar https:// (http:// permitido apenas em localhost)".to_string());
     }
-    if host.is_empty() || !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("URL inválida ou com credenciais embutidas".to_string());
+    if host.is_empty()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("URL inválida ou com credenciais/query/fragmento".to_string());
     }
     Ok(parsed)
+}
+
+fn validate_region(raw: &str) -> Result<String, String> {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return Ok("auto".to_string());
+    }
+    if clean.len() > 32
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("Região S3 inválida (use apenas a-z, 0-9 e '-')".to_string());
+    }
+    Ok(clean)
 }
 
 fn validate_bucket_name(raw: &str) -> Result<String, String> {
@@ -152,6 +174,7 @@ fn ensure_webdav_collection(
 fn build_client() -> Result<Client, String> {
     Client::builder()
         .timeout(HTTP_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent("Cerne/1.2.0")
         .build()
         .map_err(|_| "falha ao inicializar cliente HTTP".to_string())
@@ -245,10 +268,8 @@ fn s3_sign_headers(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
         sha256_hex(canonical_request.as_bytes())
     );
-    let k_date = hmac_sha256(
-        format!("AWS4{}", creds.secret_key).as_bytes(),
-        date.as_bytes(),
-    );
+    let secret_prefixed = Zeroizing::new(format!("AWS4{}", creds.secret_key));
+    let k_date = hmac_sha256(secret_prefixed.as_bytes(), date.as_bytes());
     let k_region = hmac_sha256(&k_date, creds.region.as_bytes());
     let k_service = hmac_sha256(&k_region, b"s3");
     let k_signing = hmac_sha256(&k_service, b"aws4_request");
@@ -338,6 +359,7 @@ pub async fn webdav_connect(
                 resp.status().as_u16()
             ));
         }
+        ensure_webdav_collection(&client, &format!("{clean_url}/Cerne/"), &user, &password)?;
         let creds = WebDavCreds {
             url: clean_url.clone(),
             username: user.clone(),
@@ -351,12 +373,6 @@ pub async fn webdav_connect(
             WEBDAV_SECRET_ACCOUNT,
             WEBDAV_SECRET_LABEL,
             &serialized,
-        )?;
-        ensure_webdav_collection(
-            &client,
-            &format!("{clean_url}/Cerne/"),
-            &creds.username,
-            &creds.password,
         )?;
         Ok(ProviderStatusDto {
             connected: true,
@@ -404,6 +420,8 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
         };
         let mut uploaded = 0usize;
         let mut skipped = 0usize;
+        let mut failed = 0usize;
+        let mut last_error: Option<String> = None;
         for f in files {
             let Ok(path) = crate::safe_local_file_path(&state.data_dir, &f.id) else {
                 skipped += 1;
@@ -415,23 +433,29 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
             };
             let remote_name = remote_object_name(&f.id, &f.filename);
             let target = format!("{}/Cerne/public/{remote_name}", creds.url);
-            let ok = client
+            match client
                 .put(&target)
                 .basic_auth(&creds.username, Some(&creds.password))
                 .header("Content-Type", &f.mime_type)
                 .body(bytes)
                 .send()
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                uploaded += 1;
-            } else {
-                skipped += 1;
+            {
+                Ok(r) if r.status().is_success() => uploaded += 1,
+                Ok(r) => {
+                    failed += 1;
+                    last_error = Some(format!("HTTP {} em {}", r.status().as_u16(), f.filename));
+                }
+                Err(_) => {
+                    failed += 1;
+                    last_error = Some(format!("falha de rede em {}", f.filename));
+                }
             }
         }
         Ok(CloudSyncReportDto {
             uploaded,
             skipped,
+            failed,
+            last_error,
             provider: "WebDAV".to_string(),
         })
     })
@@ -481,20 +505,14 @@ pub async fn s3_connect(
             None => host,
         };
         let clean_bucket = validate_bucket_name(&bucket)?;
-        let clean_region = region
-            .unwrap_or_else(|| "auto".to_string())
-            .trim()
-            .to_string();
+        let final_region = validate_region(region.as_deref().unwrap_or("auto"))?;
         let ak = access_key.trim().to_string();
         if ak.is_empty() || secret_key.is_empty() {
             return Err("Access Key e Secret Key são obrigatórios".to_string());
         }
-        let final_region = if clean_region.is_empty() {
-            "auto".to_string()
-        } else {
-            clean_region
-        };
+        let endpoint_path = parsed.path().trim_end_matches('/').to_string();
         let clean_endpoint = parsed.as_str().trim_end_matches('/').to_string();
+        let origin = format!("{}://{host_with_port}", parsed.scheme());
         let creds = S3Creds {
             endpoint: clean_endpoint.clone(),
             bucket: clean_bucket.clone(),
@@ -502,12 +520,12 @@ pub async fn s3_connect(
             access_key: ak,
             secret_key,
         };
-        let canonical_uri = format!("/{clean_bucket}");
+        let canonical_uri = format!("{endpoint_path}/{clean_bucket}");
         let (amz_date, payload_hash, auth) =
             s3_sign_headers(&creds, "HEAD", &host_with_port, &canonical_uri, &[]);
         let client = build_client()?;
         let resp = client
-            .head(format!("{clean_endpoint}{canonical_uri}"))
+            .head(format!("{origin}{canonical_uri}"))
             .header("x-amz-date", amz_date)
             .header("x-amz-content-sha256", payload_hash)
             .header("Authorization", auth)
@@ -560,6 +578,8 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
             Some(p) => format!("{host}:{p}"),
             None => host,
         };
+        let endpoint_path = parsed.path().trim_end_matches('/').to_string();
+        let origin = format!("{}://{host_with_port}", parsed.scheme());
         let client = build_client()?;
         let files = {
             let db = state
@@ -571,6 +591,8 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
         };
         let mut uploaded = 0usize;
         let mut skipped = 0usize;
+        let mut failed = 0usize;
+        let mut last_error: Option<String> = None;
         for f in files {
             let Ok(path) = crate::safe_local_file_path(&state.data_dir, &f.id) else {
                 skipped += 1;
@@ -581,28 +603,37 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                 continue;
             };
             let remote_name = remote_object_name(&f.id, &f.filename);
-            let canonical_uri = format!("/{}/Cerne/public/{remote_name}", creds.bucket);
+            let canonical_uri = format!(
+                "{endpoint_path}/{}/Cerne/public/{remote_name}",
+                creds.bucket
+            );
             let (amz_date, payload_hash, auth) =
                 s3_sign_headers(&creds, "PUT", &host_with_port, &canonical_uri, &bytes);
-            let ok = client
-                .put(format!("{}{canonical_uri}", creds.endpoint))
+            match client
+                .put(format!("{origin}{canonical_uri}"))
                 .header("x-amz-date", amz_date)
                 .header("x-amz-content-sha256", payload_hash)
                 .header("Authorization", auth)
                 .header("Content-Type", &f.mime_type)
                 .body(bytes)
                 .send()
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                uploaded += 1;
-            } else {
-                skipped += 1;
+            {
+                Ok(r) if r.status().is_success() => uploaded += 1,
+                Ok(r) => {
+                    failed += 1;
+                    last_error = Some(format!("HTTP {} em {}", r.status().as_u16(), f.filename));
+                }
+                Err(_) => {
+                    failed += 1;
+                    last_error = Some(format!("falha de rede em {}", f.filename));
+                }
             }
         }
         Ok(CloudSyncReportDto {
             uploaded,
             skipped,
+            failed,
+            last_error,
             provider: "S3".to_string(),
         })
     })
