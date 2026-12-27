@@ -211,49 +211,150 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
             {tab === 'gdrive' && (
               <>
                 <div className="rounded-xl border border-accent/30 bg-accent-soft/50 p-3 text-[11px] text-ink-primary">
-                  O Cerne usa o modelo <strong>BYOC</strong> (<em>Bring Your Own Cloud</em>): você
-                  conecta sua própria conta do Google Drive com o escopo restrito{' '}
-                  <code>drive.file</code> (o app só enxerga os arquivos criados por ele mesmo).
+                  O Cerne usa o modelo <strong>BYOC</strong> (<em>Bring Your Own Cloud</em>): cada
+                  pessoa conecta a <strong>própria conta do Google Drive</strong> com o escopo
+                  mínimo <code>drive.file</code> (o app só enxerga arquivos criados por ele mesmo,
+                  nunca o resto do seu Drive).
                 </div>
 
-                <ol className="list-decimal space-y-2.5 pl-4">
-                  <li>
-                    Acesse o{' '}
-                    <span className="font-mono text-ink-primary">console.cloud.google.com</span> e
-                    crie um projeto (ex.: <strong>Cerne</strong>).
-                  </li>
-                  <li>
-                    Em <strong>APIs e Serviços → Biblioteca</strong>, procure por{' '}
-                    <strong>Google Drive API</strong> e clique em <strong>Ativar</strong>.
-                  </li>
-                  <li>
-                    Em <strong>Tela de permissão OAuth</strong>, escolha <strong>Externo</strong>{' '}
-                    (ou Teste), preencha o nome do app e adicione o <strong>seu e-mail Gmail</strong>{' '}
-                    em <em>Usuários de teste</em>.
-                  </li>
-                  <li>
-                    Em <strong>Credenciais → Criar credenciais → ID do cliente OAuth</strong>,
-                    escolha o tipo <strong>App para computador (Desktop app)</strong>.
-                  </li>
-                  <li>
-                    Copie o <strong>Client ID</strong> e o <strong>Client Secret</strong> gerados.
-                  </li>
-                  <li>
-                    No Cerne, abra <strong>Configurações → Sincronização</strong>, cole as duas
-                    chaves e clique em <strong>Conectar Google Drive</strong>.
-                  </li>
-                  <li>
-                    Autorize no navegador. O token de atualização é salvo com segurança no chaveiro
-                    nativo do sistema (<strong>KWallet</strong> ou <strong>Secret Service</strong>)
-                    e o Cerne cria automaticamente a pasta <code>Cerne/</code> com{' '}
-                    <code>public/</code>, <code>.meta/</code> e <code>vault/</code>.
-                  </li>
-                </ol>
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-surface-border bg-surface-bg p-3">
+                    <h3 className="mb-1.5 font-semibold text-ink-primary">
+                      Passo 1 — Criar projeto no Google Cloud
+                    </h3>
+                    <ol className="list-decimal space-y-1 pl-4 text-[11px]">
+                      <li>
+                        Acesse <span className="font-mono text-ink-primary">console.cloud.google.com</span>{' '}
+                        e faça login com a sua conta Google.
+                      </li>
+                      <li>
+                        No seletor de projetos no topo, clique em <strong>Novo projeto</strong>,
+                        dê o nome <strong>Cerne</strong> e clique em <strong>Criar</strong>.
+                      </li>
+                      <li>Confirme que o projeto <strong>Cerne</strong> está selecionado no topo.</li>
+                    </ol>
+                  </div>
 
-                <div className="rounded-xl border border-surface-border bg-surface-bg p-3 text-[11px] text-ink-muted">
-                  <strong className="text-ink-primary">Privacidade:</strong> o Client Secret e os
-                  tokens nunca ficam gravados em texto puro no banco <code>library.db</code> nem em
-                  arquivos do repositório.
+                  <div className="rounded-xl border border-surface-border bg-surface-bg p-3">
+                    <h3 className="mb-1.5 font-semibold text-ink-primary">
+                      Passo 2 — Ativar a Google Drive API
+                    </h3>
+                    <ol className="list-decimal space-y-1 pl-4 text-[11px]">
+                      <li>
+                        No menu lateral, vá em <strong>APIs e Serviços → Biblioteca</strong>.
+                      </li>
+                      <li>
+                        Pesquise por <strong>Google Drive API</strong>, abra o resultado e clique
+                        em <strong>Ativar</strong>.
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="rounded-xl border border-surface-border bg-surface-bg p-3">
+                    <h3 className="mb-1.5 font-semibold text-ink-primary">
+                      Passo 3 — Configurar a Tela de Permissão OAuth
+                    </h3>
+                    <ol className="list-decimal space-y-1 pl-4 text-[11px]">
+                      <li>
+                        Vá em <strong>APIs e Serviços → Tela de permissão OAuth</strong> (ou{' '}
+                        <strong>Google Auth Platform → Branding / Públicos</strong>).
+                      </li>
+                      <li>
+                        Escolha o tipo <strong>Externo</strong> e preencha: nome do app{' '}
+                        <strong>Cerne</strong>, seu e-mail de suporte e e-mail de contato do
+                        desenvolvedor.
+                      </li>
+                      <li>
+                        Em <strong>Escopos / Acesso a dados</strong>, adicione o escopo{' '}
+                        <code>.../auth/drive.file</code> (não sensível).
+                      </li>
+                      <li>
+                        Em <strong>Usuários de teste</strong>, adicione o{' '}
+                        <strong>seu próprio e-mail Gmail</strong> (enquanto estiver em modo{' '}
+                        <em>Testing</em>, apenas e-mails listados aqui conseguem autorizar).
+                      </li>
+                    </ol>
+                    <p className="mt-2 rounded-lg bg-surface-panel px-2.5 py-1.5 text-[10px] text-ink-muted">
+                      <strong className="text-ink-primary">Dica para uso público:</strong> se você
+                      quiser que qualquer outra pessoa use o mesmo Client ID sem adicioná-la como
+                      testadora, mude o status de <em>Testing</em> para{' '}
+                      <strong>Production</strong> (cada pessoa continuará logando apenas na própria
+                      conta dela).
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-surface-border bg-surface-bg p-3">
+                    <h3 className="mb-1.5 font-semibold text-ink-primary">
+                      Passo 4 — Criar e baixar o arquivo .json (Desktop app)
+                    </h3>
+                    <ol className="list-decimal space-y-1 pl-4 text-[11px]">
+                      <li>
+                        Vá em <strong>APIs e Serviços → Credenciais</strong> (ou{' '}
+                        <strong>Google Auth Platform → Clientes</strong>).
+                      </li>
+                      <li>
+                        Clique em <strong>Criar credenciais → ID do cliente OAuth</strong>.
+                      </li>
+                      <li>
+                        Em <em>Tipo de aplicativo</em>, escolha{' '}
+                        <strong>App para computador (Desktop app)</strong> e dê o nome{' '}
+                        <strong>Cerne Desktop</strong>.
+                      </li>
+                      <li>
+                        Clique em <strong>Criar</strong> e depois em{' '}
+                        <strong>Baixar JSON</strong> (arquivo <code>client_secret_...json</code>).
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="rounded-xl border border-surface-border bg-surface-bg p-3">
+                    <h3 className="mb-1.5 font-semibold text-ink-primary">
+                      Passo 5 — Importar e conectar no Cerne
+                    </h3>
+                    <ol className="list-decimal space-y-1 pl-4 text-[11px]">
+                      <li>
+                        No Cerne, abra <strong>Configurações → Sincronização</strong>.
+                      </li>
+                      <li>
+                        Clique em <strong>Importar JSON do Google Cloud</strong> e selecione o
+                        arquivo <code>.json</code> baixado (ou cole manualmente o{' '}
+                        <strong>Client ID</strong> e o <strong>Client Secret</strong>).
+                      </li>
+                      <li>
+                        Clique em <strong>Conectar Google Drive</strong>. O navegador abrirá a tela
+                        de login do Google — se aparecer <em>&ldquo;App não verificado&rdquo;</em>{' '}
+                        no seu próprio projeto, clique em <strong>Avançado → Acessar Cerne</strong>.
+                      </li>
+                      <li>
+                        Autorize o acesso. O Cerne salvará o token no chaveiro nativo (
+                        <strong>KWallet / Secret Service</strong> no Linux ou{' '}
+                        <strong>Android Keystore</strong> no celular) e criará automaticamente a
+                        pasta <code>Cerne/</code> com <code>public/</code>, <code>.meta/</code> e{' '}
+                        <code>vault/</code>.
+                      </li>
+                    </ol>
+                  </div>
+
+                  <div className="rounded-xl border border-surface-border bg-surface-bg p-3 text-[11px]">
+                    <h3 className="mb-1 font-semibold text-ink-primary">Problemas comuns</h3>
+                    <ul className="list-disc space-y-1 pl-4 text-ink-muted">
+                      <li>
+                        <strong className="text-ink-primary">Erro 403 / access_denied:</strong> seu
+                        Gmail não foi adicionado em <em>Usuários de teste</em> ou o escopo{' '}
+                        <code>drive.file</code> não foi ativado.
+                      </li>
+                      <li>
+                        <strong className="text-ink-primary">JSON inválido:</strong> confirme que o
+                        tipo criado foi <strong>App para computador (Desktop app)</strong> e não{' '}
+                        <em>Aplicativo da Web</em>.
+                      </li>
+                      <li>
+                        <strong className="text-ink-primary">Privacidade:</strong> seu Client Secret
+                        e tokens nunca ficam em texto puro no banco <code>library.db</code> nem em
+                        arquivos do repositório.
+                      </li>
+                    </ul>
+                  </div>
                 </div>
               </>
             )}
