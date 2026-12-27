@@ -292,7 +292,7 @@ export function SettingsModal({
   };
 
   const handleCheckUpdates = async () => {
-    const CURRENT_VERSION = 'v0.1.0';
+    const CURRENT_VERSION = 'v1.0.0';
     setUpdateBusy(true);
     setUpdateInfo(null);
     try {
@@ -1056,7 +1056,7 @@ export function SettingsModal({
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
                     <div className="text-ink-muted">Versão</div>
-                    <div className="mt-0.5 font-semibold text-ink-primary">v0.1.0</div>
+                    <div className="mt-0.5 font-semibold text-ink-primary">v1.0.0</div>
                   </div>
                   <div className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
                     <div className="text-ink-muted">Plataformas</div>
