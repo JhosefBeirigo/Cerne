@@ -1,4 +1,4 @@
-/** Extração automática de capas (1ª página de PDF via `pdfjs-dist` e capa interna de EPUB via `epubjs`). */
+/** Extração automática de capas (1ª página de PDF via `pdfjs-dist` e capa interna de EPUB via `JSZip`). */
 
 const MAX_COVER_DATA_URL_LEN = 2 * 1024 * 1024; // 2 MiB base64
 
@@ -111,83 +111,179 @@ async function normalizeCoverBytes(raw: Uint8Array): Promise<string | null> {
   }
 }
 
+function parseXmlAttributes(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(tag)) !== null) {
+    attrs[match[1].toLowerCase()] = match[2] ?? match[3] ?? '';
+  }
+  return attrs;
+}
+
+function resolveRelativeZipPath(baseFilePath: string, href: string): string {
+  let cleanHref = href.split('#')[0].split('?')[0].trim();
+  try {
+    cleanHref = decodeURIComponent(cleanHref);
+  } catch {
+    // mantém original se houver % inválido
+  }
+  if (cleanHref.startsWith('/')) {
+    return cleanHref.replace(/^\/+/, '');
+  }
+  const baseParts = baseFilePath.split('/');
+  baseParts.pop(); // remove nome do arquivo OPF
+  for (const part of cleanHref.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      baseParts.pop();
+    } else {
+      baseParts.push(part);
+    }
+  }
+  return baseParts.join('/');
+}
+
+function findOpfCoverHref(opfText: string): string | null {
+  const items: Array<Record<string, string>> = [];
+  const itemRe = /<(?:\w+:)?item\b[^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(opfText)) !== null) {
+    items.push(parseXmlAttributes(m[0]));
+  }
+
+  // EPUB 3: <item properties="cover-image" href="..." />
+  for (const attrs of items) {
+    const props = (attrs.properties ?? '').split(/\s+/);
+    if (props.includes('cover-image') && attrs.href) {
+      return attrs.href;
+    }
+  }
+
+  // EPUB 2: <meta name="cover" content="ID" /> -> <item id="ID" href="..." />
+  const metaRe = /<(?:\w+:)?meta\b[^>]*>/gi;
+  while ((m = metaRe.exec(opfText)) !== null) {
+    const attrs = parseXmlAttributes(m[0]);
+    if ((attrs.name ?? '').toLowerCase() === 'cover' && attrs.content) {
+      const targetId = attrs.content.trim();
+      const matchedItem = items.find((it) => it.id === targetId && it.href);
+      if (matchedItem?.href) return matchedItem.href;
+      // Alguns EPUBs colocam o próprio caminho/nome no content="..."
+      if (/\.(?:jpe?g|png|webp)$/i.test(targetId)) return targetId;
+    }
+  }
+
+  // Fallback dentro do próprio manifest: item com id "cover" ou "cover-image"
+  const byId = items.find(
+    (it) =>
+      it.href &&
+      /^(cover|cover-image|capa)$/i.test((it.id ?? '').trim()) &&
+      /\.(?:jpe?g|png|webp)$/i.test(it.href),
+  );
+  return byId?.href ?? null;
+}
+
+const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp'];
+
 export async function extractEpubCover(data: ArrayBuffer): Promise<string | null> {
   try {
-    const { default: ePub } = await import('epubjs');
-    const book = ePub(data.slice(0));
-    try {
-      await book.ready;
-
-      // 1) Tenta o caminho oficial da capa declarado no OPF (EPUB 2 e EPUB 3).
-      const zip = (
-        book.archive as unknown as {
-          zip?: {
-            files?: Record<string, { dir?: boolean; async?: (t: 'uint8array') => Promise<Uint8Array> }>;
-          };
-        }
-      )?.zip;
-      const zipFiles = zip?.files;
-
-      const tryZipEntry = async (targetPath: string): Promise<string | null> => {
-        if (!zipFiles) return null;
-        const clean = targetPath.replace(/^\/+/, '');
-        const entry =
-          zipFiles[clean] ??
-          Object.entries(zipFiles).find(
-            ([k, v]) => !v.dir && k.toLowerCase().endsWith(clean.toLowerCase()),
-          )?.[1];
-        if (!entry || entry.dir || typeof entry.async !== 'function') return null;
-        const bytes = await entry.async('uint8array');
-        return normalizeCoverBytes(bytes);
-      };
-
-      const declaredCover = await book.loaded.cover.catch(() => null);
-      if (declaredCover && typeof declaredCover === 'string') {
-        const fromZip = await tryZipEntry(declaredCover);
-        if (fromZip) return fromZip;
-      }
-
-      // 2) Fallback via book.coverUrl() (detecta MIME por magic bytes, sem depender de blob.type).
-      const blobUrl = await book.coverUrl().catch(() => null);
-      if (blobUrl && blobUrl.startsWith('blob:')) {
-        try {
-          const resp = await fetch(blobUrl);
-          const buf = new Uint8Array(await resp.arrayBuffer());
-          const normalized = await normalizeCoverBytes(buf);
-          if (normalized) return normalized;
-        } catch {
-          // segue para fallback por nome de arquivo
-        }
-      }
-
-      // 3) Fallback heurístico: procura imagem com "cover"/"capa" dentro do ZIP do EPUB.
-      if (zipFiles) {
-        const imageExts = ['.jpg', '.jpeg', '.png', '.webp'];
-        const candidates = Object.entries(zipFiles)
-          .filter(([k, v]) => {
-            if (v.dir) return false;
-            const lower = k.toLowerCase();
-            return imageExts.some((ext) => lower.endsWith(ext));
-          })
-          .map(([k]) => k);
-        const namedCover = candidates.find((k) => /cover|capa/i.test(k));
-        if (namedCover) {
-          const fromNamed = await tryZipEntry(namedCover);
-          if (fromNamed) return fromNamed;
-        }
-      }
-
-      return null;
-    } finally {
-      const urlCache = (book.archive as unknown as { urlCache?: Record<string, string> })?.urlCache;
-      if (urlCache) {
-        for (const u of Object.values(urlCache)) {
-          if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
-        }
-      }
-      book.destroy();
+    const JSZipModule = await import('jszip');
+    const JSZip =
+      (JSZipModule as unknown as { default?: typeof JSZipModule }).default ?? JSZipModule;
+    const zip = await JSZip.loadAsync(data.slice(0));
+    const entries = Object.entries(zip.files).filter(([, entry]) => !entry.dir);
+    const byLower = new Map<string, (typeof entries)[number][1]>();
+    for (const [name, entry] of entries) {
+      byLower.set(name.toLowerCase(), entry);
     }
-  } catch {
+
+    const readNormalized = async (entry: (typeof entries)[number][1]): Promise<string | null> => {
+      try {
+        const bytes = await entry.async('uint8array');
+        return await normalizeCoverBytes(bytes);
+      } catch {
+        return null;
+      }
+    };
+
+    const findEntry = (targetPath: string) => {
+      const clean = targetPath.replace(/^\/+/, '');
+      const direct = zip.files[clean] ?? byLower.get(clean.toLowerCase());
+      if (direct && !direct.dir) return direct;
+      const tail = clean.split('/').pop()?.toLowerCase();
+      if (tail) {
+        return entries.find(([name]) => name.toLowerCase().endsWith(`/${tail}`) || name.toLowerCase() === tail)?.[1];
+      }
+      return undefined;
+    };
+
+    // 1) Localiza o arquivo OPF via META-INF/container.xml (ou qualquer *.opf).
+    let opfPath: string | null = null;
+    const containerEntry = byLower.get('meta-inf/container.xml');
+    if (containerEntry) {
+      const containerXml = await containerEntry.async('string').catch(() => '');
+      const fullPathMatch = containerXml.match(/full-path\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+      const declared = fullPathMatch?.[1] ?? fullPathMatch?.[2];
+      if (declared) opfPath = declared;
+    }
+    if (!opfPath) {
+      opfPath = entries.find(([name]) => name.toLowerCase().endsWith('.opf'))?.[0] ?? null;
+    }
+
+    if (opfPath) {
+      const opfEntry = findEntry(opfPath);
+      if (opfEntry) {
+        const opfText = await opfEntry.async('string').catch(() => '');
+        const coverHref = findOpfCoverHref(opfText);
+        if (coverHref) {
+          const resolved = resolveRelativeZipPath(opfPath, coverHref);
+          const coverEntry = findEntry(resolved) ?? findEntry(coverHref);
+          if (coverEntry) {
+            const url = await readNormalized(coverEntry);
+            if (url) return url;
+          }
+        }
+      }
+    }
+
+    // 2) Fallback heurístico: imagem com "cover" ou "capa" no nome do arquivo.
+    const imageEntries = entries.filter(([name]) => {
+      const lower = name.toLowerCase();
+      return IMAGE_EXTS.some((ext) => lower.endsWith(ext));
+    });
+    const namedCovers = imageEntries
+      .filter(([name]) => /cover|capa/i.test(name))
+      .sort(([a], [b]) => {
+        const score = (n: string) => {
+          const base = (n.split('/').pop() ?? n).toLowerCase();
+          if (/^_?cover_?\./.test(base) || /^_?capa_?\./.test(base)) return 0;
+          return base.length;
+        };
+        return score(a) - score(b);
+      });
+    for (const [, entry] of namedCovers) {
+      const url = await readNormalized(entry);
+      if (url) return url;
+    }
+
+    // 3) Último recurso: maior imagem substancial (>= 15 KiB) que não seja logo/ícone.
+    const fallbackCandidates = imageEntries.filter(([name]) => !/logo|icon|badge/i.test(name));
+    let best: { size: number; bytes: Uint8Array } | null = null;
+    for (const [, entry] of fallbackCandidates.slice(0, 12)) {
+      const bytes = await entry.async('uint8array').catch(() => null);
+      if (!bytes || bytes.byteLength < 15 * 1024 || bytes.byteLength > 6 * 1024 * 1024) continue;
+      if (!detectImageMime(bytes)) continue;
+      if (!best || bytes.byteLength > best.size) {
+        best = { size: bytes.byteLength, bytes };
+      }
+    }
+    if (best) {
+      return await normalizeCoverBytes(best.bytes);
+    }
+
+    return null;
+  } catch (err) {
+    console.warn('[cerne] falha ao extrair capa de EPUB:', err);
     return null;
   }
 }

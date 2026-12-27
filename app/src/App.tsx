@@ -1241,7 +1241,7 @@ export function App() {
         // segue para o próximo arquivo sem travar a fila
       }
       // Cede o event loop para manter a interface fluida enquanto trabalha em segundo plano.
-      await new Promise((r) => window.setTimeout(r, 120));
+      await new Promise((r) => window.setTimeout(r, 25));
     }
     setCoverProgress(null);
     showToast(
