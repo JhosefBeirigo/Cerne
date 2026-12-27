@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ALL_FORMATS,
   THEMES,
@@ -19,6 +19,14 @@ import {
   type SyncState,
   type ThemeId,
 } from '../lib/cerneApi';
+import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
+
+interface GDriveStatusDto {
+  connected: boolean;
+  keyring_backend: string;
+  client_id: string;
+  root_folder_id: string | null;
+}
 
 export interface AppSettings {
   defaultView: 'grid' | 'list';
@@ -72,8 +80,74 @@ export function SettingsModal({
   onOpenVaultSetup,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [driveStatus, setDriveStatus] = useState<GDriveStatusDto | null>(null);
+  const [clientIdInput, setClientIdInput] = useState('');
+  const [clientSecretInput, setClientSecretInput] = useState('');
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveMsg, setDriveMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) return;
+    let cancelled = false;
+    void invokeCommand<GDriveStatusDto>('gdrive_status')
+      .then((status) => {
+        if (cancelled) return;
+        setDriveStatus(status);
+        if (status.client_id) setClientIdInput(status.client_id);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) return null;
+
+  const handleDriveConnect = async () => {
+    setDriveBusy(true);
+    setDriveMsg(null);
+    try {
+      const next = await invokeCommand<GDriveStatusDto>('gdrive_connect', {
+        clientId: clientIdInput,
+        clientSecret: clientSecretInput || null,
+      });
+      setDriveStatus(next);
+      setClientSecretInput('');
+      setDriveMsg('Google Drive conectado e token salvo no keyring.');
+    } catch (err) {
+      setDriveMsg(typeof err === 'string' ? err : 'Falha ao conectar Google Drive.');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleDriveDisconnect = async () => {
+    setDriveBusy(true);
+    setDriveMsg(null);
+    try {
+      await invokeCommand('gdrive_disconnect');
+      setDriveStatus((prev) => (prev ? { ...prev, connected: false, root_folder_id: null } : null));
+      setDriveMsg('Conta desconectada e token removido do keyring.');
+    } catch {
+      setDriveMsg('Falha ao desconectar conta.');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleEnsureLayout = async () => {
+    setDriveBusy(true);
+    setDriveMsg(null);
+    try {
+      const rootId = await invokeCommand<string>('gdrive_ensure_layout');
+      setDriveStatus((prev) => (prev ? { ...prev, root_folder_id: rootId } : null));
+      setDriveMsg('Árvore Cerne (public, .meta, vault) verificada no Google Drive.');
+    } catch (err) {
+      setDriveMsg(typeof err === 'string' ? err : 'Falha ao preparar pastas no Drive.');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
 
   const toggleFormat = (fmt: DocFormat) => {
     const exists = settings.indexedFormats.includes(fmt);
@@ -216,20 +290,90 @@ export function SettingsModal({
 
             {tab === 'sync' && (
               <>
-                <div className="flex items-center justify-between rounded-xl border border-surface-border bg-surface-bg p-4">
-                  <div>
-                    <div className="font-medium text-ink-primary">Google Drive (BYOC)</div>
-                    <div className="mt-0.5 text-[11px] text-ink-muted">
-                      Escopo mínimo <code>drive.file</code> · sem servidor central.
+                <div className="space-y-3 rounded-xl border border-surface-border bg-surface-bg p-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-medium text-ink-primary">Google Drive (BYOC)</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted">
+                        Escopo mínimo <code>drive.file</code> · sem servidor central.
+                      </div>
                     </div>
+                    <button
+                      onClick={onToggleSync}
+                      className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
+                      {syncState === 'offline' ? 'Status: Offline' : syncState === 'syncing' ? 'Sincronizando...' : 'Em dia'}
+                    </button>
                   </div>
-                  <button
-                    onClick={onToggleSync}
-                    className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                    {syncState === 'offline' ? 'Conectar / Sync' : syncState === 'syncing' ? 'Sincronizando...' : 'Em dia'}
-                  </button>
+
+                  {isTauriRuntime() && (
+                    <div className="space-y-2.5 border-t border-surface-border pt-3 text-[11px]">
+                      <div className="flex items-center justify-between text-ink-secondary">
+                        <span>Keyring seguro</span>
+                        <span className="font-medium text-ink-primary">
+                          {driveStatus?.keyring_backend ?? 'Detectando...'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-ink-secondary">
+                        <span>Conexão OAuth</span>
+                        <span
+                          className={`font-medium ${driveStatus?.connected ? 'text-accent' : 'text-ink-muted'}`}
+                        >
+                          {driveStatus?.connected ? 'Conectado' : 'Desconectado'}
+                        </span>
+                      </div>
+
+                      {!driveStatus?.connected ? (
+                        <div className="space-y-2 pt-1">
+                          <input
+                            type="text"
+                            value={clientIdInput}
+                            onChange={(e) => setClientIdInput(e.target.value)}
+                            placeholder="OAuth Client ID (.apps.googleusercontent.com)"
+                            className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <input
+                            type="password"
+                            value={clientSecretInput}
+                            onChange={(e) => setClientSecretInput(e.target.value)}
+                            placeholder="Client Secret (opcional para app Desktop)"
+                            className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <button
+                            disabled={driveBusy || !clientIdInput.trim()}
+                            onClick={() => void handleDriveConnect()}
+                            className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                          >
+                            {driveBusy ? 'Aguardando navegador...' : 'Conectar Google Drive'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex gap-2 pt-1">
+                          <button
+                            disabled={driveBusy}
+                            onClick={() => void handleEnsureLayout()}
+                            className="flex-1 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 font-medium text-ink-primary hover:bg-surface-hover disabled:opacity-50"
+                          >
+                            Preparar pastas
+                          </button>
+                          <button
+                            disabled={driveBusy}
+                            onClick={() => void handleDriveDisconnect()}
+                            className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 font-medium text-warn hover:opacity-90 disabled:opacity-50"
+                          >
+                            Desconectar
+                          </button>
+                        </div>
+                      )}
+
+                      {driveMsg && (
+                        <div className="rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-secondary">
+                          {driveMsg}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <ToggleRow

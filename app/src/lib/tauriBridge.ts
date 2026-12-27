@@ -30,7 +30,11 @@ export type CerneCommand =
   | 'vault_list'
   | 'vault_put_file'
   | 'vault_read_file'
-  | 'vault_delete_entry';
+  | 'vault_delete_entry'
+  | 'gdrive_status'
+  | 'gdrive_connect'
+  | 'gdrive_disconnect'
+  | 'gdrive_ensure_layout';
 
 interface TauriInternals {
   invoke<T>(cmd: CerneCommand, args?: Record<string, unknown>): Promise<T>;

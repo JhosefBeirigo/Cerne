@@ -7,6 +7,8 @@
 //! Nota arquitetural: `src-tauri` NÃO depende de `extractors` nem `epub-sanitize`
 //! (gate `cargo tree` da Seção 9.4).
 
+mod gdrive_sync;
+mod kwallet;
 mod vault_store;
 mod worker_client;
 
@@ -1587,6 +1589,10 @@ pub fn run() {
             vault_put_file,
             vault_read_file,
             vault_delete_entry,
+            gdrive_sync::gdrive_status,
+            gdrive_sync::gdrive_connect,
+            gdrive_sync::gdrive_disconnect,
+            gdrive_sync::gdrive_ensure_layout,
         ])
         .run(tauri::generate_context!())
     {
