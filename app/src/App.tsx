@@ -3,6 +3,7 @@ import {
   ChevronRight,
   CloudOff,
   FilePlus2,
+  FolderUp,
   LayoutGrid,
   List,
   RefreshCw,
@@ -862,12 +863,13 @@ export function App() {
     }
   };
 
-  const handleImportFiles = (fileList: FileList) => {
+  const handleImportFiles = (fileList: FileList | File[], explicitFolder?: FolderItem) => {
     const activeFolder =
       activeFilter.kind === 'folder'
         ? folders.find((f) => f.id === activeFilter.folderId)
         : undefined;
     const targetFolder =
+      explicitFolder ??
       (activeFolder && (activeFolder.zone === 'public' || vaultUnlocked) ? activeFolder : undefined) ??
       folders.find((f) => f.zone === 'public');
     if (!targetFolder) {
@@ -1491,6 +1493,80 @@ export function App() {
               <Sparkles className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Organizar</span>
             </button>
+            <label
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-surface-border px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              title="Importar pasta com todos os arquivos dentro"
+            >
+              <FolderUp className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pasta</span>
+              <input
+                type="file"
+                multiple
+                {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                className="hidden"
+                onChange={(e) => {
+                  const raw = e.target.files;
+                  if (raw?.length) {
+                    const supportedExts = [
+                      '.pdf',
+                      '.epub',
+                      '.docx',
+                      '.odt',
+                      '.xlsx',
+                      '.ods',
+                      '.xls',
+                      '.html',
+                      '.xhtml',
+                      '.htm',
+                      '.md',
+                      '.txt',
+                    ];
+                    const filtered = Array.from(raw).filter((f) => {
+                      const lower = f.name.toLowerCase();
+                      return supportedExts.some((ext) => lower.endsWith(ext));
+                    });
+                    if (filtered.length === 0) {
+                      showToast('Nenhum arquivo suportado encontrado na pasta');
+                    } else {
+                      const rel = (filtered[0] as File & { webkitRelativePath?: string })
+                        .webkitRelativePath;
+                      const rootName = rel?.split('/')[0]?.trim();
+                      if (rootName && isTauriRuntime()) {
+                        void (async () => {
+                          const existing = folders.find(
+                            (f) =>
+                              f.zone === 'public' &&
+                              f.name.toLowerCase() === rootName.toLowerCase(),
+                          );
+                          if (existing) {
+                            handleImportFiles(filtered, existing);
+                            return;
+                          }
+                          try {
+                            const created = await invokeCommand<{ id: string; name: string }>(
+                              'create_folder',
+                              { name: rootName },
+                            );
+                            const folderObj: FolderItem = {
+                              id: created.id,
+                              name: created.name,
+                              zone: 'public',
+                            };
+                            setFolders((prev) => [...prev, folderObj]);
+                            handleImportFiles(filtered, folderObj);
+                          } catch {
+                            handleImportFiles(filtered);
+                          }
+                        })();
+                      } else {
+                        handleImportFiles(filtered);
+                      }
+                    }
+                  }
+                  e.target.value = '';
+                }}
+              />
+            </label>
             <label
               className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
               title="Importar arquivo"
