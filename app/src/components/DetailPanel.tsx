@@ -12,6 +12,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
 import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
+import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import {
   extractSmartDocSummary,
   fetchBookMetadataOnline,
@@ -48,16 +49,46 @@ export function DetailPanel({
 
   useEffect(() => {
     setMetaMsg(null);
+    let cancelled = false;
+    const key = `meta.${document.id}`;
+    if (isTauriRuntime()) {
+      void invokeCommand<string | null>('get_setting', { key })
+        .then((saved) => {
+          if (cancelled) return;
+          if (saved) {
+            try {
+              setOnlineMeta(JSON.parse(saved) as OnlineBookMetadata);
+              return;
+            } catch {
+              // ignore corrupted JSON
+            }
+          }
+          // Migra eventual cache antigo do localStorage para o SQLite.
+          try {
+            const legacy = localStorage.getItem(`cerne.meta.${document.id}`);
+            if (legacy) {
+              setOnlineMeta(JSON.parse(legacy) as OnlineBookMetadata);
+              void invokeCommand('set_setting', { key, value: legacy }).catch(() => {});
+              return;
+            }
+          } catch {
+            // ignore
+          }
+          setOnlineMeta(null);
+        })
+        .catch(() => {
+          if (!cancelled) setOnlineMeta(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     try {
       const saved = localStorage.getItem(`cerne.meta.${document.id}`);
-      if (saved) {
-        setOnlineMeta(JSON.parse(saved) as OnlineBookMetadata);
-        return;
-      }
+      setOnlineMeta(saved ? (JSON.parse(saved) as OnlineBookMetadata) : null);
     } catch {
-      // ignore
+      setOnlineMeta(null);
     }
-    setOnlineMeta(null);
   }, [document.id]);
 
   const smartSummary = useMemo(
@@ -75,10 +106,17 @@ export function DetailPanel({
         return;
       }
       setOnlineMeta(result);
-      try {
-        localStorage.setItem(`cerne.meta.${document.id}`, JSON.stringify(result));
-      } catch {
-        // ignore quota
+      const serialized = JSON.stringify(result);
+      if (isTauriRuntime()) {
+        void invokeCommand('set_setting', { key: `meta.${document.id}`, value: serialized }).catch(
+          () => {},
+        );
+      } else {
+        try {
+          localStorage.setItem(`cerne.meta.${document.id}`, serialized);
+        } catch {
+          // ignore quota
+        }
       }
       if (result.coverUrl && !effectiveCover) {
         const dataUrl = await fetchCoverAsDataUrl(result.coverUrl);

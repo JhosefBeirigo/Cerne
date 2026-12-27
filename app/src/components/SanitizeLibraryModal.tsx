@@ -183,10 +183,17 @@ export function SanitizeLibraryModal({
             nextMap.set(doc.id, full);
             found += 1;
           }
-          try {
-            localStorage.setItem(`cerne.meta.${doc.id}`, JSON.stringify(meta));
-          } catch {
-            // ignore
+          const serialized = JSON.stringify(meta);
+          if (isTauriRuntime()) {
+            void invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized }).catch(
+              () => {},
+            );
+          } else {
+            try {
+              localStorage.setItem(`cerne.meta.${doc.id}`, serialized);
+            } catch {
+              // ignore
+            }
           }
         }
       } catch {

@@ -1333,7 +1333,7 @@ fn remove_duplicates(
 }
 
 fn is_allowed_ui_setting_key(key: &str) -> bool {
-    key.starts_with("ui.") || key.starts_with("reader.")
+    key.starts_with("ui.") || key.starts_with("reader.") || key.starts_with("meta.")
 }
 
 #[derive(Debug, Clone, Serialize)]
