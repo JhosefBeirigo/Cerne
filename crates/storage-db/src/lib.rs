@@ -10,7 +10,9 @@ use core_domain::validate_logical_path;
 use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 pub mod library;
+pub mod sync_store;
 pub use library::{FileRecord, FolderRecord, NewLocalFile};
+pub use sync_store::OutboxItem;
 
 /// Versão atual do schema (`PRAGMA user_version`).
 pub const SCHEMA_VERSION: u32 = 1;

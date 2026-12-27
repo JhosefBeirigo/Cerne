@@ -60,9 +60,18 @@ fn is_safe_worker_binary(p: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if meta.permissions().mode() & 0o022 != 0 {
             return false;
+        }
+        let bin_uid = meta.uid();
+        if bin_uid != 0 {
+            let self_uid = std::fs::symlink_metadata("/proc/self")
+                .map(|m| m.uid())
+                .unwrap_or(u32::MAX);
+            if bin_uid != self_uid {
+                return false;
+            }
         }
     }
     true
@@ -225,7 +234,6 @@ pub fn extract_file_isolated(
 }
 
 /// Sanitiza HTML/XHTML de capítulos EPUB no processo isolado.
-#[allow(dead_code)]
 pub fn sanitize_html_isolated(html: &str) -> Result<String, String> {
     match run_single_request(&WorkerReq::SanitizeHtml { html })? {
         WorkerResp::Sanitized { output } => Ok(output),

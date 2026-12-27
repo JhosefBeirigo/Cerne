@@ -20,6 +20,7 @@ export type CerneCommand =
   | 'trash_document'
   | 'restore_document'
   | 'delete_document'
+  | 'sanitize_epub_chapter'
   | 'get_setting'
   | 'set_setting'
   | 'vault_status'

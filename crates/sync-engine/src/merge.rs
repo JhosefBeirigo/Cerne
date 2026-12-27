@@ -149,43 +149,24 @@ fn build_ancestry_graph(versions: &[&CatalogEntry]) -> BTreeMap<[u8; 16], BTreeS
     edges
 }
 
-/// Constrói `history` seguindo **apenas** ancestrais alcançáveis a partir de `head` (sem misturar ramos concorrentes).
-/// Primeiro preserva a cadeia da versão escolhida (com desempate determinístico), depois expande via BFS no grafo.
+/// Preserva a cadeia causal `preferred_chain` a partir de `head` sem concatenar
+/// nós de ramos concorrentes via BFS (evita fabricar arestas causais falsas `1 -> 4`
+/// quando `build_ancestry_graph` relê `history` como uma cadeia linear em merges futuros).
 fn ancestry_history(
     head: [u8; 16],
     preferred_chain: &[[u8; 16]],
-    edges: &BTreeMap<[u8; 16], BTreeSet<[u8; 16]>>,
+    _edges: &BTreeMap<[u8; 16], BTreeSet<[u8; 16]>>,
 ) -> Vec<[u8; 16]> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut queue = VecDeque::new();
     seen.insert(head);
-    queue.push_back(head);
 
     for &h in preferred_chain {
         if out.len() >= MAX_HISTORY_LEN {
-            return out;
+            break;
         }
         if seen.insert(h) {
             out.push(h);
-            queue.push_back(h);
-        }
-    }
-
-    while let Some(cur) = queue.pop_front() {
-        if out.len() >= MAX_HISTORY_LEN {
-            break;
-        }
-        if let Some(parents) = edges.get(&cur) {
-            for &p in parents {
-                if seen.insert(p) {
-                    out.push(p);
-                    queue.push_back(p);
-                    if out.len() >= MAX_HISTORY_LEN {
-                        break;
-                    }
-                }
-            }
         }
     }
     out

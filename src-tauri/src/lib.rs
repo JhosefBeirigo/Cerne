@@ -1130,6 +1130,16 @@ fn is_allowed_ui_setting_key(key: &str) -> bool {
 }
 
 #[tauri::command]
+async fn sanitize_epub_chapter(html: String) -> Result<String, String> {
+    if html.len() > 8 * 1024 * 1024 {
+        return Err("capítulo EPUB excede o tamanho máximo permitido".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || worker_client::sanitize_html_isolated(&html))
+        .await
+        .map_err(|_| "falha na tarefa de sanitização EPUB".to_string())?
+}
+
+#[tauri::command]
 fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
     if !is_allowed_ui_setting_key(&key) {
         return Err("chave de configuração não permitida".to_string());
@@ -1628,6 +1638,7 @@ pub fn run() {
             trash_document,
             restore_document,
             delete_document,
+            sanitize_epub_chapter,
             get_setting,
             set_setting,
             vault_status,
