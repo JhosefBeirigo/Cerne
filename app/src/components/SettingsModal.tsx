@@ -145,6 +145,30 @@ export function SettingsModal({
     }
   };
 
+  const handleSyncNow = async () => {
+    setDriveBusy(true);
+    setDriveMsg(null);
+    try {
+      const report = await invokeCommand<{
+        pulled_changes: number;
+        cursor_reset: boolean;
+        root_folder_id: string;
+      }>('gdrive_sync_now');
+      setDriveStatus((prev) =>
+        prev ? { ...prev, root_folder_id: report.root_folder_id } : null,
+      );
+      setDriveMsg(
+        report.cursor_reset
+          ? 'Cursor expirado reiniciado no Google Drive.'
+          : `Sincronizado (${report.pulled_changes} alteração(ões) detectada(s)).`,
+      );
+    } catch (err) {
+      setDriveMsg(typeof err === 'string' ? err : 'Falha ao sincronizar com o Drive.');
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
   const handleEnsureLayout = async () => {
     setDriveBusy(true);
     setDriveMsg(null);
@@ -367,13 +391,20 @@ export function SettingsModal({
                           </button>
                         </div>
                       ) : (
-                        <div className="flex gap-2 pt-1">
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            disabled={driveBusy}
+                            onClick={() => void handleSyncNow()}
+                            className="flex-1 rounded-lg bg-accent px-2.5 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                          >
+                            {driveBusy ? 'Sincronizando...' : 'Sincronizar agora'}
+                          </button>
                           <button
                             disabled={driveBusy}
                             onClick={() => void handleEnsureLayout()}
-                            className="flex-1 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 font-medium text-ink-primary hover:bg-surface-hover disabled:opacity-50"
+                            className="rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 font-medium text-ink-primary hover:bg-surface-hover disabled:opacity-50"
                           >
-                            Preparar pastas
+                            Pastas
                           </button>
                           <button
                             disabled={driveBusy}

@@ -517,6 +517,34 @@ export function App() {
     showToast('Cofre E2EE trancado');
   };
 
+  // Sincroniza auto-lock por inatividade do backend (5 min) limpando a RAM do React.
+  useEffect(() => {
+    if (!vaultUnlocked || !isTauriRuntime()) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void invokeCommand<{ has_header: boolean; unlocked: boolean }>('vault_status')
+        .then((status) => {
+          if (cancelled || status.unlocked) return;
+          setDocuments((prev) => prev.filter((d) => d.zone !== 'vault'));
+          setFolders((prev) => prev.filter((f) => f.zone !== 'vault'));
+          previewBuffersRef.current.clear();
+          setVaultUnlocked(false);
+          setNewNoteOpen(false);
+          setReaderDocId(null);
+          setConflictDocId(null);
+          setContextMenu(null);
+          setSelectedId(null);
+          setUndoSnapshot(null);
+          showToast('Cofre E2EE trancado automaticamente por inatividade');
+        })
+        .catch(() => {});
+    }, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [vaultUnlocked, showToast]);
+
   const handleOpenVaultAction = () => {
     if (!hasVaultHeader) {
       setVaultSetupOpen(true);

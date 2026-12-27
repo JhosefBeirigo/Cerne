@@ -34,7 +34,8 @@ export type CerneCommand =
   | 'gdrive_status'
   | 'gdrive_connect'
   | 'gdrive_disconnect'
-  | 'gdrive_ensure_layout';
+  | 'gdrive_ensure_layout'
+  | 'gdrive_sync_now';
 
 interface TauriInternals {
   invoke<T>(cmd: CerneCommand, args?: Record<string, unknown>): Promise<T>;

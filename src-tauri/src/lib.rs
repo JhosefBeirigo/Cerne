@@ -37,6 +37,7 @@ const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
 const MAX_COVER_DATA_URL_BYTES: usize = 6 * 1024 * 1024; // 6 MiB base64 (~4.5 MiB imagem)
 const MAX_PASSWORD_BYTES: usize = 1024;
 const MIN_PASSWORD_CHARS: usize = 10;
+const VAULT_AUTO_LOCK_MS: i64 = 5 * 60 * 1000; // 5 min de inatividade
 
 struct UnlockedVault {
     dek: Dek,
@@ -45,6 +46,33 @@ struct UnlockedVault {
     _rkw: Rkw,
     _header: VaultHeader,
     state: VaultStateV1,
+    last_activity_ms: i64,
+}
+
+impl UnlockedVault {
+    fn is_idle_expired(&self, now: i64) -> bool {
+        now.saturating_sub(self.last_activity_ms) >= VAULT_AUTO_LOCK_MS
+    }
+
+    fn touch(&mut self, now: i64) {
+        self.last_activity_ms = now;
+    }
+}
+
+fn active_vault_mut(guard: &mut VaultSlot) -> Result<&mut UnlockedVault, String> {
+    let now = now_ms();
+    let expired = guard.session.as_ref().is_some_and(|s| s.is_idle_expired(now));
+    if expired {
+        guard.epoch = guard.epoch.wrapping_add(1);
+        guard.session = None;
+        return Err("Cofre E2EE trancado automaticamente por inatividade".to_string());
+    }
+    let session = guard
+        .session
+        .as_mut()
+        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    session.touch(now);
+    Ok(session)
 }
 
 struct VaultSlot {
@@ -1106,12 +1134,17 @@ fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result
 
 #[tauri::command]
 fn vault_status(state: State<'_, AppState>) -> Result<VaultStatus, String> {
-    let unlocked = state
+    let mut guard = state
         .vault
         .lock()
-        .map_err(|_| "erro de lock no cofre".to_string())?
-        .session
-        .is_some();
+        .map_err(|_| "erro de lock no cofre".to_string())?;
+    let now = now_ms();
+    if guard.session.as_ref().is_some_and(|s| s.is_idle_expired(now)) {
+        guard.epoch = guard.epoch.wrapping_add(1);
+        guard.session = None;
+    }
+    let unlocked = guard.session.is_some();
+    drop(guard);
     let has_header = fs::symlink_metadata(header_cache_path(&state.data_dir))
         .is_ok_and(|m| m.is_file())
         && fs::symlink_metadata(state_file_path(&state.data_dir)).is_ok_and(|m| m.is_file());
@@ -1215,6 +1248,7 @@ async fn vault_setup(state: State<'_, AppState>, password: String) -> Result<Str
         _rkw: rkw,
         _header: header,
         state: loaded_state,
+        last_activity_ms: now_ms(),
     });
     Ok(rk_display.as_str().to_string())
 }
@@ -1264,6 +1298,7 @@ fn finalize_unlock(
         _rkw: rkw,
         _header: header,
         state: vstate,
+        last_activity_ms: now_ms(),
     });
     Ok(())
 }
@@ -1408,14 +1443,11 @@ fn entry_to_vault_doc(data_dir: &Path, entry: &sync_engine::CatalogEntry) -> (Fo
 
 #[tauri::command]
 fn vault_list(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
-    let guard = state
+    let mut guard = state
         .vault
         .lock()
         .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = guard
-        .session
-        .as_ref()
-        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let session = active_vault_mut(&mut guard)?;
     let catalog = vault_store::load_local_catalog(
         &state.data_dir,
         &session.dek,
@@ -1456,10 +1488,7 @@ fn vault_put_file(
         .vault
         .lock()
         .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = guard
-        .session
-        .as_mut()
-        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let session = active_vault_mut(&mut guard)?;
     let entry = vault_store::upsert_vault_entry(
         &state.data_dir,
         &session.dek,
@@ -1480,14 +1509,11 @@ fn vault_read_file(
     entry_id: String,
 ) -> Result<tauri::ipc::Response, String> {
     let target_uuid = vault_store::parse_hex16(&entry_id)?;
-    let guard = state
+    let mut guard = state
         .vault
         .lock()
         .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = guard
-        .session
-        .as_ref()
-        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let session = active_vault_mut(&mut guard)?;
     let catalog = vault_store::load_local_catalog(
         &state.data_dir,
         &session.dek,
@@ -1509,10 +1535,7 @@ fn vault_delete_entry(state: State<'_, AppState>, entry_id: String) -> Result<()
         .vault
         .lock()
         .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = guard
-        .session
-        .as_mut()
-        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let session = active_vault_mut(&mut guard)?;
     vault_store::delete_vault_entry(
         &state.data_dir,
         &session.dek,
@@ -1595,6 +1618,7 @@ pub fn run() {
             gdrive_sync::gdrive_connect,
             gdrive_sync::gdrive_disconnect,
             gdrive_sync::gdrive_ensure_layout,
+            gdrive_sync::gdrive_sync_now,
         ])
         .run(tauri::generate_context!())
     {
