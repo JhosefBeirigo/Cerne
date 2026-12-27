@@ -26,7 +26,11 @@ export type CerneCommand =
   | 'vault_setup'
   | 'vault_unlock_password'
   | 'vault_unlock_recovery'
-  | 'vault_lock';
+  | 'vault_lock'
+  | 'vault_list'
+  | 'vault_put_file'
+  | 'vault_read_file'
+  | 'vault_delete_entry';
 
 interface TauriInternals {
   invoke<T>(cmd: CerneCommand, args?: Record<string, unknown>): Promise<T>;

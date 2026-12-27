@@ -462,6 +462,35 @@ export function App() {
     }
   }, [activeFilter, folders]);
 
+  const hydrateVault = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const vsnap = await invokeCommand<BackendLibrarySnapshot>('vault_list');
+      setFolders((prev) => [...prev.filter((f) => f.zone !== 'vault'), ...vsnap.folders]);
+      setDocuments((prev) => [
+        ...prev.filter((d) => d.zone !== 'vault'),
+        ...vsnap.documents.map((d) => ({
+          id: d.id,
+          zone: 'vault' as const,
+          title: d.title,
+          logicalPath: d.logical_path,
+          folder: d.folder,
+          format: d.format,
+          sizeBytes: d.size_bytes,
+          updatedAt: 'Cifrado',
+          readingPercent: 0,
+          downloaded: true,
+          excerpt: '',
+        })),
+      ]);
+      if (vsnap.folders[0]) {
+        setActiveFilter({ kind: 'folder', folderId: vsnap.folders[0].id });
+      }
+    } catch {
+      showToast('Não foi possível carregar o catálogo cifrado do Cofre');
+    }
+  }, [showToast]);
+
   const handleLockVault = () => {
     if (isTauriRuntime()) {
       void invokeCommand('vault_lock').catch(() => {});
@@ -623,6 +652,16 @@ export function App() {
   const handleDeleteDocument = (docId: string) => {
     const doc = documents.find((d) => d.id === docId);
     if (!doc) return;
+    if (isTauriRuntime() && doc.zone === 'vault') {
+      void invokeCommand('vault_delete_entry', { entryId: docId })
+        .then(() => {
+          setDocuments((prev) => prev.filter((d) => d.id !== docId));
+          if (selectedId === docId) setSelectedId(null);
+          showToast(`"${doc.title}" removido do Cofre E2EE`);
+        })
+        .catch(() => showToast('Não foi possível remover o item do Cofre'));
+      return;
+    }
     if (doc.deletedAt) {
       // Exclusão permanente a partir da Lixeira.
       const finishPurge = () => {
@@ -833,6 +872,54 @@ export function App() {
       return;
     }
 
+    if (isTauriRuntime() && targetFolder.zone === 'vault') {
+      void (async () => {
+        const added: LibraryDocument[] = [];
+        let failed = 0;
+        for (const file of filesArr) {
+          if (file.size > 64 * 1024 * 1024) {
+            failed++;
+            continue;
+          }
+          try {
+            const buf = await file.arrayBuffer();
+            const created = await invokeCommand<BackendLibrarySnapshot['documents'][number]>(
+              'vault_put_file',
+              {
+                logicalPath: `${targetFolder.name}/${file.name}`,
+                bytes: Array.from(new Uint8Array(buf)),
+              },
+            );
+            added.push({
+              id: created.id,
+              zone: 'vault',
+              title: created.title,
+              logicalPath: created.logical_path,
+              folder: created.folder,
+              format: created.format,
+              sizeBytes: created.size_bytes,
+              updatedAt: 'Cifrado',
+              readingPercent: 0,
+              downloaded: true,
+              excerpt: '',
+            });
+          } catch {
+            failed++;
+          }
+        }
+        if (added.length > 0) {
+          setDocuments((prev) => [...added, ...prev]);
+          setSelectedId(added[0].id);
+        }
+        showToast(
+          failed > 0
+            ? `${added.length} cifrado(s) no Cofre; ${failed} falharam`
+            : `${added.length} arquivo(s) cifrado(s) no Cofre E2EE`,
+        );
+      })();
+      return;
+    }
+
     const imported: LibraryDocument[] = filesArr.map((file, idx) => {
       const format = formatFromFilename(file.name);
       const title = file.name.replace(/\.[^.]+$/, '');
@@ -895,6 +982,44 @@ export function App() {
         return true;
       } catch {
         showToast('Não foi possível salvar a nota');
+        return false;
+      }
+    }
+
+    if (isTauriRuntime() && payload.zone === 'vault') {
+      const folderName = folders.find((f) => f.id === payload.folderId)?.name ?? 'Cofre';
+      const filename = payload.title.toLowerCase().endsWith('.md')
+        ? payload.title
+        : `${payload.title}.md`;
+      try {
+        const bytes = Array.from(new TextEncoder().encode(payload.content));
+        const created = await invokeCommand<BackendLibrarySnapshot['documents'][number]>(
+          'vault_put_file',
+          {
+            logicalPath: `${folderName}/${filename}`,
+            bytes,
+          },
+        );
+        const newDoc: LibraryDocument = {
+          id: created.id,
+          zone: 'vault',
+          title: created.title,
+          logicalPath: created.logical_path,
+          folder: created.folder,
+          format: created.format,
+          sizeBytes: created.size_bytes,
+          updatedAt: 'Cifrado',
+          readingPercent: 0,
+          downloaded: true,
+          excerpt: payload.content,
+        };
+        setDocuments((prev) => [newDoc, ...prev]);
+        setActiveFilter({ kind: 'folder', folderId: created.folder });
+        setSelectedId(newDoc.id);
+        showToast(`Nota "${newDoc.title}" cifrada no Cofre E2EE`);
+        return true;
+      } catch {
+        showToast('Não foi possível cifrar a nota no Cofre');
         return false;
       }
     }
@@ -1050,15 +1175,27 @@ export function App() {
   const handleUpdateContent = useCallback(
     (id: string, content: string) => {
       const sizeBytes = new Blob([content]).size;
+      let targetDoc: LibraryDocument | undefined;
       setDocuments((prev) =>
-        prev.map((d) =>
-          d.id === id ? { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' } : d,
-        ),
+        prev.map((d) => {
+          if (d.id !== id) return d;
+          targetDoc = d;
+          return { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' };
+        }),
       );
       if (isTauriRuntime()) {
-        void invokeCommand('update_note', { fileId: id, content }).catch(() =>
-          showToast('Não foi possível salvar a edição no banco'),
-        );
+        if (targetDoc?.zone === 'vault') {
+          const bytes = Array.from(new TextEncoder().encode(content));
+          void invokeCommand('vault_put_file', {
+            logicalPath: targetDoc.logicalPath,
+            bytes,
+            entryId: id,
+          }).catch(() => showToast('Não foi possível salvar a nota cifrada no Cofre'));
+        } else {
+          void invokeCommand('update_note', { fileId: id, content }).catch(() =>
+            showToast('Não foi possível salvar a edição no banco'),
+          );
+        }
       }
     },
     [showToast],
@@ -1435,9 +1572,13 @@ export function App() {
         onUnlock={() => {
           setVaultUnlocked(true);
           setVaultModalOpen(false);
-          const firstVaultFolder = folders.find((f) => f.zone === 'vault');
-          if (firstVaultFolder) {
-            setActiveFilter({ kind: 'folder', folderId: firstVaultFolder.id });
+          if (isTauriRuntime()) {
+            void hydrateVault();
+          } else {
+            const firstVaultFolder = folders.find((f) => f.zone === 'vault');
+            if (firstVaultFolder) {
+              setActiveFilter({ kind: 'folder', folderId: firstVaultFolder.id });
+            }
           }
           showToast('Cofre E2EE destrancado');
         }}
@@ -1451,6 +1592,9 @@ export function App() {
           setHasVaultHeader(true);
           setVaultUnlocked(true);
           setVaultSetupOpen(false);
+          if (isTauriRuntime()) {
+            void hydrateVault();
+          }
           showToast('Cofre E2EE criado e destrancado');
         }}
       />

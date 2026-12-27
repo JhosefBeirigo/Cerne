@@ -7,6 +7,7 @@
 //! Nota arquitetural: `src-tauri` NÃO depende de `extractors` nem `epub-sanitize`
 //! (gate `cargo tree` da Seção 9.4).
 
+mod vault_store;
 mod worker_client;
 
 use std::fs::{self, OpenOptions};
@@ -36,12 +37,12 @@ const MAX_PASSWORD_BYTES: usize = 1024;
 const MIN_PASSWORD_CHARS: usize = 10;
 
 struct UnlockedVault {
-    _dek: Dek,
-    _name_key: NameKey,
-    _state_key: StateKey,
+    dek: Dek,
+    name_key: NameKey,
+    state_key: StateKey,
     _rkw: Rkw,
     _header: VaultHeader,
-    _state: VaultStateV1,
+    state: VaultStateV1,
 }
 
 struct VaultSlot {
@@ -1201,12 +1202,12 @@ async fn vault_setup(state: State<'_, AppState>, password: String) -> Result<Str
         .map_err(|_| "erro de lock no cofre".to_string())?;
     guard.epoch = guard.epoch.wrapping_add(1);
     guard.session = Some(UnlockedVault {
-        _dek: dek,
-        _name_key: name_key,
-        _state_key: state_key,
+        dek,
+        name_key,
+        state_key,
         _rkw: rkw,
         _header: header,
-        _state: loaded_state,
+        state: loaded_state,
     });
     Ok(rk_display.as_str().to_string())
 }
@@ -1250,12 +1251,12 @@ fn finalize_unlock(
         return Err("desbloqueio cancelado porque o Cofre foi trancado".to_string());
     }
     guard.session = Some(UnlockedVault {
-        _dek: dek,
-        _name_key: name_key,
-        _state_key: state_key,
+        dek,
+        name_key,
+        state_key,
         _rkw: rkw,
         _header: header,
-        _state: vstate,
+        state: vstate,
     });
     Ok(())
 }
@@ -1355,6 +1356,166 @@ fn vault_lock(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn vault_folder_id_for_name(folder_name: &str) -> String {
+    let digest = blake3::hash(folder_name.as_bytes());
+    let hex: String = digest.as_bytes()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("vfld-{hex}")
+}
+
+fn entry_to_vault_doc(data_dir: &Path, entry: &sync_engine::CatalogEntry) -> (FolderDto, DocumentDto) {
+    let (folder_name, filename) = match entry.logical_path.split_once('/') {
+        Some((dir, rest)) => (dir, rest.rsplit('/').next().unwrap_or(rest)),
+        None => ("Cofre", entry.logical_path.as_str()),
+    };
+    let folder_id = vault_folder_id_for_name(folder_name);
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_else(|| "txt".to_string());
+    let doc = DocumentDto {
+        id: vault_store::hex16(&entry.entry_uuid),
+        zone: "vault",
+        title: display_title_from_filename(filename),
+        logical_path: entry.logical_path.clone(),
+        folder: folder_id.clone(),
+        format: ext_to_format(&ext),
+        size_bytes: vault_store::blob_ciphertext_size(data_dir, &entry.head_blob_uuid),
+        reading_percent: 0.0,
+        current_page: None,
+        total_pages: None,
+        downloaded: true,
+        excerpt: String::new(),
+        cover_url: None,
+        deleted_at: None,
+    };
+    let folder = FolderDto {
+        id: folder_id,
+        name: folder_name.to_string(),
+        zone: "vault",
+    };
+    (folder, doc)
+}
+
+#[tauri::command]
+fn vault_list(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "erro de lock no cofre".to_string())?;
+    let session = guard
+        .session
+        .as_ref()
+        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let catalog = vault_store::load_local_catalog(
+        &state.data_dir,
+        &session.dek,
+        &session.name_key,
+        &session.state,
+    )?;
+
+    let mut folders: Vec<FolderDto> = Vec::new();
+    let mut documents: Vec<DocumentDto> = Vec::new();
+    for entry in catalog.entries.iter().filter(|e| e.deleted.is_none()) {
+        let (folder, doc) = entry_to_vault_doc(&state.data_dir, entry);
+        if !folders.iter().any(|f| f.id == folder.id) {
+            folders.push(folder);
+        }
+        documents.push(doc);
+    }
+    if folders.is_empty() {
+        folders.push(FolderDto {
+            id: vault_folder_id_for_name("Cofre"),
+            name: "Cofre".to_string(),
+            zone: "vault",
+        });
+    }
+    Ok(LibrarySnapshot { folders, documents })
+}
+
+#[tauri::command]
+fn vault_put_file(
+    state: State<'_, AppState>,
+    logical_path: String,
+    bytes: Vec<u8>,
+    entry_id: Option<String>,
+) -> Result<DocumentDto, String> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err("arquivo do Cofre excede 64 MiB".to_string());
+    }
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "erro de lock no cofre".to_string())?;
+    let session = guard
+        .session
+        .as_mut()
+        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let entry = vault_store::upsert_vault_entry(
+        &state.data_dir,
+        &session.dek,
+        &session.name_key,
+        &session.state_key,
+        &mut session.state,
+        entry_id.as_deref(),
+        &logical_path,
+        &bytes,
+    )?;
+    let (_, doc) = entry_to_vault_doc(&state.data_dir, &entry);
+    Ok(doc)
+}
+
+#[tauri::command]
+fn vault_read_file(
+    state: State<'_, AppState>,
+    entry_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let target_uuid = vault_store::parse_hex16(&entry_id)?;
+    let guard = state
+        .vault
+        .lock()
+        .map_err(|_| "erro de lock no cofre".to_string())?;
+    let session = guard
+        .session
+        .as_ref()
+        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    let catalog = vault_store::load_local_catalog(
+        &state.data_dir,
+        &session.dek,
+        &session.name_key,
+        &session.state,
+    )?;
+    let entry = catalog
+        .entries
+        .iter()
+        .find(|e| e.entry_uuid == target_uuid && e.deleted.is_none())
+        .ok_or_else(|| "arquivo do Cofre não encontrado".to_string())?;
+    let plain = vault_store::read_vault_blob(&state.data_dir, &session.dek, entry.head_blob_uuid)?;
+    Ok(tauri::ipc::Response::new(plain.as_slice().to_vec()))
+}
+
+#[tauri::command]
+fn vault_delete_entry(state: State<'_, AppState>, entry_id: String) -> Result<(), String> {
+    let mut guard = state
+        .vault
+        .lock()
+        .map_err(|_| "erro de lock no cofre".to_string())?;
+    let session = guard
+        .session
+        .as_mut()
+        .ok_or_else(|| "Cofre E2EE está trancado".to_string())?;
+    vault_store::delete_vault_entry(
+        &state.data_dir,
+        &session.dek,
+        &session.name_key,
+        &session.state_key,
+        &mut session.state,
+        &entry_id,
+    )
+}
+
 pub fn run() {
     harden_linux_process();
 
@@ -1418,6 +1579,10 @@ pub fn run() {
             vault_unlock_password,
             vault_unlock_recovery,
             vault_lock,
+            vault_list,
+            vault_put_file,
+            vault_read_file,
+            vault_delete_entry,
         ])
         .run(tauri::generate_context!())
     {

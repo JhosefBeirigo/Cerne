@@ -379,6 +379,7 @@ dependencies = [
  "sha2",
  "storage-db",
  "subtle",
+ "sync-engine",
  "tauri",
  "tauri-build",
  "vault-crypto",

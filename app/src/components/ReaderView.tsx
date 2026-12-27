@@ -199,16 +199,28 @@ export function ReaderView({
     setCurrentPage(initialPage);
     setMode('read');
     setChromeVisible(true);
-    if (isTauriRuntime() && isEditable && document.zone === 'public') {
+    if (isTauriRuntime() && isEditable) {
       let cancelled = false;
-      void invokeCommand<string>('read_note_content', { fileId: document.id })
-        .then((text) => {
-          if (!cancelled) {
-            setFullContent(text);
-            setDraft(text);
-          }
-        })
-        .catch(() => {});
+      if (document.zone === 'public') {
+        void invokeCommand<string>('read_note_content', { fileId: document.id })
+          .then((text) => {
+            if (!cancelled) {
+              setFullContent(text);
+              setDraft(text);
+            }
+          })
+          .catch(() => {});
+      } else {
+        void invokeCommand<ArrayBuffer>('vault_read_file', { entryId: document.id })
+          .then((buf) => {
+            if (!cancelled) {
+              const text = new TextDecoder().decode(new Uint8Array(buf));
+              setFullContent(text);
+              setDraft(text);
+            }
+          })
+          .catch(() => {});
+      }
       return () => {
         cancelled = true;
       };
