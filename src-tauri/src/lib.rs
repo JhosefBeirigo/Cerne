@@ -626,8 +626,13 @@ fn delete_folder(state: State<'_, AppState>, folder_id: String) -> Result<(), St
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    db.soft_delete_user_folder(&folder_id, now_ms())
+    let now = now_ms();
+    let deleted_ids = db
+        .soft_delete_user_folder(&folder_id, now)
         .map_err(|_| "não foi possível excluir a pasta".to_string())?;
+    for id in deleted_ids {
+        let _ = db.enqueue_outbox_file("TRASH", &id, None, now);
+    }
     Ok(())
 }
 
@@ -1536,7 +1541,7 @@ async fn import_folder_dialog(
             if !clean_name.is_empty() {
                 if let (Ok(bytes), Ok(id)) = (
                     read_file_bounded(&src_path, MAX_IMPORT_BYTES),
-                    random_hex_id(8),
+                    random_hex_id(16),
                 ) {
                     let doc_id = format!("doc-{id}");
                     let relative_path = format!("{}/{}", folder_for_task.logical_path, clean_name);
@@ -1647,8 +1652,9 @@ async fn extract_pdf_cover_native(
             if !Path::new("/usr/bin/pdftoppm").is_file() {
                 return Ok(None);
             }
-            let tmp_prefix = cover_path.with_extension("tmp_cov");
-            let status = std::process::Command::new("/usr/bin/pdftoppm")
+            let nonce = random_hex_id(6).unwrap_or_else(|_| "0".to_string());
+            let tmp_prefix = cover_path.with_extension(format!("tmp_cov_{nonce}"));
+            let mut child = match std::process::Command::new("/usr/bin/pdftoppm")
                 .args([
                     "-png",
                     "-f",
@@ -1663,9 +1669,27 @@ async fn extract_pdf_cover_native(
                 .arg(&tmp_prefix)
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status();
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(_) => return Ok(None),
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(s)) => break Some(s),
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    _ => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                }
+            };
             let generated_png = tmp_prefix.with_extension("png");
-            if !matches!(status, Ok(s) if s.success()) || !generated_png.is_file() {
+            if !matches!(status, Some(s) if s.success()) || !generated_png.is_file() {
                 let _ = fs::remove_file(&generated_png);
                 return Ok(None);
             }

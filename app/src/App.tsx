@@ -1508,7 +1508,7 @@ export function App() {
   const handleUpdateContent = useCallback(
     (id: string, content: string) => {
       const sizeBytes = new Blob([content]).size;
-      const targetDoc = documents.find((d) => d.id === id);
+      const targetDoc = documentsRef.current.find((d) => d.id === id);
       setDocuments((prev) =>
         prev.map((d) =>
           d.id === id ? { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' } : d,
@@ -1529,7 +1529,7 @@ export function App() {
         }
       }
     },
-    [documents, showToast],
+    [showToast],
   );
 
   const readerDoc = useMemo(
@@ -1698,27 +1698,31 @@ export function App() {
                         ...snap.folders,
                         ...prev.filter((f) => f.zone === 'vault'),
                       ]);
-                      setDocuments((prev) => [
-                        ...snap.documents.map((d) => ({
-                          id: d.id,
-                          zone: d.zone,
-                          title: d.title,
-                          logicalPath: d.logical_path,
-                          folder: d.folder,
-                          format: d.format,
-                          sizeBytes: d.size_bytes,
-                          updatedAt: 'Agora',
-                          readingPercent: d.reading_percent,
-                          currentPage: d.current_page ?? undefined,
-                          totalPages: d.total_pages ?? undefined,
-                          downloaded: d.downloaded,
-                          excerpt: d.excerpt,
-                          coverUrl: d.cover_url ?? undefined,
-                          hasCover: Boolean(d.has_cover || d.cover_url),
-                          deletedAt: d.deleted_at ?? undefined,
-                        })),
-                        ...prev.filter((d) => d.zone === 'vault'),
-                      ]);
+                      setDocuments((prev) => {
+                        const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                        return [
+                          ...snap.documents.map((d) => ({
+                            id: d.id,
+                            zone: d.zone,
+                            title: d.title,
+                            logicalPath: d.logical_path,
+                            folder: d.folder,
+                            format: d.format,
+                            sizeBytes: d.size_bytes,
+                            updatedAt: 'Agora',
+                            readingPercent: d.reading_percent,
+                            currentPage: d.current_page ?? undefined,
+                            totalPages: d.total_pages ?? undefined,
+                            downloaded: d.downloaded,
+                            favorite: favMap.get(d.id) ?? false,
+                            excerpt: d.excerpt,
+                            coverUrl: d.cover_url ?? undefined,
+                            hasCover: Boolean(d.has_cover || d.cover_url),
+                            deletedAt: d.deleted_at ?? undefined,
+                          })),
+                          ...prev.filter((d) => d.zone === 'vault'),
+                        ];
+                      });
                       setImportProgress(null);
                       setActiveFilter({ kind: 'folder', folderId: report.folder_id });
                       showToast(
@@ -2080,27 +2084,31 @@ export function App() {
                 ...snap.folders,
                 ...prev.filter((f) => f.zone === 'vault'),
               ]);
-              setDocuments((prev) => [
-                ...snap.documents.map((d) => ({
-                  id: d.id,
-                  zone: d.zone,
-                  title: d.title,
-                  logicalPath: d.logical_path,
-                  folder: d.folder,
-                  format: d.format,
-                  sizeBytes: d.size_bytes,
-                  updatedAt: 'Agora',
-                  readingPercent: d.reading_percent,
-                  currentPage: d.current_page ?? undefined,
-                  totalPages: d.total_pages ?? undefined,
-                  downloaded: d.downloaded,
-                  excerpt: d.excerpt,
-                  coverUrl: d.cover_url ?? undefined,
-                  hasCover: Boolean(d.has_cover || d.cover_url),
-                  deletedAt: d.deleted_at ?? undefined,
-                })),
-                ...prev.filter((d) => d.zone === 'vault'),
-              ]);
+              setDocuments((prev) => {
+                const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                return [
+                  ...snap.documents.map((d) => ({
+                    id: d.id,
+                    zone: d.zone,
+                    title: d.title,
+                    logicalPath: d.logical_path,
+                    folder: d.folder,
+                    format: d.format,
+                    sizeBytes: d.size_bytes,
+                    updatedAt: 'Agora',
+                    readingPercent: d.reading_percent,
+                    currentPage: d.current_page ?? undefined,
+                    totalPages: d.total_pages ?? undefined,
+                    downloaded: d.downloaded,
+                    favorite: favMap.get(d.id) ?? false,
+                    excerpt: d.excerpt,
+                    coverUrl: d.cover_url ?? undefined,
+                    hasCover: Boolean(d.has_cover || d.cover_url),
+                    deletedAt: d.deleted_at ?? undefined,
+                  })),
+                  ...prev.filter((d) => d.zone === 'vault'),
+                ];
+              });
             })
             .catch(() => {});
         }}

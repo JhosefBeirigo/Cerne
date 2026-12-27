@@ -777,7 +777,15 @@ export function ReaderView({
                 theme={prefs.theme}
                 layoutMode={prefs.layoutMode}
                 onLoadedPages={handleLoadedPdfPages}
-                onVisiblePageChange={(p) => setCurrentPage(p)}
+                onVisiblePageChange={(p) => {
+                  setCurrentPage(p);
+                  onUpdateProgress(
+                    document.id,
+                    Math.round((p / Math.max(1, totalPages)) * 100),
+                    p,
+                    totalPages,
+                  );
+                }}
               />
             </Suspense>
           ) : document.format === 'EPUB' && binaryData && cfiLoaded ? (

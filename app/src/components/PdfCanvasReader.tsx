@@ -1,6 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReaderTheme } from './ReaderView';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
@@ -145,30 +145,35 @@ function NativeMuPdfReader({
     };
   }, [fileId]);
 
-  const fetchPage = async (targetPage: number): Promise<string> => {
-    const key = `${fileId}:${targetPage}:${dpi}`;
-    const existing = cacheRef.current.get(key);
-    if (existing) return existing;
+  const fetchPage = useCallback(
+    async (targetPage: number): Promise<string> => {
+      const key = `${fileId}:${targetPage}:${dpi}`;
+      const existing = cacheRef.current.get(key);
+      if (existing) return existing;
 
-    const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>('render_pdf_page', {
-      fileId,
-      page: targetPage,
-      dpi,
-    });
-    const url = URL.createObjectURL(toPngBlob(raw));
-    cacheRef.current.set(key, url);
-    if (cacheRef.current.size > MAX_CACHE_PAGES) {
-      const oldestKey = cacheRef.current.keys().next().value;
-      if (oldestKey) {
-        const oldUrl = cacheRef.current.get(oldestKey);
-        if (oldUrl) URL.revokeObjectURL(oldUrl);
-        cacheRef.current.delete(oldestKey);
+      const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>('render_pdf_page', {
+        fileId,
+        page: targetPage,
+        dpi,
+      });
+      const url = URL.createObjectURL(toPngBlob(raw));
+      cacheRef.current.set(key, url);
+      // No modo scroll, NÃO revoga blob: URLs de páginas que ainda estão montadas no DOM!
+      if (layoutMode === 'paged' && cacheRef.current.size > MAX_CACHE_PAGES) {
+        const oldestKey = cacheRef.current.keys().next().value;
+        if (oldestKey) {
+          const oldUrl = cacheRef.current.get(oldestKey);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          cacheRef.current.delete(oldestKey);
+        }
       }
-    }
-    return url;
-  };
+      return url;
+    },
+    [fileId, dpi, layoutMode],
+  );
 
   useEffect(() => {
+    if (layoutMode !== 'paged') return;
     let cancelled = false;
     const key = `${fileId}:${page}:${dpi}`;
     const cached = cacheRef.current.get(key);
@@ -195,8 +200,7 @@ function NativeMuPdfReader({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileId, page, dpi, totalPages]);
+  }, [layoutMode, fileId, page, dpi, totalPages, fetchPage]);
 
   const imgFilter =
     theme === 'dark'

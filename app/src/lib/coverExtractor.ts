@@ -11,7 +11,7 @@ export async function extractPdfCover(data: ArrayBuffer): Promise<string | null>
     ).toString();
 
     const loadingTask = pdfjsLib.getDocument({
-      data: new Uint8Array(data.slice(0)),
+      data: new Uint8Array(data),
       useSystemFonts: true,
       useWasm: false,
     });
@@ -73,8 +73,9 @@ function detectImageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image
 }
 
 function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  // Chunk seguro (8 KiB) para evitar overflow da pilha de argumentos no JavaScriptCore/WebKitGTK.
   let binary = '';
-  const chunk = 0x8000;
+  const chunk = 0x2000;
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
@@ -190,8 +191,10 @@ export async function extractEpubCover(data: ArrayBuffer): Promise<string | null
     const JSZipModule = await import('jszip');
     const JSZip =
       (JSZipModule as unknown as { default?: typeof JSZipModule }).default ?? JSZipModule;
-    const zip = await JSZip.loadAsync(data.slice(0));
-    const entries = Object.entries(zip.files).filter(([, entry]) => !entry.dir);
+    const zip = await JSZip.loadAsync(data);
+    const allEntries = Object.entries(zip.files);
+    if (allEntries.length > 10_000) return null;
+    const entries = allEntries.filter(([, entry]) => !entry.dir);
     const byLower = new Map<string, (typeof entries)[number][1]>();
     for (const [name, entry] of entries) {
       byLower.set(name.toLowerCase(), entry);
@@ -199,6 +202,9 @@ export async function extractEpubCover(data: ArrayBuffer): Promise<string | null
 
     const readNormalized = async (entry: (typeof entries)[number][1]): Promise<string | null> => {
       try {
+        const hint = (entry as unknown as { _data?: { uncompressedSize?: number } })._data
+          ?.uncompressedSize;
+        if (typeof hint === 'number' && hint > 6 * 1024 * 1024) return null;
         const bytes = await entry.async('uint8array');
         return await normalizeCoverBytes(bytes);
       } catch {

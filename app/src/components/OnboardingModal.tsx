@@ -1,7 +1,7 @@
 /** Assistente de configuração inicial (exibido na primeira vez que o usuário abre o Cerne). */
 
 import { Check, ChevronDown, Folder, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { THEMES, type ThemeId } from '../lib/cerneApi';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
 import {
@@ -34,6 +34,9 @@ export function OnboardingModal({
   onComplete,
 }: OnboardingModalProps) {
   const [step, setStep] = useState<0 | 1>(0);
+  useEffect(() => {
+    if (open) setStep(0);
+  }, [open]);
   if (!open) return null;
 
   const currentFontId = normalizeReaderFontId(uiFontFamily);
