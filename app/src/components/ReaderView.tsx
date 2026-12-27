@@ -162,6 +162,7 @@ export function ReaderView({
   const [epubTotalPages, setEpubTotalPages] = useState<number | null>(null);
   const [savedLabel, setSavedLabel] = useState<'Salvo' | 'Salvando...'>('Salvo');
   const epubRef = useRef<EpubBookHandle>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const pages = useMemo(
     () => (isEditable ? [fullContent] : buildSamplePages(document)),
@@ -437,15 +438,13 @@ export function ReaderView({
   };
 
   const goToPage = (next: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, next));
     if (document.format === 'EPUB' && binaryData && epubRef.current) {
-      if (next > currentPage) {
-        epubRef.current.next();
-      } else if (next < currentPage) {
-        epubRef.current.prev();
-      }
+      if (totalPages <= 1) return;
+      const pct = Math.round(((clamped - 1) / (totalPages - 1)) * 100);
+      epubRef.current.goToPercent(pct);
       return;
     }
-    const clamped = Math.max(1, Math.min(totalPages, next));
     setCurrentPage(clamped);
     const pct = Math.round((clamped / totalPages) * 100);
     onUpdateProgress(document.id, pct, clamped, totalPages);
@@ -693,6 +692,7 @@ export function ReaderView({
 
       {/* Área principal de leitura / edição (clique no centro alterna modo foco total) */}
       <div
+        ref={scrollContainerRef}
         className="flex-1 overflow-y-auto py-10"
         style={{ paddingLeft: prefs.marginX, paddingRight: prefs.marginX }}
         onClick={() => {
@@ -729,7 +729,7 @@ export function ReaderView({
               }}
               placeholder="Escreva sua nota..."
             />
-          ) : binaryLoading ? (
+          ) : binaryLoading || (document.format === 'EPUB' && !cfiLoaded) ? (
             <div className="py-20 text-center text-xs opacity-65">Carregando documento...</div>
           ) : binaryError ? (
             <div className="rounded-xl border border-warn/30 bg-warn-soft p-6 text-center text-xs text-warn">
@@ -769,6 +769,7 @@ export function ReaderView({
                 maxWidth={prefs.maxWidth}
                 onProgress={handleEpubProgress}
                 onToggleChrome={handleToggleChrome}
+                onScrollTop={() => scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' })}
               />
             </Suspense>
           ) : (
