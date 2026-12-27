@@ -160,29 +160,57 @@ export function ReaderView({
   const [bookmarks, setBookmarks] = useState<{ page: number; label: string; createdAt: number }[]>([]);
   const [bookNote, setBookNote] = useState('');
   const [annotationsLoaded, setAnnotationsLoaded] = useState(false);
+  const [annotationsSaveErr, setAnnotationsSaveErr] = useState<string | null>(null);
+  const annotationsDirtyRef = useRef(false);
+  const pendingAnnotationsRef = useRef<{ docId: string; payload: string } | null>(null);
+  const bookmarksOpenRef = useRef(bookmarksOpen);
+  bookmarksOpenRef.current = bookmarksOpen;
+  const shortcutsOpenRef = useRef(shortcutsOpen);
+  shortcutsOpenRef.current = shortcutsOpen;
 
   // Carrega marcadores e anotação do livro (apenas Zona Pública para não vazar metadados do Cofre).
   useEffect(() => {
     setAnnotationsLoaded(false);
+    setAnnotationsSaveErr(null);
+    setBookmarksOpen(false);
     setBookmarks([]);
     setBookNote('');
+    annotationsDirtyRef.current = false;
     if (document.zone !== 'public') return;
     const key = `reader.notes.${document.id}`;
     const applyRaw = (raw: string | null) => {
       if (!raw) return;
       try {
         const parsed = JSON.parse(raw) as {
-          bookmarks?: { page: number; label: string; createdAt: number }[];
-          note?: string;
+          bookmarks?: unknown[];
+          note?: unknown;
         };
         if (Array.isArray(parsed.bookmarks)) {
+          const dedup = new Map<number, { page: number; label: string; createdAt: number }>();
+          for (const rawItem of parsed.bookmarks) {
+            const b = rawItem as { page?: unknown; label?: unknown; createdAt?: unknown };
+            if (
+              typeof b?.page === 'number' &&
+              Number.isInteger(b.page) &&
+              b.page >= 1 &&
+              typeof b?.label === 'string' &&
+              typeof b?.createdAt === 'number' &&
+              Number.isFinite(b.createdAt)
+            ) {
+              dedup.set(b.page, {
+                page: b.page,
+                label: b.label.slice(0, 64),
+                createdAt: b.createdAt,
+              });
+            }
+          }
           setBookmarks(
-            parsed.bookmarks.filter(
-              (b) => typeof b?.page === 'number' && Number.isFinite(b.page) && b.page >= 1,
-            ),
+            Array.from(dedup.values())
+              .sort((a, b) => a.page - b.page)
+              .slice(0, 200),
           );
         }
-        if (typeof parsed.note === 'string') setBookNote(parsed.note);
+        if (typeof parsed.note === 'string') setBookNote(parsed.note.slice(0, 32_000));
       } catch {
         // ignore JSON inválido
       }
@@ -191,14 +219,24 @@ export function ReaderView({
       let cancelled = false;
       void invokeCommand<string | null>('get_setting', { key })
         .then((raw) => {
-          if (!cancelled) applyRaw(raw);
+          if (!cancelled) {
+            applyRaw(raw);
+            setAnnotationsLoaded(true);
+          }
         })
-        .catch(() => {})
-        .finally(() => {
-          if (!cancelled) setAnnotationsLoaded(true);
+        .catch(() => {
+          // Não marca annotationsLoaded em erro transitório para nunca sobrescrever dados salvos.
         });
       return () => {
         cancelled = true;
+        if (pendingAnnotationsRef.current) {
+          const pending = pendingAnnotationsRef.current;
+          pendingAnnotationsRef.current = null;
+          void invokeCommand('set_setting', {
+            key: `reader.notes.${pending.docId}`,
+            value: pending.payload,
+          }).catch(() => {});
+        }
       };
     }
     try {
@@ -210,18 +248,29 @@ export function ReaderView({
   }, [document.id, document.zone]);
 
   useEffect(() => {
-    if (!annotationsLoaded || document.zone !== 'public') return;
-    const key = `reader.notes.${document.id}`;
+    if (!annotationsLoaded || !annotationsDirtyRef.current || document.zone !== 'public') return;
+    const payload = JSON.stringify({ bookmarks, note: bookNote });
+    if (new Blob([payload]).size > 64 * 1024) {
+      setAnnotationsSaveErr('Limite de 64 KB atingido.');
+      return;
+    }
+    setAnnotationsSaveErr(null);
+    pendingAnnotationsRef.current = { docId: document.id, payload };
     const timer = window.setTimeout(() => {
-      const payload = JSON.stringify({ bookmarks, note: bookNote });
+      const pending = pendingAnnotationsRef.current;
+      pendingAnnotationsRef.current = null;
+      if (!pending) return;
       if (isTauriRuntime()) {
-        void invokeCommand('set_setting', { key, value: payload }).catch(() => {});
+        void invokeCommand('set_setting', {
+          key: `reader.notes.${pending.docId}`,
+          value: pending.payload,
+        }).catch(() => setAnnotationsSaveErr('Falha ao salvar nota.'));
         return;
       }
       try {
-        localStorage.setItem(key, payload);
+        localStorage.setItem(`reader.notes.${pending.docId}`, pending.payload);
       } catch {
-        // ignore
+        setAnnotationsSaveErr('Falha ao salvar nota.');
       }
     }, 300);
     return () => window.clearTimeout(timer);
@@ -262,7 +311,8 @@ export function ReaderView({
   const [currentPage, setCurrentPage] = useState(initialPage);
 
   const toggleCurrentBookmark = useCallback(() => {
-    if (document.zone !== 'public') return;
+    if (document.zone !== 'public' || !annotationsLoaded) return;
+    annotationsDirtyRef.current = true;
     const unit = document.format === 'EPUB' ? 'Cap.' : 'Pág.';
     setBookmarks((prev) => {
       if (prev.some((b) => b.page === currentPage)) {
@@ -271,9 +321,11 @@ export function ReaderView({
       return [
         ...prev,
         { page: currentPage, label: `${unit} ${currentPage}`, createdAt: Date.now() },
-      ].sort((a, b) => a.page - b.page);
+      ]
+        .sort((a, b) => a.page - b.page)
+        .slice(0, 200);
     });
-  }, [document.zone, document.format, currentPage]);
+  }, [document.zone, document.format, currentPage, annotationsLoaded]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -480,8 +532,10 @@ export function ReaderView({
   );
 
   const handleToggleChrome = useCallback(() => {
-    // Evita side-effect dentro de state updater (seguro no React 18 StrictMode).
-    if (settingsOpenRef.current) {
+    // Fecha qualquer popover aberto antes de ocultar as barras (seguro no React 18 StrictMode).
+    if (bookmarksOpenRef.current || shortcutsOpenRef.current || settingsOpenRef.current) {
+      setBookmarksOpen(false);
+      setShortcutsOpen(false);
       setSettingsOpen(false);
       return;
     }
@@ -910,7 +964,11 @@ export function ReaderView({
           </div>
           {!isEditable && document.zone === 'public' && (
             <button
-              onClick={() => setBookmarksOpen((o) => !o)}
+              onClick={() => {
+                setSettingsOpen(false);
+                setShortcutsOpen(false);
+                setBookmarksOpen((o) => !o);
+              }}
               className="relative rounded-lg border p-1.5 transition hover:opacity-80"
               style={{ borderColor: t.border }}
               title="Marcadores e anotações (B para marcar)"
@@ -928,7 +986,11 @@ export function ReaderView({
             </button>
           )}
           <button
-            onClick={() => setShortcutsOpen((o) => !o)}
+            onClick={() => {
+              setBookmarksOpen(false);
+              setSettingsOpen(false);
+              setShortcutsOpen((o) => !o);
+            }}
             className="rounded-lg border p-1.5 transition hover:opacity-80"
             style={{ borderColor: t.border }}
             title="Atalhos de teclado (?)"
@@ -937,7 +999,11 @@ export function ReaderView({
             <Keyboard className="h-4 w-4" />
           </button>
           <button
-            onClick={() => setSettingsOpen((o) => !o)}
+            onClick={() => {
+              setBookmarksOpen(false);
+              setShortcutsOpen(false);
+              setSettingsOpen((o) => !o);
+            }}
             className="rounded-lg border p-1.5 transition hover:opacity-80"
             style={{ borderColor: t.border }}
             title="Aparência da leitura"
@@ -988,7 +1054,10 @@ export function ReaderView({
                     {bm.label}
                   </button>
                   <button
-                    onClick={() => setBookmarks((prev) => prev.filter((x) => x.page !== bm.page))}
+                    onClick={() => {
+                      annotationsDirtyRef.current = true;
+                      setBookmarks((prev) => prev.filter((x) => x.page !== bm.page));
+                    }}
                     className="ml-2 opacity-60 hover:opacity-100"
                     aria-label="Remover marcador"
                   >
@@ -1005,12 +1074,19 @@ export function ReaderView({
             </label>
             <textarea
               value={bookNote}
-              onChange={(e) => setBookNote(e.target.value)}
+              onChange={(e) => {
+                annotationsDirtyRef.current = true;
+                setBookNote(e.target.value);
+              }}
+              maxLength={32_000}
               rows={4}
               placeholder="Ideias, citações ou resumo..."
               className="w-full resize-none rounded-lg border bg-transparent p-2 text-[11px] outline-none"
               style={{ borderColor: t.border, color: t.text }}
             />
+            {annotationsSaveErr && (
+              <div className="mt-1 text-[10px] text-warn">{annotationsSaveErr}</div>
+            )}
           </div>
         </div>
       )}
@@ -1045,7 +1121,16 @@ export function ReaderView({
               ['g / Ctrl + G', 'Ir para página / capítulo'],
               ['r', 'Alternar Rolagem / Páginas'],
               ['f', 'Modo foco (ocultar barras)'],
-              ['b', 'Marcar / desmarcar página atual'],
+              ...(isEditable || document.zone !== 'public'
+                ? []
+                : [
+                    [
+                      'b',
+                      document.format === 'EPUB'
+                        ? 'Marcar / desmarcar capítulo atual'
+                        : 'Marcar / desmarcar página atual',
+                    ],
+                  ]),
               ['?', 'Mostrar / ocultar este guia'],
             ].map(([keys, desc]) => (
               <div key={keys} className="flex items-center justify-between gap-2">
