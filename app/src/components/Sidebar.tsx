@@ -65,6 +65,8 @@ interface SidebarProps {
   onOpenSettings: () => void;
   onOpenHelp: () => void;
   stacksPreset: StackPresetId;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 interface FolderTreeNode {
@@ -153,6 +155,8 @@ export function Sidebar({
   onOpenSettings,
   onOpenHelp,
   stacksPreset,
+  mobileOpen = false,
+  onCloseMobile,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -344,13 +348,36 @@ export function Sidebar({
   const folderNameById = new Map(folders.map((f) => [f.id, f.name]));
 
   return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-surface-border bg-surface-panel">
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[1px] md:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-64 max-w-[82vw] shrink-0 flex-col border-r border-surface-border bg-surface-panel shadow-2xl transition-transform duration-200 md:static md:z-auto md:w-60 md:max-w-none md:translate-x-0 md:shadow-none ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
       {/* Brand */}
-      <div className="flex items-center gap-2.5 px-4 py-4">
-        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-xs font-bold text-accent-ink">
-          C
+      <div className="flex items-center justify-between px-4 py-4">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-xs font-bold text-accent-ink">
+            C
+          </div>
+          <span className="text-sm font-semibold tracking-tight text-ink-primary">Cerne</span>
         </div>
-        <span className="text-sm font-semibold tracking-tight text-ink-primary">Cerne</span>
+        {onCloseMobile && (
+          <button
+            onClick={onCloseMobile}
+            className="rounded-md p-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary md:hidden"
+            aria-label="Fechar menu"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Navigation */}
@@ -603,7 +630,10 @@ export function Sidebar({
 
           <div className="flex items-center gap-0.5">
             <button
-              onClick={onOpenHelp}
+              onClick={() => {
+                onOpenHelp();
+                onCloseMobile?.();
+              }}
               className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
               title="Ajuda, atalhos e Google Drive (F1)"
               aria-label="Abrir ajuda"
@@ -619,7 +649,10 @@ export function Sidebar({
               <Palette className="h-4 w-4" />
             </button>
             <button
-              onClick={onOpenSettings}
+              onClick={() => {
+                onOpenSettings();
+                onCloseMobile?.();
+              }}
               className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
               title="Configurações"
               aria-label="Abrir configurações"
@@ -630,5 +663,6 @@ export function Sidebar({
         </div>
       </div>
     </aside>
+    </>
   );
 }

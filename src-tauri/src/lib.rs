@@ -2513,6 +2513,16 @@ async fn vault_delete_entry(app: tauri::AppHandle, entry_id: String) -> Result<(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "android")]
+    {
+        android_logger::init_once(
+            android_logger::Config::default()
+                .with_max_level(log::LevelFilter::Info)
+                .with_tag("Cerne"),
+        );
+        log::info!("cerne: iniciando aplicativo Android");
+    }
+
     harden_linux_process();
 
     if let Err(err) = tauri::Builder::default()
@@ -2598,6 +2608,8 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
     {
+        #[cfg(target_os = "android")]
+        log::error!("cerne: erro ao executar aplicativo Tauri: {err}");
         eprintln!("cerne: erro ao executar aplicativo Tauri: {err}");
         std::process::exit(1);
     }

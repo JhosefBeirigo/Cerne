@@ -81,7 +81,13 @@ export function DetailPanel({
   };
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-l border-surface-border bg-surface-panel">
+    <>
+      <div
+        className="fixed inset-0 z-20 bg-black/35 backdrop-blur-[1px] lg:hidden"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className="fixed inset-y-0 right-0 z-30 flex h-full w-full max-w-sm shrink-0 flex-col border-l border-surface-border bg-surface-panel shadow-2xl lg:static lg:z-auto lg:w-80 lg:max-w-none lg:shadow-none">
       <div className="flex items-center justify-between border-b border-surface-border px-4 py-3">
         <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Detalhes
@@ -266,5 +272,6 @@ export function DetailPanel({
         )}
       </div>
     </aside>
+    </>
   );
 }

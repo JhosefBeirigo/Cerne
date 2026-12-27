@@ -7,6 +7,7 @@ import {
   FolderUp,
   LayoutGrid,
   List,
+  Menu,
   RefreshCw,
   Search,
   Sparkles,
@@ -207,6 +208,7 @@ export function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [continueOpen, setContinueOpen] = useState(true);
   const [fileDropActive, setFileDropActive] = useState(false);
   const [importProgress, setImportProgress] = useState<{
@@ -517,12 +519,17 @@ export function App() {
         !readerDocId &&
         !conflictDocId &&
         !settingsOpen &&
+        !helpOpen &&
         !autoOrgOpen &&
         !newNoteOpen &&
         !vaultModalOpen &&
         !vaultSetupOpen
       ) {
-        setSelectedId(null);
+        if (mobileNavOpen) {
+          setMobileNavOpen(false);
+        } else {
+          setSelectedId(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -532,10 +539,75 @@ export function App() {
     readerDocId,
     conflictDocId,
     settingsOpen,
+    helpOpen,
     autoOrgOpen,
     newNoteOpen,
     vaultModalOpen,
     vaultSetupOpen,
+    mobileNavOpen,
+  ]);
+
+  // Suporte ao gesto/botão Voltar do Android: fecha o overlay do topo antes de sair do app.
+  const hasOverlayOpen = Boolean(
+    readerDocId ||
+      paletteOpen ||
+      settingsOpen ||
+      helpOpen ||
+      autoOrgOpen ||
+      newNoteOpen ||
+      conflictDocId ||
+      vaultModalOpen ||
+      vaultSetupOpen ||
+      onboardingOpen ||
+      contextMenu ||
+      mobileNavOpen ||
+      selectedId,
+  );
+  const backSentinelRef = useRef(false);
+  useEffect(() => {
+    if (hasOverlayOpen && !backSentinelRef.current) {
+      window.history.pushState({ cerneOverlay: true }, '');
+      backSentinelRef.current = true;
+    } else if (!hasOverlayOpen && backSentinelRef.current) {
+      backSentinelRef.current = false;
+    }
+  }, [hasOverlayOpen]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (!hasOverlayOpen) return;
+      backSentinelRef.current = false;
+      if (contextMenu) setContextMenu(null);
+      else if (paletteOpen) setPaletteOpen(false);
+      else if (helpOpen) setHelpOpen(false);
+      else if (settingsOpen) setSettingsOpen(false);
+      else if (autoOrgOpen) setAutoOrgOpen(false);
+      else if (newNoteOpen) setNewNoteOpen(false);
+      else if (conflictDocId) setConflictDocId(null);
+      else if (vaultSetupOpen) setVaultSetupOpen(false);
+      else if (vaultModalOpen) setVaultModalOpen(false);
+      else if (onboardingOpen) setOnboardingOpen(false);
+      else if (readerDocId) setReaderDocId(null);
+      else if (mobileNavOpen) setMobileNavOpen(false);
+      else if (selectedId) setSelectedId(null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [
+    hasOverlayOpen,
+    contextMenu,
+    paletteOpen,
+    helpOpen,
+    settingsOpen,
+    autoOrgOpen,
+    newNoteOpen,
+    conflictDocId,
+    vaultSetupOpen,
+    vaultModalOpen,
+    onboardingOpen,
+    readerDocId,
+    mobileNavOpen,
+    selectedId,
   ]);
 
   const continueReadingDocs = useMemo(
@@ -1763,7 +1835,10 @@ export function App() {
         folders={folders}
         documents={documents}
         activeFilter={activeFilter}
-        onSelectFilter={setActiveFilter}
+        onSelectFilter={(filter) => {
+          setActiveFilter(filter);
+          setMobileNavOpen(false);
+        }}
         vaultUnlocked={vaultUnlocked}
         onOpenVaultModal={handleOpenVaultAction}
         onLockVault={handleLockVault}
@@ -1778,11 +1853,21 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
         stacksPreset={settings.stacksPreset ?? 'detailed'}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
         {/* Top bar minimalista */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-3 px-6 pt-1">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-2 px-3 pt-1 sm:gap-3 sm:px-6">
+          <button
+            onClick={() => setMobileNavOpen(true)}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary md:hidden"
+            aria-label="Abrir menu"
+            title="Menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
           <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-surface-panel/70 px-3 py-1.5 transition focus-within:ring-1 focus-within:ring-accent/50">
             <Search className="h-4 w-4 shrink-0 text-ink-muted" />
             <input
@@ -1953,8 +2038,8 @@ export function App() {
         </header>
 
         {/* Subheader: título + filtros compactos + ordenação + lista/grade */}
-        <div className="flex items-center justify-between gap-3 border-b border-surface-border/70 px-6 py-2.5">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/70 px-3 py-2.5 sm:gap-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <h1 className="text-sm font-semibold text-ink-primary">{heading}</h1>
             {activeFilter.kind !== 'trash' && (
               <>
@@ -2321,7 +2406,7 @@ export function App() {
       />
 
       {coverProgress && (
-        <div className="fixed bottom-4 left-6 z-40 flex w-72 flex-col gap-1.5 rounded-xl border border-surface-border bg-surface-card p-3 text-xs shadow-xl">
+        <div className="fixed bottom-4 left-3 right-3 z-40 flex flex-col gap-1.5 rounded-xl border border-surface-border bg-surface-card p-3 text-xs shadow-xl sm:left-6 sm:right-auto sm:w-72">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-ink-primary">
               Buscando capas em 2º plano…
@@ -2351,7 +2436,7 @@ export function App() {
       )}
 
       {importProgress && (
-        <div className="fixed bottom-16 right-6 z-50 w-80 rounded-xl border border-surface-border bg-surface-card p-4 shadow-2xl">
+        <div className="fixed bottom-16 left-3 right-3 z-50 rounded-xl border border-surface-border bg-surface-card p-4 shadow-2xl sm:left-auto sm:right-6 sm:w-80">
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <span className="truncate font-semibold text-ink-primary">
               Importando &ldquo;{importProgress.folder_name}&rdquo;
