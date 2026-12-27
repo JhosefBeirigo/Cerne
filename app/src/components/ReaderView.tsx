@@ -229,6 +229,9 @@ export function ReaderView({
         })
         .catch(() => {
           // Não marca annotationsLoaded em erro transitório para nunca sobrescrever dados salvos.
+          if (!cancelled) {
+            setAnnotationsSaveErr('Falha ao carregar notas salvas deste documento.');
+          }
         });
       return () => {
         cancelled = true;
@@ -284,6 +287,8 @@ export function ReaderView({
   const [binaryData, setBinaryData] = useState<ArrayBuffer | null>(previewBuffer ?? null);
   const [binaryLoading, setBinaryLoading] = useState(false);
   const [binaryError, setBinaryError] = useState<string | null>(null);
+  const [gotoOpen, setGotoOpen] = useState(false);
+  const [gotoInput, setGotoInput] = useState('');
   const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
   const [pdfRotation, setPdfRotation] = useState<number>(0);
   const [epubTotalPages, setEpubTotalPages] = useState<number | null>(null);
@@ -659,18 +664,8 @@ export function ReaderView({
         }
         if (e.key.toLowerCase() === 'g' && !isEditable) {
           e.preventDefault();
-          const label = document.format === 'EPUB' ? 'capítulo' : 'página';
-          const raw = window.prompt(`Ir para ${label} (1–${totalPages}):`, String(currentPage));
-          const parsed = raw ? Number.parseInt(raw.trim(), 10) : NaN;
-          if (Number.isFinite(parsed)) {
-            const clamped = Math.max(1, Math.min(totalPages, parsed));
-            if (document.format === 'EPUB' && binaryData && epubRef.current) {
-              epubRef.current.goToChapter(clamped - 1);
-            } else {
-              setCurrentPage(clamped);
-              onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
-            }
-          }
+          setGotoInput(String(currentPage));
+          setGotoOpen(true);
           return;
         }
         return;
@@ -705,18 +700,8 @@ export function ReaderView({
       }
       if (e.key === 'g' || e.key === 'G') {
         e.preventDefault();
-        const label = document.format === 'EPUB' ? 'capítulo' : 'página';
-        const raw = window.prompt(`Ir para ${label} (1–${totalPages}):`, String(currentPage));
-        const parsed = raw ? Number.parseInt(raw.trim(), 10) : NaN;
-        if (Number.isFinite(parsed)) {
-          const clamped = Math.max(1, Math.min(totalPages, parsed));
-          if (document.format === 'EPUB' && binaryData && epubRef.current) {
-            epubRef.current.goToChapter(clamped - 1);
-          } else {
-            setCurrentPage(clamped);
-            onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
-          }
-        }
+        setGotoInput(String(currentPage));
+        setGotoOpen(true);
         return;
       }
       if (e.key === 'Home') {
@@ -919,8 +904,8 @@ export function ReaderView({
       style={{
         backgroundColor: t.bg,
         color: t.text,
-        paddingTop: 'var(--cerne-cutout-top, env(safe-area-inset-top))',
-        paddingBottom: 'var(--cerne-cutout-bottom, env(safe-area-inset-bottom))',
+        paddingTop: isEpub ? 0 : 'var(--cerne-cutout-top, env(safe-area-inset-top))',
+        paddingBottom: isEpub ? 0 : 'var(--cerne-cutout-bottom, env(safe-area-inset-bottom))',
         paddingLeft: 'var(--cerne-cutout-left, env(safe-area-inset-left))',
         paddingRight: 'var(--cerne-cutout-right, env(safe-area-inset-right))',
       }}
@@ -1538,6 +1523,69 @@ export function ReaderView({
           )}
         </div>
       </div>
+
+      {/* Diálogo inline "Ir para página/capítulo" (substitui window.prompt no Android) */}
+      {gotoOpen && (
+        <div
+          className="cerne-fade-in fixed inset-0 z-[75] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setGotoOpen(false)}
+        >
+          <form
+            className="cerne-pop w-full max-w-xs space-y-3 rounded-2xl border p-4 shadow-2xl"
+            style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const parsed = Number.parseInt(gotoInput.trim(), 10);
+              if (Number.isFinite(parsed)) {
+                const clamped = Math.max(1, Math.min(totalPages, parsed));
+                if (document.format === 'EPUB' && binaryData && epubRef.current) {
+                  epubRef.current.goToChapter(clamped - 1);
+                } else {
+                  setCurrentPage(clamped);
+                  onUpdateProgress(
+                    document.id,
+                    Math.round((clamped / totalPages) * 100),
+                    clamped,
+                    totalPages,
+                  );
+                }
+              }
+              setGotoOpen(false);
+            }}
+          >
+            <div className="text-xs font-semibold">
+              Ir para {document.format === 'EPUB' ? 'capítulo' : 'página'} (1–{totalPages})
+            </div>
+            <input
+              type="number"
+              min={1}
+              max={totalPages}
+              autoFocus
+              value={gotoInput}
+              onChange={(e) => setGotoInput(e.target.value)}
+              className="w-full rounded-lg border bg-transparent px-3 py-2 text-xs outline-none"
+              style={{ borderColor: t.border, color: t.text }}
+            />
+            <div className="flex justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setGotoOpen(false)}
+                className="rounded-lg border px-3 py-1.5"
+                style={{ borderColor: t.border }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink"
+              >
+                Ir
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Barra inferior de progresso (oculta no modo foco total ou edição) */}
       {!isEditable && (

@@ -96,6 +96,9 @@ export function OnboardingModal({
   }, [open]);
   if (!open) return null;
 
+  const isAndroid =
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { CerneAndroid?: unknown }).CerneAndroid);
   const currentFontId = normalizeReaderFontId(uiFontFamily);
   const currentSize = Math.min(24, Math.max(12, Number.isFinite(uiFontSize) ? uiFontSize : 16));
   const previewGroups = getStackGroups(stacksPreset);
@@ -328,8 +331,20 @@ export function OnboardingModal({
               </div>
               {syncProvider !== 'local' && (
                 <p className="text-[10px] text-ink-muted">
-                  Depois de concluir, conecte o provedor escolhido em{' '}
-                  <strong>Configurações → Sincronização</strong>.
+                  {isAndroid &&
+                  (syncProvider === 'webdav' ||
+                    syncProvider === 's3' ||
+                    syncProvider === 'gdrive') ? (
+                    <>
+                      No Android, recomendamos <strong>Syncthing</strong> (WebDAV, S3 e Google
+                      Drive BYOC estão disponíveis no app Linux por enquanto).
+                    </>
+                  ) : (
+                    <>
+                      Depois de concluir, conecte o provedor escolhido em{' '}
+                      <strong>Configurações → Sincronização</strong>.
+                    </>
+                  )}
                 </p>
               )}
             </div>

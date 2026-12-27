@@ -193,6 +193,25 @@ pub fn store_named_secret_labeled(
                 Some(secret),
             )?;
             if !ok {
+                // Fallback em runtime: se o daemon KWallet estiver offline mas Secret Service estiver disponível.
+                if let Some(st) = find_trusted_bin("secret-tool") {
+                    let (st_ok, _) = run_with_timeout(
+                        &st,
+                        &[
+                            "store",
+                            "--label",
+                            label,
+                            "service",
+                            SECRET_ATTR_SERVICE,
+                            "account",
+                            secret_account,
+                        ],
+                        Some(secret),
+                    )?;
+                    if st_ok {
+                        return Ok(KeyringBackend::SecretService);
+                    }
+                }
                 return Err(
                     "KWallet recusou a gravação (verifique se o wallet está aberto e a pasta 'Cerne' existe)"
                         .to_string(),
@@ -231,11 +250,30 @@ pub fn load_named_secret(
         return Ok(None);
     };
     let (ok, mut out) = match backend {
-        KeyringBackend::KWallet => run_with_timeout(
-            &path,
-            &["-r", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-            None,
-        )?,
+        KeyringBackend::KWallet => {
+            let kw_res = run_with_timeout(
+                &path,
+                &["-r", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+                None,
+            )?;
+            if kw_res.0 {
+                kw_res
+            } else if let Some(st) = find_trusted_bin("secret-tool") {
+                run_with_timeout(
+                    &st,
+                    &[
+                        "lookup",
+                        "service",
+                        SECRET_ATTR_SERVICE,
+                        "account",
+                        secret_account,
+                    ],
+                    None,
+                )?
+            } else {
+                kw_res
+            }
+        }
         KeyringBackend::SecretService => run_with_timeout(
             &path,
             &[

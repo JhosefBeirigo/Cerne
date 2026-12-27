@@ -57,6 +57,7 @@ struct S3Creds {
 
 impl Drop for S3Creds {
     fn drop(&mut self) {
+        self.access_key.zeroize();
         self.secret_key.zeroize();
     }
 }
@@ -171,11 +172,25 @@ fn ensure_webdav_collection(
     }
 }
 
+fn open_local_file_for_stream(path: &Path) -> Option<(std::fs::File, u64)> {
+    let file = open_readonly_safe(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_UPLOAD_BYTES {
+        return None;
+    }
+    Some((file, meta.len()))
+}
+
+fn s3_is_aws_virtual_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    h == "s3.amazonaws.com" || (h.starts_with("s3.") && h.ends_with(".amazonaws.com"))
+}
+
 fn build_client() -> Result<Client, String> {
     Client::builder()
         .timeout(HTTP_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("Cerne/1.2.0")
+        .user_agent(concat!("Cerne/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "falha ao inicializar cliente HTTP".to_string())
 }
@@ -269,11 +284,11 @@ fn s3_sign_headers(
         sha256_hex(canonical_request.as_bytes())
     );
     let secret_prefixed = Zeroizing::new(format!("AWS4{}", creds.secret_key));
-    let k_date = hmac_sha256(secret_prefixed.as_bytes(), date.as_bytes());
-    let k_region = hmac_sha256(&k_date, creds.region.as_bytes());
-    let k_service = hmac_sha256(&k_region, b"s3");
-    let k_signing = hmac_sha256(&k_service, b"aws4_request");
-    let sig = hex_lower(&hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+    let k_date = Zeroizing::new(hmac_sha256(secret_prefixed.as_bytes(), date.as_bytes()));
+    let k_region = Zeroizing::new(hmac_sha256(k_date.as_ref(), creds.region.as_bytes()));
+    let k_service = Zeroizing::new(hmac_sha256(k_region.as_ref(), b"s3"));
+    let k_signing = Zeroizing::new(hmac_sha256(k_service.as_ref(), b"aws4_request"));
+    let sig = hex_lower(&hmac_sha256(k_signing.as_ref(), string_to_sign.as_bytes()));
     let auth = format!(
         "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={sig}",
         creds.access_key
@@ -440,7 +455,7 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
                 last_error.get_or_insert_with(|| format!("caminho inválido em {}", f.filename));
                 continue;
             };
-            let Some(bytes) = read_local_file_safe(&path) else {
+            let Some((file, len)) = open_local_file_for_stream(&path) else {
                 skipped += 1;
                 last_error.get_or_insert_with(|| {
                     format!("ignorado (>64 MiB ou ilegível): {}", f.filename)
@@ -453,7 +468,7 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
                 .put(&target)
                 .basic_auth(&creds.username, Some(&creds.password))
                 .header("Content-Type", &f.mime_type)
-                .body(bytes)
+                .body(reqwest::blocking::Body::sized(file, len))
                 .send()
             {
                 Ok(r) if r.status().is_success() => uploaded += 1,
@@ -536,7 +551,22 @@ pub async fn s3_connect(
         }
         let endpoint_path = parsed.path().trim_end_matches('/').to_string();
         let clean_endpoint = parsed.as_str().trim_end_matches('/').to_string();
-        let origin = format!("{}://{host_with_port}", parsed.scheme());
+        let use_vhost = s3_is_aws_virtual_host(&host_with_port);
+        let req_host = if use_vhost {
+            format!("{clean_bucket}.{host_with_port}")
+        } else {
+            host_with_port
+        };
+        let canonical_uri = if use_vhost {
+            if endpoint_path.is_empty() {
+                "/".to_string()
+            } else {
+                endpoint_path.clone()
+            }
+        } else {
+            format!("{endpoint_path}/{clean_bucket}")
+        };
+        let origin = format!("{}://{req_host}", parsed.scheme());
         let creds = S3Creds {
             endpoint: clean_endpoint.clone(),
             bucket: clean_bucket.clone(),
@@ -544,9 +574,8 @@ pub async fn s3_connect(
             access_key: ak,
             secret_key,
         };
-        let canonical_uri = format!("{endpoint_path}/{clean_bucket}");
         let (amz_date, payload_hash, auth) =
-            s3_sign_headers(&creds, "HEAD", &host_with_port, &canonical_uri, &[]);
+            s3_sign_headers(&creds, "HEAD", &req_host, &canonical_uri, &[]);
         let client = build_client()?;
         let resp = client
             .head(format!("{origin}{canonical_uri}"))
@@ -607,7 +636,13 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
             None => host,
         };
         let endpoint_path = parsed.path().trim_end_matches('/').to_string();
-        let origin = format!("{}://{host_with_port}", parsed.scheme());
+        let use_vhost = s3_is_aws_virtual_host(&host_with_port);
+        let req_host = if use_vhost {
+            format!("{}.{}", creds.bucket, host_with_port)
+        } else {
+            host_with_port
+        };
+        let origin = format!("{}://{req_host}", parsed.scheme());
         let client = build_client()?;
         let files = {
             let db = state
@@ -635,12 +670,16 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                 continue;
             };
             let remote_name = remote_object_name(&f.id, &f.filename);
-            let canonical_uri = format!(
-                "{endpoint_path}/{}/Cerne/public/{remote_name}",
-                creds.bucket
-            );
+            let canonical_uri = if use_vhost {
+                format!("{endpoint_path}/Cerne/public/{remote_name}")
+            } else {
+                format!(
+                    "{endpoint_path}/{}/Cerne/public/{remote_name}",
+                    creds.bucket
+                )
+            };
             let (amz_date, payload_hash, auth) =
-                s3_sign_headers(&creds, "PUT", &host_with_port, &canonical_uri, &bytes);
+                s3_sign_headers(&creds, "PUT", &req_host, &canonical_uri, &bytes);
             match client
                 .put(format!("{origin}{canonical_uri}"))
                 .header("x-amz-date", amz_date)

@@ -53,24 +53,41 @@ object AndroidSecureStore {
     return gen.generateKey()
   }
 
+  @Synchronized
+  private fun recreateKey(): SecretKey {
+    val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+    if (ks.containsAlias(KEY_ALIAS)) {
+      ks.deleteEntry(KEY_ALIAS)
+    }
+    return getOrCreateKey()
+  }
+
   fun saveSecret(context: Context, plaintext: String, key: String = "gdrive"): Boolean {
     if (key !in ALLOWED_KEYS) return false
     val prefKey = prefKeyFor(key) ?: return false
     return try {
-      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-      cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
-      val iv = cipher.iv
-      val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-      val payload = ByteArray(1 + iv.size + ciphertext.size)
-      payload[0] = iv.size.toByte()
-      System.arraycopy(iv, 0, payload, 1, iv.size)
-      System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
-      val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
+      val encryptWith = { secretKey: SecretKey ->
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        cipher.updateAAD(key.toByteArray(Charsets.UTF_8))
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val payload = ByteArray(1 + iv.size + ciphertext.size)
+        payload[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, payload, 1, iv.size)
+        System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
+        Base64.encodeToString(payload, Base64.NO_WRAP)
+      }
+      val encoded = try {
+        encryptWith(getOrCreateKey())
+      } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+        encryptWith(recreateKey())
+      }
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putString(prefKey, encoded)
-        .commit()
+        .apply()
+      true
     } catch (_: Exception) {
       false
     }
@@ -99,10 +116,11 @@ object AndroidSecureStore {
 
   fun clearSecret(context: Context, key: String = "gdrive"): Boolean {
     val prefKey = prefKeyFor(key) ?: return false
-    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
       .remove(prefKey)
-      .commit()
+      .apply()
+    return true
   }
 
   fun openExternalOAuthUrl(context: Context, url: String): Boolean {

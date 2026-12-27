@@ -23,6 +23,8 @@ class MainActivity : TauriActivity() {
   @Volatile
   private var volumePagingEnabled = false
   private var lastCutoutDp = intArrayOf(0, 0, 0, 0)
+  @Volatile
+  private var webViewReady = false
   private var webViewRef: WebView? = null
   private val pendingOAuth = AtomicReference<String?>(null)
 
@@ -50,14 +52,22 @@ class MainActivity : TauriActivity() {
     fun setVolumePagingEnabled(enabled: Boolean) {
       volumePagingEnabled = enabled
     }
+
+    @JavascriptInterface
+    fun notifyWebViewReady() {
+      webViewReady = true
+      val wv = webViewRef ?: findWebView(window.decorView)
+      if (wv != null) {
+        pendingOAuth.getAndSet(null)?.let { dispatchOAuthToWebView(wv, it) }
+      }
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    webViewReady = false
     webViewRef = webView
     webView.addJavascriptInterface(CerneNativeBridge(), "CerneAndroid")
-    // Se houve cold-start via deep-link OAuth antes da WebView existir, entrega agora.
-    pendingOAuth.getAndSet(null)?.let { dispatchOAuthToWebView(webView, it) }
   }
 
   private fun dispatchOAuthToWebView(webView: WebView, payloadJson: String) {
@@ -79,7 +89,7 @@ class MainActivity : TauriActivity() {
     // Evita replay do mesmo code/state caso a Activity seja recriada.
     intent.data = null
     val wv = webViewRef ?: findWebView(window.decorView)
-    if (wv != null) {
+    if (wv != null && webViewReady) {
       dispatchOAuthToWebView(wv, payload)
     } else {
       pendingOAuth.set(payload)
@@ -120,8 +130,7 @@ class MainActivity : TauriActivity() {
     if (immersiveReader) {
       controller.hide(WindowInsetsCompat.Type.systemBars())
     } else {
-      controller.show(WindowInsetsCompat.Type.statusBars())
-      controller.hide(WindowInsetsCompat.Type.navigationBars())
+      controller.show(WindowInsetsCompat.Type.systemBars())
     }
     findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
   }

@@ -200,7 +200,7 @@ export function SettingsModal({
       setS3AccessKey('');
       setS3SecretKey('');
       setS3Msg(null);
-      if (!open || tab !== 'sync') return;
+      return;
     }
     if (!isTauriRuntime()) return;
     let cancelled = false;
@@ -275,6 +275,9 @@ export function SettingsModal({
     try {
       await invokeCommand('webdav_disconnect');
       setWebdavStatus((prev) => (prev ? { ...prev, connected: false } : null));
+      setWebdavUrl('');
+      setWebdavUser('');
+      setWebdavPass('');
       setWebdavMsg({ text: 'Credenciais WebDAV removidas do keyring.', isError: false });
     } catch (err) {
       setWebdavMsg({
@@ -337,6 +340,9 @@ export function SettingsModal({
     try {
       await invokeCommand('s3_disconnect');
       setS3Status((prev) => (prev ? { ...prev, connected: false } : null));
+      setS3Endpoint('');
+      setS3Bucket('');
+      setS3Region('auto');
       setS3AccessKey('');
       setS3SecretKey('');
       setS3Msg({ text: 'Credenciais S3 removidas do keyring.', isError: false });
@@ -909,7 +915,12 @@ export function SettingsModal({
                               {webdavStatus?.keyring_backend ?? 'Detectando...'}
                             </span>
                           </div>
-                          {!webdavStatus?.connected ? (
+                          {webdavStatus?.keyring_available === false ? (
+                            <div className="rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-muted">
+                              {webdavStatus.keyring_backend}. Use <strong>Syncthing</strong> para
+                              sincronizar entre Linux e Android.
+                            </div>
+                          ) : !webdavStatus?.connected ? (
                             <div className="space-y-1.5">
                               <input
                                 type="url"
@@ -1024,7 +1035,12 @@ export function SettingsModal({
                               {s3Status?.keyring_backend ?? 'Detectando...'}
                             </span>
                           </div>
-                          {!s3Status?.connected ? (
+                          {s3Status?.keyring_available === false ? (
+                            <div className="rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-muted">
+                              {s3Status.keyring_backend}. Use <strong>Syncthing</strong> para
+                              sincronizar entre Linux e Android.
+                            </div>
+                          ) : !s3Status?.connected ? (
                             <div className="space-y-1.5">
                               <input
                                 type="url"
@@ -1141,10 +1157,17 @@ export function SettingsModal({
                     </div>
                     <button
                       onClick={onToggleSync}
-                      className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90"
+                      disabled={!driveStatus?.connected}
+                      className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-                      {syncState === 'offline' ? 'Status: Offline' : syncState === 'syncing' ? 'Sincronizando...' : 'Em dia'}
+                      {!driveStatus?.connected
+                        ? 'Desconectado'
+                        : syncState === 'offline'
+                          ? 'Status: Offline'
+                          : syncState === 'syncing'
+                            ? 'Sincronizando...'
+                            : 'Em dia'}
                     </button>
                   </div>
 
