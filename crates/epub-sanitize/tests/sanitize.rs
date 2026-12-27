@@ -95,7 +95,10 @@ fn sanitize_css_stylesheet_entities_and_url_allowlist() {
     assert!(!clean_sheet.contains("@import"));
     assert!(!clean_sheet.contains("url("));
 
-    assert_eq!(decode_html_entities("java&#x73;cript&colon;1"), "javascript:1");
+    assert_eq!(
+        decode_html_entities("java&#x73;cript&colon;1"),
+        "javascript:1"
+    );
     assert_eq!(decode_html_entities("educa&ccedil;&atilde;o"), "educação");
 
     assert!(is_unsafe_url("JaVaScRiPt:alert(1)"));

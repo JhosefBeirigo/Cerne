@@ -168,10 +168,7 @@ impl VaultStateV1 {
         .into_iter()
         .flatten()
         {
-            if opt_id.is_empty()
-                || opt_id.len() > 256
-                || opt_id.chars().any(|c| c.is_control())
-            {
+            if opt_id.is_empty() || opt_id.len() > 256 || opt_id.chars().any(|c| c.is_control()) {
                 return Err(VaultCryptoError::InvalidStateFormat);
             }
         }
@@ -449,7 +446,9 @@ pub fn save_state_atomic(
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
             }
-            builder.create(parent).map_err(|_| VaultCryptoError::IoError)?;
+            builder
+                .create(parent)
+                .map_err(|_| VaultCryptoError::IoError)?;
         }
     }
 

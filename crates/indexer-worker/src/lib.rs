@@ -55,18 +55,10 @@ pub enum WorkerRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum WorkerResponse {
-    Extracted {
-        text: String,
-        is_truncated: bool,
-    },
-    Sanitized {
-        output: String,
-    },
+    Extracted { text: String, is_truncated: bool },
+    Sanitized { output: String },
     Bye,
-    Error {
-        code: String,
-        message: String,
-    },
+    Error { code: String, message: String },
 }
 
 #[derive(Debug)]
@@ -233,9 +225,9 @@ pub fn apply_linux_hardening() -> Result<HardeningStatus, String> {
     .map_err(|e| format!("falha em RLIMIT_CORE=0: {e}"))?;
 
     let cur_nofile = getrlimit(Resource::Nofile);
-    let target_nofile = cur_nofile
-        .maximum
-        .map_or(DEFAULT_WORKER_MAX_NOFILE, |m| m.min(DEFAULT_WORKER_MAX_NOFILE));
+    let target_nofile = cur_nofile.maximum.map_or(DEFAULT_WORKER_MAX_NOFILE, |m| {
+        m.min(DEFAULT_WORKER_MAX_NOFILE)
+    });
     setrlimit(
         Resource::Nofile,
         Rlimit {
@@ -255,9 +247,7 @@ pub fn apply_linux_hardening() -> Result<HardeningStatus, String> {
 }
 
 fn is_forbidden_virtual_path(path: &Path) -> bool {
-    let check = |p: &Path| {
-        p.starts_with("/proc") || p.starts_with("/sys") || p.starts_with("/dev")
-    };
+    let check = |p: &Path| p.starts_with("/proc") || p.starts_with("/sys") || p.starts_with("/dev");
     if check(path) {
         return true;
     }
@@ -293,13 +283,17 @@ fn open_regular_nofollow(
     let file = opts.open(path).map_err(|e| {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ELOOP) {
-            return ("symlink_rejected", "symlink rejeitado (O_NOFOLLOW)".to_string());
+            return (
+                "symlink_rejected",
+                "symlink rejeitado (O_NOFOLLOW)".to_string(),
+            );
         }
         match e.kind() {
             ErrorKind::NotFound => ("not_found", "arquivo não encontrado".to_string()),
-            ErrorKind::PermissionDenied => {
-                ("permission_denied", "permissão negada ao abrir arquivo".to_string())
-            }
+            ErrorKind::PermissionDenied => (
+                "permission_denied",
+                "permissão negada ao abrir arquivo".to_string(),
+            ),
             _ => ("io_error", "não foi possível abrir o arquivo".to_string()),
         }
     })?;

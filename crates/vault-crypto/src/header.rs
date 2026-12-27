@@ -81,7 +81,9 @@ impl Drop for ZeroizedBlocks {
 impl Argon2Params {
     pub fn validate(&self) -> Result<(), VaultCryptoError> {
         if !(ARGON2_MIN_M_KIB..=ARGON2_MAX_M_KIB).contains(&self.m_kib) {
-            return Err(VaultCryptoError::InvalidArgon2Params("m fora de [19456, 262144] KiB"));
+            return Err(VaultCryptoError::InvalidArgon2Params(
+                "m fora de [19456, 262144] KiB",
+            ));
         }
         if !(ARGON2_MIN_T..=ARGON2_MAX_T).contains(&self.t) {
             return Err(VaultCryptoError::InvalidArgon2Params("t fora de [2, 10]"));
@@ -99,8 +101,9 @@ impl Argon2Params {
 
     pub fn derive_kek(&self, password: &[u8], salt: &[u8; 16]) -> Result<Kek, VaultCryptoError> {
         self.validate()?;
-        let params = Params::new(self.m_kib, self.t, self.p, Some(32))
-            .map_err(|_| VaultCryptoError::InvalidArgon2Params("parâmetros rejeitados pelo argon2"))?;
+        let params = Params::new(self.m_kib, self.t, self.p, Some(32)).map_err(|_| {
+            VaultCryptoError::InvalidArgon2Params("parâmetros rejeitados pelo argon2")
+        })?;
         let block_count = params.block_count();
         let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
         let mut blocks = Vec::new();
@@ -324,7 +327,15 @@ impl VaultHeader {
             .ok_or(VaultCryptoError::Overflow)?;
         let new_salt = fresh_salt_different_from(&self.salt)?;
         let new_kek = params.derive_kek(new_password, &new_salt)?;
-        Self::seal_pair(next_ver, new_salt, params, &new_kek, rkw, &current.dek, &current.vault_id)
+        Self::seal_pair(
+            next_ver,
+            new_salt,
+            params,
+            &new_kek,
+            rkw,
+            &current.dek,
+            &current.vault_id,
+        )
     }
 
     /// Rotaciona apenas a Recovery Key emitindo `header_version + 1` usando a `session_kek` da sessão.
@@ -516,7 +527,10 @@ impl VaultHeader {
     }
 
     /// Destranca com senha-mestra no caminho automático (rejeita `m > 64 MiB` ou `t > 5`).
-    pub fn unlock_with_password(&self, password: &[u8]) -> Result<UnlockedHeader, VaultCryptoError> {
+    pub fn unlock_with_password(
+        &self,
+        password: &[u8],
+    ) -> Result<UnlockedHeader, VaultCryptoError> {
         self.validate_structure()?;
         if self.params.requires_confirmation() {
             return Err(VaultCryptoError::Argon2ConfirmationRequired {

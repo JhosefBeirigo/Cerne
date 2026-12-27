@@ -61,7 +61,10 @@ impl UnlockedVault {
 
 fn active_vault_mut(guard: &mut VaultSlot) -> Result<&mut UnlockedVault, String> {
     let now = now_ms();
-    let expired = guard.session.as_ref().is_some_and(|s| s.is_idle_expired(now));
+    let expired = guard
+        .session
+        .as_ref()
+        .is_some_and(|s| s.is_idle_expired(now));
     if expired {
         guard.epoch = guard.epoch.wrapping_add(1);
         guard.session = None;
@@ -301,10 +304,7 @@ fn write_private_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     ensure_private_dir(parent)?;
 
     let suffix = random_hex_id(8)?;
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp_path = parent.join(format!(".{fname}.{suffix}.tmp"));
 
     let mut opts = OpenOptions::new();
@@ -448,7 +448,11 @@ fn ensure_default_folders(db: &mut StorageDb) -> Result<(), String> {
         return Ok(());
     }
     let t = now_ms();
-    for (id, name) in [("livros", "Livros"), ("artigos", "Artigos"), ("notas", "Notas")] {
+    for (id, name) in [
+        ("livros", "Livros"),
+        ("artigos", "Artigos"),
+        ("notas", "Notas"),
+    ] {
         db.create_user_folder(id, name, t)
             .map_err(|_| "falha ao criar pasta inicial".to_string())?;
     }
@@ -479,9 +483,8 @@ fn harden_linux_process() {
     );
     #[cfg(not(debug_assertions))]
     {
-        let _ = rustix::process::set_dumpable_behavior(
-            rustix::process::DumpableBehavior::NotDumpable,
-        );
+        let _ =
+            rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
     }
 }
 
@@ -750,7 +753,17 @@ async fn import_file(
         .unwrap_or_default();
     if !matches!(
         ext.as_str(),
-        "pdf" | "epub" | "docx" | "odt" | "xlsx" | "ods" | "xls" | "md" | "txt" | "html" | "xhtml"
+        "pdf"
+            | "epub"
+            | "docx"
+            | "odt"
+            | "xlsx"
+            | "ods"
+            | "xls"
+            | "md"
+            | "txt"
+            | "html"
+            | "xhtml"
             | "htm"
     ) {
         return Err("formato de arquivo não suportado".to_string());
@@ -1017,11 +1030,7 @@ fn read_note_content(state: State<'_, AppState>, file_id: String) -> Result<Stri
 }
 
 #[tauri::command]
-fn update_note(
-    state: State<'_, AppState>,
-    file_id: String,
-    content: String,
-) -> Result<(), String> {
+fn update_note(state: State<'_, AppState>, file_id: String, content: String) -> Result<(), String> {
     let target_file = safe_local_file_path(&state.data_dir, &file_id)?;
     let bytes = content.as_bytes();
     if bytes.len() > MAX_NOTE_BYTES {
@@ -1197,7 +1206,11 @@ fn vault_status(state: State<'_, AppState>) -> Result<VaultStatus, String> {
         .lock()
         .map_err(|_| "erro de lock no cofre".to_string())?;
     let now = now_ms();
-    if guard.session.as_ref().is_some_and(|s| s.is_idle_expired(now)) {
+    if guard
+        .session
+        .as_ref()
+        .is_some_and(|s| s.is_idle_expired(now))
+    {
         guard.epoch = guard.epoch.wrapping_add(1);
         guard.session = None;
     }
@@ -1427,8 +1440,8 @@ async fn vault_unlock_recovery(
 
     let (header, dek, vault_id) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
-            let rk = decode_recovery_key(&rk_str)
-                .map_err(|_| "Recovery Key inválida".to_string())?;
+            let rk =
+                decode_recovery_key(&rk_str).map_err(|_| "Recovery Key inválida".to_string())?;
             let raw = read_header_bounded(&hdr_path)?;
             let header = VaultHeader::from_bytes(&raw)
                 .map_err(|_| "header do Cofre inválido".to_string())?;
@@ -1465,7 +1478,10 @@ fn vault_folder_id_for_name(folder_name: &str) -> String {
     format!("vfld-{hex}")
 }
 
-fn entry_to_vault_doc(data_dir: &Path, entry: &sync_engine::CatalogEntry) -> (FolderDto, DocumentDto) {
+fn entry_to_vault_doc(
+    data_dir: &Path,
+    entry: &sync_engine::CatalogEntry,
+) -> (FolderDto, DocumentDto) {
     let (folder_name, filename) = match entry.logical_path.split_once('/') {
         Some((dir, rest)) => (dir, rest.rsplit('/').next().unwrap_or(rest)),
         None => ("Cofre", entry.logical_path.as_str()),

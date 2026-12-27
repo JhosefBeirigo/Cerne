@@ -47,7 +47,11 @@ pub struct NewLocalFile<'a> {
 }
 
 fn clean_fts_text(text: &str) -> String {
-    if !text.as_bytes().iter().any(|&b| matches!(b, 0x00 | 0x02 | 0x03)) {
+    if !text
+        .as_bytes()
+        .iter()
+        .any(|&b| matches!(b, 0x00 | 0x02 | 0x03))
+    {
         return text.to_string();
     }
     text.chars()
@@ -122,7 +126,9 @@ impl StorageDb {
             )
             .optional()?;
         if dup.is_some() {
-            return Err(StorageError::InvalidArgument("já existe pasta com esse nome"));
+            return Err(StorageError::InvalidArgument(
+                "já existe pasta com esse nome",
+            ));
         }
         tx.execute(
             "INSERT INTO drive_folders (drive_folder_id, parent_drive_id, name, logical_path, role, created_time_ms, is_deleted)
@@ -173,7 +179,9 @@ impl StorageDb {
             )
             .optional()?;
         if dup.is_some() {
-            return Err(StorageError::InvalidArgument("já existe pasta com esse nome"));
+            return Err(StorageError::InvalidArgument(
+                "já existe pasta com esse nome",
+            ));
         }
 
         // Atualiza a pasta e quaisquer subpastas descendentes via CTE recursiva.
@@ -493,8 +501,9 @@ impl StorageDb {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let folder_path =
-                folder_path.ok_or(StorageError::InvalidArgument("pasta destino não encontrada"))?;
+            let folder_path = folder_path.ok_or(StorageError::InvalidArgument(
+                "pasta destino não encontrada",
+            ))?;
             let expected_rel = format!("{folder_path}/{}", file.filename);
             if file.relative_path != expected_rel {
                 return Err(StorageError::InvariantViolation(
@@ -658,8 +667,9 @@ impl StorageDb {
                 |r| r.get(0),
             )
             .optional()?;
-        let folder_path =
-            folder_path.ok_or(StorageError::InvalidArgument("pasta destino não encontrada"))?;
+        let folder_path = folder_path.ok_or(StorageError::InvalidArgument(
+            "pasta destino não encontrada",
+        ))?;
         let row: Option<(i64, String)> = tx
             .query_row(
                 "SELECT seq, filename FROM files WHERE id = ?1 AND is_deleted = 0;",
@@ -708,7 +718,10 @@ impl StorageDb {
             "UPDATE files SET is_deleted = 1, deleted_at_ms = ?1 WHERE seq = ?2;",
             params![now_ms, seq],
         )?;
-        tx.execute("DELETE FROM index_queue WHERE file_id = ?1;", params![file_id])?;
+        tx.execute(
+            "DELETE FROM index_queue WHERE file_id = ?1;",
+            params![file_id],
+        )?;
         tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
         tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
         tx.commit()?;
@@ -821,7 +834,10 @@ impl StorageDb {
         let Some(seq) = seq else {
             return Ok(false);
         };
-        tx.execute("DELETE FROM index_queue WHERE file_id = ?1;", params![file_id])?;
+        tx.execute(
+            "DELETE FROM index_queue WHERE file_id = ?1;",
+            params![file_id],
+        )?;
         tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
         tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
         let deleted = tx.execute("DELETE FROM files WHERE seq = ?1;", params![seq])?;
@@ -831,7 +847,9 @@ impl StorageDb {
 
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
         if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
-            return Err(StorageError::InvalidArgument("chave de configuração inválida"));
+            return Err(StorageError::InvalidArgument(
+                "chave de configuração inválida",
+            ));
         }
         let val: Option<String> = self
             .conn
@@ -847,7 +865,9 @@ impl StorageDb {
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StorageError> {
         self.ensure_writable()?;
         if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
-            return Err(StorageError::InvalidArgument("chave de configuração inválida"));
+            return Err(StorageError::InvalidArgument(
+                "chave de configuração inválida",
+            ));
         }
         if value.len() > 64 * 1024 {
             return Err(StorageError::InvalidArgument(
@@ -878,8 +898,8 @@ mod tests {
         assert!(db.create_user_folder("../evil", "Evil", 3).is_err());
 
         // Invariante basename e prefixo exato de pasta.
-        assert!(db
-            .insert_local_file(&NewLocalFile {
+        assert!(
+            db.insert_local_file(&NewLocalFile {
                 id: "bad-1",
                 parent_folder_id: Some("f1"),
                 relative_path: "Notas/errado.md",
@@ -891,9 +911,10 @@ mod tests {
                 now_ms: 10,
                 body_text: Some("x"),
             })
-            .is_err());
-        assert!(db
-            .insert_local_file(&NewLocalFile {
+            .is_err()
+        );
+        assert!(
+            db.insert_local_file(&NewLocalFile {
                 id: "bad-sub",
                 parent_folder_id: Some("f1"),
                 relative_path: "Livros/sub/a.md",
@@ -905,7 +926,8 @@ mod tests {
                 now_ms: 10,
                 body_text: Some("x"),
             })
-            .is_err());
+            .is_err()
+        );
 
         db.insert_local_file(&NewLocalFile {
             id: "doc-1",
@@ -992,13 +1014,20 @@ mod tests {
 
         // Settings persistência em app_settings.
         db.set_setting("ui.theme", "dracula").unwrap();
-        assert_eq!(db.get_setting("ui.theme").unwrap().as_deref(), Some("dracula"));
+        assert_eq!(
+            db.get_setting("ui.theme").unwrap().as_deref(),
+            Some("dracula")
+        );
 
         // Soft delete da pasta cascateia para o arquivo e limpa FTS5.
         let removed = db.soft_delete_user_folder("f2", 99).unwrap();
         assert_eq!(removed, vec!["doc-1".to_string()]);
         assert!(db.list_active_files().unwrap().is_empty());
-        assert!(db.search_combined_literal("machado", 10).unwrap().is_empty());
+        assert!(
+            db.search_combined_literal("machado", 10)
+                .unwrap()
+                .is_empty()
+        );
         assert!(db.soft_delete_user_folder("inexistente", 100).is_err());
     }
 }

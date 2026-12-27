@@ -244,16 +244,19 @@ pub fn upsert_vault_entry(
     plaintext: &[u8],
 ) -> Result<CatalogEntry, String> {
     let normalized = normalize_logical_path_nfc(logical_path.trim());
-    validate_logical_path(&normalized).map_err(|_| "caminho lógico inválido no Cofre".to_string())?;
+    validate_logical_path(&normalized)
+        .map_err(|_| "caminho lógico inválido no Cofre".to_string())?;
 
     let mut catalog = load_local_catalog(data_dir, dek, name_key, vstate)?;
     let entry_uuid = match existing_entry_id {
         Some(hex_id) => parse_hex16(hex_id)?,
         None => random_uuid16()?,
     };
-    if catalog.entries.iter().any(|e| {
-        e.deleted.is_none() && e.entry_uuid != entry_uuid && e.logical_path == normalized
-    }) {
+    if catalog
+        .entries
+        .iter()
+        .any(|e| e.deleted.is_none() && e.entry_uuid != entry_uuid && e.logical_path == normalized)
+    {
         return Err("já existe outro arquivo ativo com este caminho no Cofre".to_string());
     }
     if existing_entry_id.is_some()
@@ -351,9 +354,7 @@ pub fn blob_ciphertext_size(data_dir: &Path, blob_uuid: &[u8; 16]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vault_crypto::{
-        Argon2Params, RecoveryKey, VaultHeader, derive_name_key, derive_state_key,
-    };
+    use vault_crypto::{Argon2Params, RecoveryKey, VaultHeader, derive_name_key, derive_state_key};
 
     #[test]
     fn vault_store_encrypts_persists_reloads_and_hides_plaintext_on_disk() {
@@ -406,13 +407,20 @@ mod tests {
 
         // Verifica que nem o conteúdo nem o nome do arquivo aparecem em claro no disco!
         let blob_raw = fs::read(blob_file_path(&dir, &entry.head_blob_uuid)).unwrap();
-        assert!(!blob_raw.windows(secret_text.len()).any(|w| w == secret_text));
+        assert!(
+            !blob_raw
+                .windows(secret_text.len())
+                .any(|w| w == secret_text)
+        );
         assert!(!blob_raw.windows(7).any(|w| w == b"imposto"));
 
         // Recarrega catálogo e decifra blob.
         let reloaded = load_local_catalog(&dir, &dek, &name_key, &vstate).unwrap();
         assert_eq!(reloaded.entries.len(), 1);
-        assert_eq!(reloaded.entries[0].logical_path, "Documentos/imposto-2026.md");
+        assert_eq!(
+            reloaded.entries[0].logical_path,
+            "Documentos/imposto-2026.md"
+        );
         let plain = read_vault_blob(&dir, &dek, reloaded.entries[0].head_blob_uuid).unwrap();
         assert_eq!(plain.as_slice(), secret_text);
 

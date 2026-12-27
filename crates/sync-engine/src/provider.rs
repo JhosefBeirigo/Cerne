@@ -71,10 +71,9 @@ impl SyncProvider for MockSyncProvider {
     }
 
     fn download_bytes(&self, file_id: &str) -> Result<Vec<u8>, SyncEngineError> {
-        let entry = self
-            .files
-            .get(file_id)
-            .ok_or_else(|| SyncEngineError::Provider(format!("arquivo não encontrado: {file_id}")))?;
+        let entry = self.files.get(file_id).ok_or_else(|| {
+            SyncEngineError::Provider(format!("arquivo não encontrado: {file_id}"))
+        })?;
         if entry.meta.trashed {
             return Err(SyncEngineError::Provider(format!(
                 "arquivo está na lixeira: {file_id}"
@@ -130,10 +129,9 @@ impl SyncProvider for MockSyncProvider {
     }
 
     fn trash_file(&mut self, file_id: &str) -> Result<(), SyncEngineError> {
-        let entry = self
-            .files
-            .get_mut(file_id)
-            .ok_or_else(|| SyncEngineError::Provider(format!("arquivo não encontrado: {file_id}")))?;
+        let entry = self.files.get_mut(file_id).ok_or_else(|| {
+            SyncEngineError::Provider(format!("arquivo não encontrado: {file_id}"))
+        })?;
         entry.meta.trashed = true;
         Ok(())
     }

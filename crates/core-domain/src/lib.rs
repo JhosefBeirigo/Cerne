@@ -31,7 +31,10 @@ pub struct HlcOverflowError;
 
 impl fmt::Display for HlcOverflowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "overflow do Hybrid Logical Clock (wall_ms e counter no máximo)")
+        write!(
+            f,
+            "overflow do Hybrid Logical Clock (wall_ms e counter no máximo)"
+        )
     }
 }
 
@@ -91,7 +94,11 @@ impl Hlc {
         let (remote_wall, remote_counter, clamped) = if remote_u128 > max_allowed_u128
             || (remote_u128 == max_allowed_u128 && remote.counter == u32::MAX)
         {
-            (max_allowed_u128.min(u128::from(u64::MAX)) as u64, None, true)
+            (
+                max_allowed_u128.min(u128::from(u64::MAX)) as u64,
+                None,
+                true,
+            )
         } else {
             (remote.wall_ms, Some(remote.counter), false)
         };
@@ -147,15 +154,22 @@ impl fmt::Display for PathValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => write!(f, "caminho vazio"),
-            Self::LeadingOrTrailingSlash => write!(f, "caminho não pode iniciar ou terminar com '/'"),
+            Self::LeadingOrTrailingSlash => {
+                write!(f, "caminho não pode iniciar ou terminar com '/'")
+            }
             Self::ControlChar => write!(f, "caminho contém caractere de controle ou NUL"),
-            Self::BidiOrFormatChar => write!(f, "caminho contém caractere de formatação/bidi proibido"),
+            Self::BidiOrFormatChar => {
+                write!(f, "caminho contém caractere de formatação/bidi proibido")
+            }
             Self::BackslashNotAllowed => write!(f, "caminho não pode conter '\\'"),
             Self::InvalidSegment => write!(f, "segmento inválido no caminho"),
             Self::SegmentTooLong => write!(f, "segmento excede {MAX_SEGMENT_BYTES} bytes UTF-8"),
             Self::PathTooLong => write!(f, "caminho completo excede {MAX_PATH_BYTES} bytes UTF-8"),
             Self::NotNormalizedNfc => write!(f, "caminho deve estar normalizado em Unicode NFC"),
-            Self::InvalidConflictId => write!(f, "identificador de conflito deve ter 8 caracteres hex minúsculos"),
+            Self::InvalidConflictId => write!(
+                f,
+                "identificador de conflito deve ter 8 caracteres hex minúsculos"
+            ),
             Self::InvalidEntityId => write!(f, "identificador de entidade inválido"),
         }
     }
@@ -336,7 +350,9 @@ mod tests {
             counter: u32::MAX,
             node: VaultDeviceId([9u8; 16]),
         };
-        let bumped = at_max_counter.tick(1_000, VaultDeviceId([1u8; 16])).unwrap();
+        let bumped = at_max_counter
+            .tick(1_000, VaultDeviceId([1u8; 16]))
+            .unwrap();
         assert_eq!((bumped.wall_ms, bumped.counter), (1_001, 0));
         assert!(bumped > at_max_counter);
 
@@ -476,7 +492,16 @@ mod tests {
 
         // validate_entity_id bloqueia traversal e separadores
         assert!(validate_entity_id("doc-0123456789abcdef").is_ok());
-        for bad in ["", ".", "..", "../vault_state.enc", "/etc/passwd", "a/b", "a\\b", "id 1"] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../vault_state.enc",
+            "/etc/passwd",
+            "a/b",
+            "a\\b",
+            "id 1",
+        ] {
             assert_eq!(
                 validate_entity_id(bad),
                 Err(PathValidationError::InvalidEntityId)

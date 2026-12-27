@@ -53,9 +53,15 @@ impl fmt::Display for GDriveError {
             Self::OAuthError(msg) => write!(f, "erro OAuth: {msg}"),
             Self::Unauthorized => write!(f, "token de acesso inválido ou expirado (401)"),
             Self::NotFound => write!(f, "recurso remoto não encontrado (404)"),
-            Self::TokenOrSessionExpired => write!(f, "startPageToken expirado ou inválido (410/400)"),
-            Self::UploadSessionExpired => write!(f, "sessão de upload resumível expirada (404/410)"),
-            Self::StorageQuotaExceeded => write!(f, "cota de armazenamento do Google Drive excedida"),
+            Self::TokenOrSessionExpired => {
+                write!(f, "startPageToken expirado ou inválido (410/400)")
+            }
+            Self::UploadSessionExpired => {
+                write!(f, "sessão de upload resumível expirada (404/410)")
+            }
+            Self::StorageQuotaExceeded => {
+                write!(f, "cota de armazenamento do Google Drive excedida")
+            }
             Self::RateLimited { retry_after_secs } => match retry_after_secs {
                 Some(s) => write!(f, "limite de taxa da API Google Drive (tentar após {s}s)"),
                 None => write!(f, "limite de taxa da API Google Drive atingido"),

@@ -7,7 +7,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use core_domain::validate_logical_path;
-use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, DatabaseName, OpenFlags, OptionalExtension, TransactionBehavior, params,
+};
 
 pub mod library;
 pub mod sync_store;
@@ -82,7 +84,10 @@ impl fmt::Display for StorageError {
                 "banco aberto em modo somente-leitura (schema futuro user_version={version})"
             ),
             Self::PendingSidecarInReadOnlyDir => {
-                write!(f, "arquivo -wal/-journal pendente em diretório somente-leitura")
+                write!(
+                    f,
+                    "arquivo -wal/-journal pendente em diretório somente-leitura"
+                )
             }
             Self::InvariantViolation(msg) => write!(f, "invariante violada: {msg}"),
         }
@@ -246,7 +251,8 @@ impl StorageDb {
             if conn.is_readonly(DatabaseName::Main)? {
                 conn.execute_batch(SAFETY_PRAGMAS_SQL)?;
                 conn.execute_batch("PRAGMA query_only = ON;")?;
-                let found_version: u32 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+                let found_version: u32 =
+                    conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
                 if found_version == 0 {
                     return Err(StorageError::InvariantViolation(
                         "banco somente-leitura não inicializado (user_version=0)",
@@ -316,8 +322,7 @@ impl StorageDb {
     fn initialize(mut conn: Connection, expect_file_backed: bool) -> Result<Self, StorageError> {
         conn.execute_batch(SAFETY_PRAGMAS_SQL)?;
 
-        let current_version: u32 =
-            conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        let current_version: u32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
         if current_version > SCHEMA_VERSION {
             conn.execute_batch("PRAGMA query_only = ON;")?;
             return Ok(Self {
@@ -414,18 +419,24 @@ impl StorageDb {
 
     /// Retorna o valor atual de `PRAGMA user_version`.
     pub fn user_version(&self) -> Result<u32, StorageError> {
-        Ok(self.conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))?)
     }
 
     /// Retorna o valor atual de `PRAGMA auto_vacuum` (`2` = `INCREMENTAL`).
     pub fn auto_vacuum(&self) -> Result<i64, StorageError> {
-        Ok(self.conn.query_row("PRAGMA auto_vacuum;", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("PRAGMA auto_vacuum;", [], |r| r.get(0))?)
     }
 
     /// Atualiza apenas `files_fts_meta` lendo `filename`/`relative_path` de `files` como fonte única.
     pub fn sync_fts_meta(&mut self, file_seq: i64) -> Result<(), StorageError> {
         self.ensure_writable()?;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row: Option<(String, String)> = tx
             .query_row(
                 "SELECT filename, relative_path FROM files WHERE seq = ?1 AND is_deleted = 0;",
@@ -433,20 +444,19 @@ impl StorageDb {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let (filename, relative_path) =
-            row.ok_or(StorageError::FileNotFoundOrDeleted(file_seq))?;
+        let (filename, relative_path) = row.ok_or(StorageError::FileNotFoundOrDeleted(file_seq))?;
         validate_logical_path(&relative_path)?;
-        let expected_basename = relative_path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&relative_path);
+        let expected_basename = relative_path.rsplit('/').next().unwrap_or(&relative_path);
         if filename != expected_basename {
             return Err(StorageError::InvariantViolation(
                 "filename diverge do basename de relative_path",
             ));
         }
 
-        tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![file_seq])?;
+        tx.execute(
+            "DELETE FROM files_fts_meta WHERE rowid = ?1;",
+            params![file_seq],
+        )?;
         tx.execute(
             "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
             params![file_seq, filename, relative_path],
@@ -471,9 +481,9 @@ impl StorageDb {
                         "indexing.max_text_bytes inválido",
                     ));
                 }
-                let n = s
-                    .parse::<usize>()
-                    .map_err(|_| StorageError::InvalidArgument("indexing.max_text_bytes inválido"))?;
+                let n = s.parse::<usize>().map_err(|_| {
+                    StorageError::InvalidArgument("indexing.max_text_bytes inválido")
+                })?;
                 if n == 0 || n > MAX_HARD_TEXT_BYTES {
                     return Err(StorageError::InvalidArgument(
                         "indexing.max_text_bytes fora da faixa permitida",
@@ -500,7 +510,9 @@ impl StorageDb {
                 max: MAX_HARD_TEXT_BYTES,
             });
         }
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let max_bytes = Self::read_max_text_bytes(&tx)?;
         if extracted_text.len() > max_bytes {
             return Err(StorageError::TextTooLarge {
@@ -572,7 +584,10 @@ impl StorageDb {
             params![clean_text.chars().count() as i64, job.file_id],
         )?;
 
-        tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![file_seq])?;
+        tx.execute(
+            "DELETE FROM files_fts_body WHERE rowid = ?1;",
+            params![file_seq],
+        )?;
         tx.execute(
             "INSERT INTO files_fts_body (rowid, extracted_text) VALUES (?1, ?2);",
             params![file_seq, clean_text.as_ref()],
@@ -657,7 +672,11 @@ impl StorageDb {
 
     /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5 (`AND` implícito;
     /// ordem livre). Aceita `off-line`, `arquivo.pdf`, `c++`, `12:30`, aspas e até `MAX_LITERAL_TERMS`.
-    pub fn search_body_literal(&self, user_input: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
+    pub fn search_body_literal(
+        &self,
+        user_input: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StorageError> {
         let query = Self::build_literal_fts_query(user_input)?;
         self.execute_fts_body_query(&query, limit)
     }
@@ -677,7 +696,8 @@ impl StorageDb {
         if results.len() >= limit {
             return Ok(results);
         }
-        let meta_limit = i64::try_from(limit.min(MAX_SEARCH_LIMIT)).unwrap_or(MAX_SEARCH_LIMIT as i64);
+        let meta_limit =
+            i64::try_from(limit.min(MAX_SEARCH_LIMIT)).unwrap_or(MAX_SEARCH_LIMIT as i64);
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.id, f.relative_path, f.filename,
                     snippet(files_fts_meta, 1, ?1, ?2, '…', 12) AS snip
@@ -707,7 +727,10 @@ impl StorageDb {
             if results.len() >= limit {
                 break;
             }
-            if !results.iter().any(|existing| existing.file_id == hit.file_id) {
+            if !results
+                .iter()
+                .any(|existing| existing.file_id == hit.file_id)
+            {
                 results.push(hit);
             }
         }
@@ -717,12 +740,20 @@ impl StorageDb {
     /// Busca full-text insensível a acentos (`unicode61 remove_diacritics 2`) apenas em itens ativos.
     /// `limit == 0` retorna vazio; `limit > MAX_SEARCH_LIMIT` é limitado (nunca wrap negativo).
     /// Aceita sintaxe FTS5 validada por `validate_fts_query` (para entrada livre, prefira `search_body_literal`).
-    pub fn search_body(&self, match_query: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
+    pub fn search_body(
+        &self,
+        match_query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StorageError> {
         let trimmed = validate_fts_query(match_query)?;
         self.execute_fts_body_query(trimmed, limit)
     }
 
-    fn execute_fts_body_query(&self, fts_match: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
+    fn execute_fts_body_query(
+        &self,
+        fts_match: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StorageError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -741,7 +772,12 @@ impl StorageDb {
         )?;
         let rows = stmt
             .query_map(
-                params![SNIPPET_OPEN_MARK, SNIPPET_CLOSE_MARK, fts_match, clamped_limit],
+                params![
+                    SNIPPET_OPEN_MARK,
+                    SNIPPET_CLOSE_MARK,
+                    fts_match,
+                    clamped_limit
+                ],
                 |row| {
                     Ok(SearchHit {
                         file_id: row.get(0)?,
@@ -759,9 +795,13 @@ impl StorageDb {
     pub fn merge_fts_segments(&mut self, pages: i32) -> Result<(), StorageError> {
         self.ensure_writable()?;
         if !(1..=1024).contains(&pages) {
-            return Err(StorageError::InvalidArgument("pages deve estar em 1..=1024"));
+            return Err(StorageError::InvalidArgument(
+                "pages deve estar em 1..=1024",
+            ));
         }
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO files_fts_meta(files_fts_meta, rank) VALUES('merge', ?1);",
             params![pages],
@@ -879,9 +919,7 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
      -> Result<(), StorageError> {
         if *near_dist && !t.is_empty() {
             // Protege contra signed int overflow (UB) em sqlite3Fts5ParseSetDistance (SQLite 3.46.0).
-            let dist = t
-                .parse::<u32>()
-                .map_err(|_| StorageError::InvalidQuery)?;
+            let dist = t.parse::<u32>().map_err(|_| StorageError::InvalidQuery)?;
             if dist > 1000 {
                 return Err(StorageError::InvalidQuery);
             }
@@ -956,12 +994,24 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
         }
         match c {
             '"' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+                flush_term(
+                    &mut term,
+                    &mut last_quoted_alnum,
+                    &mut wildcard_count,
+                    &mut term_count,
+                    &mut expect_near_distance,
+                )?;
                 in_quotes = true;
                 current_quoted_alnum = 0;
             }
             '(' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+                flush_term(
+                    &mut term,
+                    &mut last_quoted_alnum,
+                    &mut wildcard_count,
+                    &mut term_count,
+                    &mut expect_near_distance,
+                )?;
                 paren_depth += 1;
                 if paren_depth > MAX_PAREN_DEPTH {
                     return Err(StorageError::InvalidQuery);
@@ -969,14 +1019,26 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
                 prev_non_ws = Some('(');
             }
             ')' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+                flush_term(
+                    &mut term,
+                    &mut last_quoted_alnum,
+                    &mut wildcard_count,
+                    &mut term_count,
+                    &mut expect_near_distance,
+                )?;
                 paren_depth = paren_depth
                     .checked_sub(1)
                     .ok_or(StorageError::InvalidQuery)?;
                 prev_non_ws = Some(')');
             }
             ' ' | '\t' | '\n' | '\r' | '+' | '^' | ',' | '{' | '}' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+                flush_term(
+                    &mut term,
+                    &mut last_quoted_alnum,
+                    &mut wildcard_count,
+                    &mut term_count,
+                    &mut expect_near_distance,
+                )?;
                 if c == ',' {
                     expect_near_distance = true;
                 }
@@ -988,7 +1050,13 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
                 return Err(StorageError::InvalidQuery);
             }
             '-' => {
-                flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+                flush_term(
+                    &mut term,
+                    &mut last_quoted_alnum,
+                    &mut wildcard_count,
+                    &mut term_count,
+                    &mut expect_near_distance,
+                )?;
                 prev_non_ws = Some('-');
             }
             _ => {
@@ -997,7 +1065,13 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
             }
         }
     }
-    flush_term(&mut term, &mut last_quoted_alnum, &mut wildcard_count, &mut term_count, &mut expect_near_distance)?;
+    flush_term(
+        &mut term,
+        &mut last_quoted_alnum,
+        &mut wildcard_count,
+        &mut term_count,
+        &mut expect_near_distance,
+    )?;
     if in_quotes || paren_depth != 0 {
         return Err(StorageError::InvalidQuery);
     }
@@ -1088,7 +1162,8 @@ mod tests {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755));
+                let _ =
+                    std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o755));
             }
             let _ = std::fs::remove_dir_all(&self.path);
         }
@@ -1212,7 +1287,8 @@ mod tests {
                 .map(|s| s.trim().to_string());
             if uid.as_deref() != Some("0") {
                 // Verifica que arquivo recém-criado recebeu 0o600.
-                let created_mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+                let created_mode =
+                    std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
                 assert_eq!(created_mode, 0o600);
 
                 // Banco v1 dedicado para exercitar exatamente o ramo conn.is_readonly e dir 0o555.
@@ -1227,9 +1303,18 @@ mod tests {
                 let mut ro_file = StorageDb::open(&v1_path).unwrap();
                 assert!(ro_file.is_read_only());
                 assert!(!ro_file.is_read_only_future_schema());
-                assert!(matches!(ro_file.sync_fts_meta(1), Err(StorageError::ReadOnly)));
-                assert!(matches!(ro_file.claim_next_index_job(1), Err(StorageError::ReadOnly)));
-                assert!(matches!(ro_file.merge_fts_segments(1), Err(StorageError::ReadOnly)));
+                assert!(matches!(
+                    ro_file.sync_fts_meta(1),
+                    Err(StorageError::ReadOnly)
+                ));
+                assert!(matches!(
+                    ro_file.claim_next_index_job(1),
+                    Err(StorageError::ReadOnly)
+                ));
+                assert!(matches!(
+                    ro_file.merge_fts_segments(1),
+                    Err(StorageError::ReadOnly)
+                ));
                 drop(ro_file);
                 // Garante que open() NÃO alterou 0o444 para 0o600!
                 let after_mode = std::fs::metadata(&v1_path).unwrap().permissions().mode() & 0o777;
@@ -1237,23 +1322,27 @@ mod tests {
                 std::fs::set_permissions(&v1_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
                 // Dir 0o555 com banco v1 limpo -> read_only=true, future=false.
-                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o555)).unwrap();
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o555))
+                    .unwrap();
                 let ro_dir_v1 = StorageDb::open(&v1_path).unwrap();
                 assert!(ro_dir_v1.is_read_only());
                 assert!(!ro_dir_v1.is_read_only_future_schema());
                 drop(ro_dir_v1);
-                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
 
                 // Dir 0o555 com -wal pendente -> PendingSidecarInReadOnlyDir pela API pública open().
                 let v1_wal = v1_dir.path.join("v1.db-wal");
                 let _ = std::fs::remove_file(&v1_wal);
                 std::fs::write(&v1_wal, b"pending").unwrap();
-                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o555)).unwrap();
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o555))
+                    .unwrap();
                 assert!(matches!(
                     StorageDb::open(&v1_path),
                     Err(StorageError::PendingSidecarInReadOnlyDir)
                 ));
-                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&v1_dir.path, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
             }
         }
     }
@@ -1344,7 +1433,10 @@ mod tests {
             Err(StorageError::TextTooLarge { len: 101, max: 100 })
         ));
         db.conn()
-            .execute("DELETE FROM app_settings WHERE key = 'indexing.max_text_bytes';", [])
+            .execute(
+                "DELETE FROM app_settings WHERE key = 'indexing.max_text_bytes';",
+                [],
+            )
             .unwrap();
 
         // STX/ETX em palavra NÃO pesquisada somem; NUL entre dois tokens vira espaço (não funde).
@@ -1382,9 +1474,11 @@ mod tests {
         assert!(db.search_body("educacao", 0).unwrap().is_empty());
         let hits = db.search_body("educacao AND acao", usize::MAX).unwrap();
         assert_eq!(hits.len(), 1);
-        assert!(hits[0]
-            .snippet
-            .contains(&format!("{SNIPPET_OPEN_MARK}Educação{SNIPPET_CLOSE_MARK}")));
+        assert!(
+            hits[0]
+                .snippet
+                .contains(&format!("{SNIPPET_OPEN_MARK}Educação{SNIPPET_CLOSE_MARK}"))
+        );
 
         for bad_q in [
             "   ",
@@ -1406,41 +1500,121 @@ mod tests {
         // Busca com ":" dentro de aspas e prefixo cotado >= 2 chars devem ser aceitos.
         assert!(db.search_body("\"nota: resumo\"", 10).is_ok());
         assert!(db.search_body("\"ab\"*", 10).is_ok());
-        assert!(matches!(db.search_body("\"a\"*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("ab* cd* ef* gh* ij*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("NEAR(a*, 10)", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("NEAR(\"a\"*, 10)", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("NEAR(foo bar, abc)", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("NEAR(a b, 99999999999999999999)", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("NEAR(a b, 1001)", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(
+            db.search_body("\"a\"*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("ab* cd* ef* gh* ij*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("NEAR(a*, 10)", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("NEAR(\"a\"*, 10)", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("NEAR(foo bar, abc)", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("NEAR(a b, 99999999999999999999)", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("NEAR(a b, 1001)", 10),
+            Err(StorageError::InvalidQuery)
+        ));
         assert!(db.search_body("NEAR(educacao brasileira, 5)", 10).is_ok());
-        assert!(matches!(db.search_body("\"a \"*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("a\u{0301}*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("\"foo a\"*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("\"a-b\"*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("\"ab\"\"c\"*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("ab**", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("a*beta", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("a*b*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("a_z*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("abc\u{200B}z*", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("foo-files_fts_x", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("foo-files_fts_body", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("foo-files_fts_meta", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("foo{files_fts_body}", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(db.search_body("foo-f.id", 10), Err(StorageError::InvalidQuery)));
+        assert!(matches!(
+            db.search_body("\"a \"*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("a\u{0301}*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("\"foo a\"*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("\"a-b\"*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("\"ab\"\"c\"*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("ab**", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("a*beta", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("a*b*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("a_z*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("abc\u{200B}z*", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("foo-files_fts_x", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("foo-files_fts_body", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("foo-files_fts_meta", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("foo{files_fts_body}", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            db.search_body("foo-f.id", 10),
+            Err(StorageError::InvalidQuery)
+        ));
         assert!(matches!(
             db.search_body("a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q", 10),
             Err(StorageError::InvalidQuery)
         ));
-        assert!(db.search_body_literal("off-line arquivo.pdf c++", 10).is_ok());
+        assert!(
+            db.search_body_literal("off-line arquivo.pdf c++", 10)
+                .is_ok()
+        );
         // Busca literal aceita frases > 16 palavras e realmente retorna o hit.
-        let lit_hits = db.search_body_literal("Educação brasileira ação alfa beta", 10).unwrap();
+        let lit_hits = db
+            .search_body_literal("Educação brasileira ação alfa beta", 10)
+            .unwrap();
         assert_eq!(lit_hits.len(), 1);
         assert_eq!(lit_hits[0].file_id, "u1");
-        assert!(db.search_body_literal("a b c d e f g h i j k l m n o p q r s t", 10).is_ok());
-        assert!(matches!(db.search_body("", 10), Err(StorageError::InvalidQuery)));
-        assert!(matches!(StorageDb::open(""), Err(StorageError::InvalidArgument(_))));
+        assert!(
+            db.search_body_literal("a b c d e f g h i j k l m n o p q r s t", 10)
+                .is_ok()
+        );
+        assert!(matches!(
+            db.search_body("", 10),
+            Err(StorageError::InvalidQuery)
+        ));
+        assert!(matches!(
+            StorageDb::open(""),
+            Err(StorageError::InvalidArgument(_))
+        ));
         assert!(matches!(
             db.search_body(&"a".repeat(MAX_QUERY_BYTES + 1), 10),
             Err(StorageError::InvalidQuery)
@@ -1546,20 +1720,22 @@ mod tests {
             .is_err());
 
         // reading_progress.percent fora de [0, 100].
-        assert!(db
-            .conn()
-            .execute(
-                "INSERT INTO reading_progress VALUES ('f1', 'p1', -1.0, 1, 'dev');",
-                [],
-            )
-            .is_err());
-        assert!(db
-            .conn()
-            .execute(
-                "INSERT INTO reading_progress VALUES ('f1', 'p1', 101.0, 1, 'dev');",
-                [],
-            )
-            .is_err());
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO reading_progress VALUES ('f1', 'p1', -1.0, 1, 'dev');",
+                    [],
+                )
+                .is_err()
+        );
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO reading_progress VALUES ('f1', 'p1', 101.0, 1, 'dev');",
+                    [],
+                )
+                .is_err()
+        );
 
         // is_deleted = 0 com deleted_at_ms preenchido.
         assert!(db
@@ -1572,14 +1748,15 @@ mod tests {
             .is_err());
 
         // IN_FLIGHT sem claimed_at_ms na outbox.
-        assert!(db
-            .conn()
-            .execute(
-                "INSERT INTO outbox (op, file_id, status, claimed_at_ms, created_at_ms)
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO outbox (op, file_id, status, claimed_at_ms, created_at_ms)
                  VALUES ('UPLOAD', 'f1', 'IN_FLIGHT', NULL, 1);",
-                [],
-            )
-            .is_err());
+                    [],
+                )
+                .is_err()
+        );
 
         // INDEXING sem claimed_at_ms na index_queue.
         assert!(db
@@ -1682,13 +1859,14 @@ mod tests {
     #[test]
     fn outbox_constraints_conflicts_and_folder_constraints() {
         let db = StorageDb::open_in_memory().unwrap();
-        assert!(db
-            .conn()
-            .execute(
-                "INSERT INTO drive_folders VALUES ('self', 'self', 'S', 'S', 'USER', 1, 0);",
-                [],
-            )
-            .is_err());
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO drive_folders VALUES ('self', 'self', 'S', 'S', 'USER', 1, 0);",
+                    [],
+                )
+                .is_err()
+        );
 
         db.conn()
             .execute_batch(
@@ -1723,14 +1901,15 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(db
-            .conn()
-            .execute(
-                "INSERT INTO outbox (op, file_id, folder_id, status, created_at_ms)
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO outbox (op, file_id, folder_id, status, created_at_ms)
                  VALUES ('UPLOAD_READING_STATE', NULL, NULL, 'PENDING', 2);",
-                [],
-            )
-            .is_err());
+                    [],
+                )
+                .is_err()
+        );
 
         db.conn()
             .execute(

@@ -19,7 +19,7 @@ pub use container::{
     CATALOG_MAX_ENCRYPTED_LEN, CATALOG_MAX_PLAINTEXT_LEN, CHUNK_STRIDE, CONTAINER_FORMAT_VERSION,
     CONTAINER_HEADER_LEN, ContainerHeader, ContainerKind, DEFAULT_CHUNK_SIZE, MIN_CONTAINER_LEN,
     MIN_PLAINTEXT_LEN, POLY1305_TAG_LEN, READING_MAX_ENCRYPTED_LEN, READING_MAX_PLAINTEXT_LEN,
-    decrypt_container, encrypt_container, padme_len, padded_plaintext_len, read_plaintext_range,
+    decrypt_container, encrypt_container, padded_plaintext_len, padme_len, read_plaintext_range,
 };
 pub use header::{
     ARGON2_DEFAULT_M_KIB, ARGON2_DEFAULT_P, ARGON2_DEFAULT_T, ARGON2_MAX_M_KIB, ARGON2_MAX_P,
@@ -29,8 +29,8 @@ pub use header::{
 pub use reader::{ContainerReader, chunk_physical_offset};
 pub use recovery::{RecoveryKey, decode_recovery_key, encode_recovery_key};
 pub use state::{
-    DeviceKindHwm, OrphanEntry, STATE_AAD_LEN, STATE_FORMAT_VERSION, STATE_HEADER_LEN,
-    STATE_MAGIC, STATE_MAX_BYTES, STATE_TAG_LEN, StagingEntry, VaultStateEnvelope, VaultStateV1,
+    DeviceKindHwm, OrphanEntry, STATE_AAD_LEN, STATE_FORMAT_VERSION, STATE_HEADER_LEN, STATE_MAGIC,
+    STATE_MAX_BYTES, STATE_TAG_LEN, StagingEntry, VaultStateEnvelope, VaultStateV1,
     VaultUploadItem, decrypt_state, encrypt_state, load_state, save_state_atomic,
 };
 
@@ -91,13 +91,25 @@ pub enum VaultCryptoError {
     InvalidHeaderFlags(u8),
     InvalidChunkSize(u32),
     InvalidContainerKind(u8),
-    KindMismatch { expected: ContainerKind, found: ContainerKind },
+    KindMismatch {
+        expected: ContainerKind,
+        found: ContainerKind,
+    },
     InvalidSequence(u64),
     ContainerTooLarge,
-    HeaderVersionMismatch { filename: u64, binary: u64 },
-    HeaderVersionDowngrade { found: u64, hwm: u64 },
+    HeaderVersionMismatch {
+        filename: u64,
+        binary: u64,
+    },
+    HeaderVersionDowngrade {
+        found: u64,
+        hwm: u64,
+    },
     InvalidArgon2Params(&'static str),
-    Argon2ConfirmationRequired { m_kib: u32, t: u32 },
+    Argon2ConfirmationRequired {
+        m_kib: u32,
+        t: u32,
+    },
     MissingSessionKek,
     KeyDerivationFailed,
     AuthenticationFailed,
@@ -113,8 +125,13 @@ pub enum VaultCryptoError {
     UnsupportedStateVersion(u64),
     RandomFailed,
     EncryptionFailed,
-    SequenceRollback { found: u64, hwm: u64 },
-    SequenceEquivocation { seq: u64 },
+    SequenceRollback {
+        found: u64,
+        hwm: u64,
+    },
+    SequenceEquivocation {
+        seq: u64,
+    },
     IoError,
 }
 
@@ -131,7 +148,10 @@ impl fmt::Display for VaultCryptoError {
             Self::InvalidChunkSize(cs) => write!(f, "chunk_size inválido: {cs}"),
             Self::InvalidContainerKind(k) => write!(f, "kind de contêiner inválido: {k}"),
             Self::KindMismatch { expected, found } => {
-                write!(f, "kind de contêiner divergente: esperado {expected:?}, encontrado {found:?}")
+                write!(
+                    f,
+                    "kind de contêiner divergente: esperado {expected:?}, encontrado {found:?}"
+                )
             }
             Self::InvalidSequence(seq) => write!(f, "seq inválida para o kind do contêiner: {seq}"),
             Self::ContainerTooLarge => write!(f, "contêiner excede o teto permitido para seu kind"),
@@ -149,7 +169,10 @@ impl fmt::Display for VaultCryptoError {
                 "parâmetros Argon2id acima do teto automático (m={m_kib} KiB, t={t}); confirmação exigida"
             ),
             Self::MissingSessionKek => {
-                write!(f, "sessão não possui KEK de senha para rotacionar a Recovery Key")
+                write!(
+                    f,
+                    "sessão não possui KEK de senha para rotacionar a Recovery Key"
+                )
             }
             Self::KeyDerivationFailed => write!(f, "falha na derivação de chave"),
             Self::AuthenticationFailed => write!(f, "falha de autenticação criptográfica"),
@@ -171,7 +194,10 @@ impl fmt::Display for VaultCryptoError {
                 write!(f, "rollback de seq detectado: {found} < {hwm}")
             }
             Self::SequenceEquivocation { seq } => {
-                write!(f, "equívoco de seq detectado: seq={seq} com digest divergente")
+                write!(
+                    f,
+                    "equívoco de seq detectado: seq={seq} com digest divergente"
+                )
             }
             Self::IoError => write!(f, "erro de E/S ao acessar arquivo do cofre"),
         }
@@ -182,7 +208,10 @@ impl std::error::Error for VaultCryptoError {}
 
 /// Deriva `NameKey` da `DEK` para nomes de catálogo/leitura desvinculados de `vault_device_id`.
 pub fn derive_name_key(dek: &Dek) -> NameKey {
-    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-name-key-v1", dek.as_bytes()));
+    let derived = Zeroizing::new(blake3::derive_key(
+        "cerne-vault-name-key-v1",
+        dek.as_bytes(),
+    ));
     NameKey::from_bytes(*derived)
 }
 
@@ -233,7 +262,10 @@ pub fn derive_vault_conflict_entry_id(
     let mut material = Zeroizing::new([0u8; 32]);
     material[..16].copy_from_slice(entry_uuid);
     material[16..].copy_from_slice(loser_blob_uuid);
-    let derived = Zeroizing::new(blake3::derive_key("cerne-vault-conflict-id-v1", material.as_ref()));
+    let derived = Zeroizing::new(blake3::derive_key(
+        "cerne-vault-conflict-id-v1",
+        material.as_ref(),
+    ));
     let mut id = [0u8; 16];
     id.copy_from_slice(&derived[..16]);
     id[6] = (id[6] & 0x0F) | 0x40;

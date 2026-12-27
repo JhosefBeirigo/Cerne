@@ -59,22 +59,30 @@ impl OAuthConfig {
             ));
         }
         if self.client_id.chars().any(|c| c.is_control()) {
-            return Err(GDriveError::InvalidConfig("client_id contém caractere de controle"));
+            return Err(GDriveError::InvalidConfig(
+                "client_id contém caractere de controle",
+            ));
         }
         let parsed = Url::parse(&self.redirect_uri)
             .map_err(|_| GDriveError::InvalidConfig("redirect_uri inválida"))?;
         if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(GDriveError::InvalidConfig("redirect_uri não pode conter userinfo"));
+            return Err(GDriveError::InvalidConfig(
+                "redirect_uri não pode conter userinfo",
+            ));
         }
         if parsed.fragment().is_some() {
-            return Err(GDriveError::InvalidConfig("redirect_uri não pode conter fragmento"));
+            return Err(GDriveError::InvalidConfig(
+                "redirect_uri não pode conter fragmento",
+            ));
         }
         if parsed.query().is_some() {
-            return Err(GDriveError::InvalidConfig("redirect_uri não pode conter query string"));
+            return Err(GDriveError::InvalidConfig(
+                "redirect_uri não pode conter query string",
+            ));
         }
         let scheme = parsed.scheme();
-        let is_loopback = scheme == "http"
-            && matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"));
+        let is_loopback =
+            scheme == "http" && matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"));
         let is_allowed_app_link = scheme == "https"
             && self
                 .allowed_https_app_link_host
@@ -86,9 +94,9 @@ impl OAuthConfig {
                 .bytes()
                 .next()
                 .is_some_and(|b| b.is_ascii_lowercase())
-            && scheme
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'));
+            && scheme.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-')
+            });
         if !is_loopback && !is_reverse_dns_scheme && !is_allowed_app_link {
             return Err(GDriveError::InvalidConfig(
                 "redirect_uri deve ser loopback (127.0.0.1/[::1]), custom scheme reverse-DNS ou App Link HTTPS autorizado",
@@ -214,10 +222,7 @@ pub fn build_authorization_url(
 }
 
 fn sanitize_oauth_error_code(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_control())
-        .take(64)
-        .collect()
+    raw.chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 /// Valida o callback OAuth conferindo correspondência com `config.redirect_uri`,
@@ -261,7 +266,9 @@ pub fn validate_callback(
         match k.as_ref() {
             "code" => {
                 if code.is_some() {
-                    return Err(GDriveError::OAuthError("parâmetro 'code' duplicado".to_string()));
+                    return Err(GDriveError::OAuthError(
+                        "parâmetro 'code' duplicado".to_string(),
+                    ));
                 }
                 code = Some(Zeroizing::new(v.into_owned()));
             }
@@ -273,7 +280,9 @@ pub fn validate_callback(
             }
             "error" => {
                 if error.is_some() {
-                    return Err(GDriveError::OAuthError("parâmetro 'error' duplicado".to_string()));
+                    return Err(GDriveError::OAuthError(
+                        "parâmetro 'error' duplicado".to_string(),
+                    ));
                 }
                 error = Some(v.into_owned());
             }

@@ -68,7 +68,10 @@ impl HttpTransport for ReqwestTransport {
             header_map.append(name, val);
         }
 
-        let mut builder = self.client.request(method, &request.url).headers(header_map);
+        let mut builder = self
+            .client
+            .request(method, &request.url)
+            .headers(header_map);
         if !request.body.is_empty() {
             // Move o body sem clonar (evita cópia extra de segredos OAuth no heap).
             let body = std::mem::take(&mut request.body);
@@ -89,7 +92,11 @@ impl HttpTransport for ReqwestTransport {
         let headers: Vec<(String, String)> = resp
             .headers()
             .iter()
-            .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
+            .filter_map(|(k, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|s| (k.as_str().to_string(), s.to_string()))
+            })
             .collect();
 
         let mut body = Vec::new();

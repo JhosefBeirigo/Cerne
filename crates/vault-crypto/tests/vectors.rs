@@ -8,7 +8,7 @@ use vault_crypto::{
     POLY1305_TAG_LEN, READING_MAX_PLAINTEXT_LEN, RecoveryKey, VaultCryptoError, VaultHeader,
     decode_recovery_key, decrypt_container, derive_device_object_name, derive_name_key,
     derive_staging_key, derive_state_key, derive_vault_conflict_entry_id, encode_recovery_key,
-    encrypt_container, padme_len, padded_plaintext_len, parse_header_filename_version,
+    encrypt_container, padded_plaintext_len, padme_len, parse_header_filename_version,
     read_plaintext_range,
 };
 
@@ -117,11 +117,19 @@ fn kat_deterministic_vectors() {
         "624f74aecd6d5eedd2c4960751e211f9eab84120c5e0a100bf9b8c7f62c2b332"
     );
     assert_eq!(
-        to_hex(&derive_device_object_name(&name_key, &dev, DeviceObjectKind::Catalog)),
+        to_hex(&derive_device_object_name(
+            &name_key,
+            &dev,
+            DeviceObjectKind::Catalog
+        )),
         "e011fa1b6c69fd636768744ee744452e"
     );
     assert_eq!(
-        to_hex(&derive_device_object_name(&name_key, &dev, DeviceObjectKind::Reading)),
+        to_hex(&derive_device_object_name(
+            &name_key,
+            &dev,
+            DeviceObjectKind::Reading
+        )),
         "84746eca7393257117337c435e83f36e"
     );
     let cid = derive_vault_conflict_entry_id(&[0xAA; 16], &[0xBB; 16]);
@@ -131,11 +139,20 @@ fn kat_deterministic_vectors() {
 
     // Debug redigido em todos os newtypes de chave.
     assert_eq!(format!("{dek:?}"), "Dek(<redacted>)");
-    assert_eq!(format!("{:?}", Kek::from_bytes([0x03; 32])), "Kek(<redacted>)");
+    assert_eq!(
+        format!("{:?}", Kek::from_bytes([0x03; 32])),
+        "Kek(<redacted>)"
+    );
     assert_eq!(format!("{:?}", rk.derive_rkw()), "Rkw(<redacted>)");
     assert_eq!(format!("{name_key:?}"), "NameKey(<redacted>)");
-    assert_eq!(format!("{:?}", derive_state_key(&dek)), "StateKey(<redacted>)");
-    assert_eq!(format!("{:?}", derive_staging_key(&dek)), "StagingKey(<redacted>)");
+    assert_eq!(
+        format!("{:?}", derive_state_key(&dek)),
+        "StateKey(<redacted>)"
+    );
+    assert_eq!(
+        format!("{:?}", derive_staging_key(&dek)),
+        "StagingKey(<redacted>)"
+    );
 }
 
 #[test]
@@ -158,7 +175,10 @@ fn recovery_key_roundtrip_canonicalization_and_rejections() {
         .to_lowercase()
         .replace('0', "o")
         .replace('1', "l");
-    assert_eq!(decode_recovery_key(&mangled).unwrap().as_bytes(), rk.as_bytes());
+    assert_eq!(
+        decode_recovery_key(&mangled).unwrap().as_bytes(),
+        rk.as_bytes()
+    );
 
     let mangled_i = encoded.replace('-', "").replace('1', "I");
     assert_eq!(
@@ -326,7 +346,12 @@ fn header_create_unlock_aad_tamper_and_rotations() {
 
     // rotate_password rejeita rkw errado; com rkw válido gera salt e nonces frescos.
     assert!(matches!(
-        hdr.rotate_password(&unlocked_pw, b"nova-senha", &other_rk.derive_rkw(), fast_params()),
+        hdr.rotate_password(
+            &unlocked_pw,
+            b"nova-senha",
+            &other_rk.derive_rkw(),
+            fast_params()
+        ),
         Err(VaultCryptoError::AuthenticationFailed)
     ));
     let hdr2 = hdr
@@ -339,7 +364,10 @@ fn header_create_unlock_aad_tamper_and_rotations() {
     assert!(hdr2.unlock_with_password(password).is_err());
     let u2 = hdr2.unlock_with_password(b"nova-senha").unwrap();
     assert_eq!(u2.dek.as_bytes(), dek.as_bytes());
-    assert_eq!(hdr2.unlock_with_recovery(&rk).unwrap().dek.as_bytes(), dek.as_bytes());
+    assert_eq!(
+        hdr2.unlock_with_recovery(&rk).unwrap().dek.as_bytes(),
+        dek.as_bytes()
+    );
 
     // rotate_recovery_key exige session_kek e mantém salt/params consistentes com session_kek.
     assert!(matches!(
@@ -360,7 +388,10 @@ fn header_create_unlock_aad_tamper_and_rotations() {
         dek.as_bytes()
     );
     assert_eq!(
-        hdr3.unlock_with_password(b"nova-senha").unwrap().dek.as_bytes(),
+        hdr3.unlock_with_password(b"nova-senha")
+            .unwrap()
+            .dek
+            .as_bytes(),
         dek.as_bytes()
     );
 }
@@ -512,7 +543,10 @@ fn header_filename_hwm_and_argon2_confirmation_gate() {
 fn padme_exact_vectors_and_overflow() {
     assert_eq!(padme_len(0).unwrap(), 0);
     assert_eq!(padme_len(1).unwrap(), 1);
-    assert!(matches!(padme_len(u64::MAX), Err(VaultCryptoError::Overflow)));
+    assert!(matches!(
+        padme_len(u64::MAX),
+        Err(VaultCryptoError::Overflow)
+    ));
     assert!(matches!(
         padded_plaintext_len(u64::MAX),
         Err(VaultCryptoError::Overflow)
@@ -554,7 +588,9 @@ fn container_roundtrip_range_and_security_checks() {
     for size in [
         0usize, 4088, 4089, 65_528, 65_535, 65_536, 65_537, 131_064, 140_000,
     ] {
-        let data: Vec<u8> = (0..size).map(|i| (i.wrapping_mul(31) ^ 0xA5) as u8).collect();
+        let data: Vec<u8> = (0..size)
+            .map(|i| (i.wrapping_mul(31) ^ 0xA5) as u8)
+            .collect();
         let (hdr, ct) = encrypt_container(&dek, ContainerKind::Blob, object_id, 0, &data)
             .expect("encrypt_container");
         assert_eq!(hdr.kind, ContainerKind::Blob);
@@ -581,7 +617,8 @@ fn container_roundtrip_range_and_security_checks() {
             let begin = (size / 3) as u64;
             let end = ((size * 2) / 3).max(begin as usize + 1) as u64;
             let (_, slice) =
-                read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct, begin, end).unwrap();
+                read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct, begin, end)
+                    .unwrap();
             assert_eq!(slice.as_slice(), &data[begin as usize..end as usize]);
         }
         assert!(matches!(
@@ -615,7 +652,8 @@ fn container_roundtrip_range_and_security_checks() {
     ));
 
     // Troca de object_id e kind.
-    let (_hdr, ct) = encrypt_container(&dek, ContainerKind::Blob, object_id, 0, b"segredo").unwrap();
+    let (_hdr, ct) =
+        encrypt_container(&dek, ContainerKind::Blob, object_id, 0, b"segredo").unwrap();
     assert!(matches!(
         decrypt_container(&dek, ContainerKind::Blob, &[0x22; 16], &ct),
         Err(VaultCryptoError::ObjectIdMismatch)
@@ -681,11 +719,35 @@ fn container_roundtrip_range_and_security_checks() {
     ));
 
     // Fronteiras exatas de read_plaintext_range em contêiner multi-chunk.
-    let (_, r1) = read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct_multi, 65_528, 65_536).unwrap();
+    let (_, r1) = read_plaintext_range(
+        &dek,
+        ContainerKind::Blob,
+        &object_id,
+        &ct_multi,
+        65_528,
+        65_536,
+    )
+    .unwrap();
     assert_eq!(r1.as_slice(), &multi_data[65_528..65_536]);
-    let (_, r2) = read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct_multi, 65_536, 65_544).unwrap();
+    let (_, r2) = read_plaintext_range(
+        &dek,
+        ContainerKind::Blob,
+        &object_id,
+        &ct_multi,
+        65_536,
+        65_544,
+    )
+    .unwrap();
     assert_eq!(r2.as_slice(), &multi_data[65_536..65_544]);
-    let (_, r3) = read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &ct_multi, 65_520, 65_540).unwrap();
+    let (_, r3) = read_plaintext_range(
+        &dek,
+        ContainerKind::Blob,
+        &object_id,
+        &ct_multi,
+        65_520,
+        65_540,
+    )
+    .unwrap();
     assert_eq!(r3.as_slice(), &multi_data[65_520..65_540]);
     let (_, r4) = read_plaintext_range(
         &dek,
@@ -772,7 +834,14 @@ fn container_roundtrip_range_and_security_checks() {
         Err(VaultCryptoError::InvalidPadding)
     ));
     assert!(matches!(
-        read_plaintext_range(&dek, ContainerKind::Blob, &object_id, &bad_pad_2, 65_520, 65_529),
+        read_plaintext_range(
+            &dek,
+            ContainerKind::Blob,
+            &object_id,
+            &bad_pad_2,
+            65_520,
+            65_529
+        ),
         Err(VaultCryptoError::InvalidPadding)
     ));
 
@@ -782,7 +851,15 @@ fn container_roundtrip_range_and_security_checks() {
         (u64::MAX, 4096usize, VaultCryptoError::Overflow),
         (10u64, 4352usize, VaultCryptoError::InvalidPadding),
     ] {
-        let ct_forged = forge_container(&dek, ContainerKind::Blob, object_id, 0, forged_len, log_len, None);
+        let ct_forged = forge_container(
+            &dek,
+            ContainerKind::Blob,
+            object_id,
+            0,
+            forged_len,
+            log_len,
+            None,
+        );
         let err = decrypt_container(&dek, ContainerKind::Blob, &object_id, &ct_forged).unwrap_err();
         assert_eq!(err, expected, "forged_len={forged_len}");
     }

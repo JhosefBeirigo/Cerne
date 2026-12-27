@@ -185,7 +185,9 @@ pub fn decode_recovery_key(input: &str) -> Result<RecoveryKey, VaultCryptoError>
     let bad_pad = bits != 3 || (acc & 0x07) != 0;
     acc.zeroize();
     if bad_pad {
-        return Err(VaultCryptoError::InvalidRecoveryKey("bits de padding não-zero"));
+        return Err(VaultCryptoError::InvalidRecoveryKey(
+            "bits de padding não-zero",
+        ));
     }
     if b_idx != TOTAL_BITS_LEN {
         return Err(VaultCryptoError::InvalidRecoveryKey("payload inválido"));

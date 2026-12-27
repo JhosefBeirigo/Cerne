@@ -232,7 +232,10 @@ fn parse_opf_spine_order<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Option<
     let mut container_xml = String::new();
     {
         let entry = archive.by_name("META-INF/container.xml").ok()?;
-        entry.take(64 * 1024).read_to_string(&mut container_xml).ok()?;
+        entry
+            .take(64 * 1024)
+            .read_to_string(&mut container_xml)
+            .ok()?;
     }
 
     let mut opf_path: Option<String> = None;
@@ -330,8 +333,7 @@ fn extract_zip_xml_text<R: Read + Seek>(
         .seek(SeekFrom::Start(0))
         .map_err(|e| ExtractError::ZipError(e.to_string()))?;
 
-    let mut archive =
-        ZipArchive::new(reader).map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    let mut archive = ZipArchive::new(reader).map_err(|e| ExtractError::ZipError(e.to_string()))?;
     if archive.len() > limits.max_epub_entries {
         return Err(ExtractError::TooManyEntries(archive.len()));
     }
@@ -341,7 +343,12 @@ fn extract_zip_xml_text<R: Read + Seek>(
         .map_err(|e| ExtractError::ZipError(e.to_string()))?;
     let compressed = entry.compressed_size();
     let declared = entry.size();
-    check_compression_ratio(entry_name, compressed, declared, limits.max_compression_ratio)?;
+    check_compression_ratio(
+        entry_name,
+        compressed,
+        declared,
+        limits.max_compression_ratio,
+    )?;
     if declared > limits.max_entry_bytes {
         return Err(ExtractError::EntryTooLarge {
             name: sanitize_error_name(entry_name),
@@ -359,7 +366,12 @@ fn extract_zip_xml_text<R: Read + Seek>(
             size: raw.len() as u64,
         });
     }
-    check_compression_ratio(entry_name, compressed, raw.len() as u64, limits.max_compression_ratio)?;
+    check_compression_ratio(
+        entry_name,
+        compressed,
+        raw.len() as u64,
+        limits.max_compression_ratio,
+    )?;
 
     let xml = std::str::from_utf8(&raw).map_err(|_| ExtractError::InvalidUtf8)?;
     let mut xml_reader = XmlReader::from_str(xml);
@@ -526,7 +538,9 @@ pub fn extract_spreadsheet_text<R: Read + Seek>(
                 return Err(ExtractError::DuplicateEntry(sanitize_error_name(&name)));
             }
             let compressed = entry.compressed_size();
-            let remaining = limits.max_total_decompressed_bytes.saturating_sub(total_actual);
+            let remaining = limits
+                .max_total_decompressed_bytes
+                .saturating_sub(total_actual);
             let entry_cap = limits.max_entry_bytes.min(remaining);
             let actual = std::io::copy(
                 &mut entry.take(entry_cap.saturating_add(1)),
@@ -566,7 +580,8 @@ pub fn extract_spreadsheet_text<R: Read + Seek>(
         }
         let header = format!("[{}]\n", strip_reserved(&name));
         if out.len() + header.len() > limits.max_text_bytes {
-            let (part, _) = truncate_utf8_bytes(&header, limits.max_text_bytes.saturating_sub(out.len()));
+            let (part, _) =
+                truncate_utf8_bytes(&header, limits.max_text_bytes.saturating_sub(out.len()));
             out.push_str(part);
             is_truncated = true;
             break;
@@ -644,8 +659,7 @@ fn extract_epub_inner<R: Read + Seek>(
         .seek(SeekFrom::Start(0))
         .map_err(|e| ExtractError::ZipError(e.to_string()))?;
 
-    let mut archive =
-        ZipArchive::new(reader).map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    let mut archive = ZipArchive::new(reader).map_err(|e| ExtractError::ZipError(e.to_string()))?;
     if archive.len() > limits.max_epub_entries {
         return Err(ExtractError::TooManyEntries(archive.len()));
     }

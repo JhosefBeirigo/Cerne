@@ -137,7 +137,9 @@ pub trait HttpTransport {
 /// Valida um ID de arquivo/pasta do Google Drive (ou `"root"`), impedindo path traversal e injeção.
 pub fn validate_drive_id(id: &str) -> Result<&str, GDriveError> {
     if id.is_empty() || id.len() > MAX_DRIVE_ID_LEN {
-        return Err(GDriveError::InvalidConfig("file_id/parent_id vazio ou longo demais"));
+        return Err(GDriveError::InvalidConfig(
+            "file_id/parent_id vazio ou longo demais",
+        ));
     }
     if id == "." || id == ".." {
         return Err(GDriveError::InvalidConfig("file_id inválido"));
@@ -155,10 +157,12 @@ pub fn validate_drive_id(id: &str) -> Result<&str, GDriveError> {
 
 /// Valida estritamente a `Location` retornada na abertura de upload resumível (anti-SSRF/anti-vazamento de Bearer).
 pub fn validate_upload_session_uri(raw: &str) -> Result<String, GDriveError> {
-    let parsed = Url::parse(raw)
-        .map_err(|_| GDriveError::InvalidResponse("Location de upload inválida"))?;
+    let parsed =
+        Url::parse(raw).map_err(|_| GDriveError::InvalidResponse("Location de upload inválida"))?;
     if parsed.scheme() != "https" {
-        return Err(GDriveError::InvalidResponse("Location de upload deve usar https"));
+        return Err(GDriveError::InvalidResponse(
+            "Location de upload deve usar https",
+        ));
     }
     if parsed.host_str() != Some("www.googleapis.com") {
         return Err(GDriveError::InvalidResponse(
@@ -166,13 +170,19 @@ pub fn validate_upload_session_uri(raw: &str) -> Result<String, GDriveError> {
         ));
     }
     if !matches!(parsed.port(), None | Some(443)) {
-        return Err(GDriveError::InvalidResponse("porta inválida na Location de upload"));
+        return Err(GDriveError::InvalidResponse(
+            "porta inválida na Location de upload",
+        ));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(GDriveError::InvalidResponse("Location de upload contém userinfo"));
+        return Err(GDriveError::InvalidResponse(
+            "Location de upload contém userinfo",
+        ));
     }
     if parsed.fragment().is_some() {
-        return Err(GDriveError::InvalidResponse("Location de upload contém fragmento"));
+        return Err(GDriveError::InvalidResponse(
+            "Location de upload contém fragmento",
+        ));
     }
     if !parsed.path().starts_with("/upload/drive/v3/files") {
         return Err(GDriveError::InvalidResponse(
@@ -718,7 +728,10 @@ impl<T: HttpTransport> GDriveClient<T> {
         }
 
         let mut meta_obj = serde_json::Map::new();
-        meta_obj.insert("name".to_string(), serde_json::Value::String(name.to_string()));
+        meta_obj.insert(
+            "name".to_string(),
+            serde_json::Value::String(name.to_string()),
+        );
         meta_obj.insert(
             "mimeType".to_string(),
             serde_json::Value::String(FOLDER_MIME.to_string()),
@@ -735,7 +748,10 @@ impl<T: HttpTransport> GDriveClient<T> {
                 "app_role".to_string(),
                 serde_json::Value::String(role.to_string()),
             );
-            meta_obj.insert("appProperties".to_string(), serde_json::Value::Object(props));
+            meta_obj.insert(
+                "appProperties".to_string(),
+                serde_json::Value::Object(props),
+            );
         }
         let meta_body = serde_json::Value::Object(meta_obj);
         let mut create_url = build_file_url(DRIVE_API_BASE, None)?;
@@ -769,11 +785,8 @@ impl<T: HttpTransport> GDriveClient<T> {
         let meta_id = self.ensure_folder_with_role(Some(&root_id), ".meta", Some("meta"))?;
         let meta_index_cache_id =
             self.ensure_folder_with_role(Some(&meta_id), "index_cache", Some("index_cache"))?;
-        let meta_reading_state_id = self.ensure_folder_with_role(
-            Some(&meta_id),
-            "reading_state",
-            Some("reading_state"),
-        )?;
+        let meta_reading_state_id =
+            self.ensure_folder_with_role(Some(&meta_id), "reading_state", Some("reading_state"))?;
         let vault_id = self.ensure_folder_with_role(Some(&root_id), "vault", Some("vault"))?;
         let vault_header_id =
             self.ensure_folder_with_role(Some(&vault_id), "header", Some("vault_header"))?;
@@ -823,10 +836,9 @@ impl<T: HttpTransport> GDriveClient<T> {
                     let last = parse_resumable_range_end(r).ok_or(GDriveError::InvalidResponse(
                         "Range inválido no 308 de retomada",
                     ))?;
-                    let next = last
-                        .checked_add(1)
-                        .filter(|&n| n <= total_len)
-                        .ok_or(GDriveError::InvalidResponse("offset de Range fora dos limites"))?;
+                    let next = last.checked_add(1).filter(|&n| n <= total_len).ok_or(
+                        GDriveError::InvalidResponse("offset de Range fora dos limites"),
+                    )?;
                     Ok(Some(next))
                 }
                 None => Ok(Some(0)),
@@ -860,11 +872,16 @@ impl<T: HttpTransport> GDriveClient<T> {
             validate_upload_session_uri(resume_uri)?
         } else {
             let mut meta_obj = serde_json::Map::new();
-            meta_obj.insert("name".to_string(), serde_json::Value::String(name.to_string()));
+            meta_obj.insert(
+                "name".to_string(),
+                serde_json::Value::String(name.to_string()),
+            );
             if existing_id.is_none() {
                 meta_obj.insert(
                     "parents".to_string(),
-                    serde_json::Value::Array(vec![serde_json::Value::String(parent_id.to_string())]),
+                    serde_json::Value::Array(vec![serde_json::Value::String(
+                        parent_id.to_string(),
+                    )]),
                 );
             }
             if let Some(props) = options.app_properties {
@@ -875,7 +892,10 @@ impl<T: HttpTransport> GDriveClient<T> {
                 meta_obj.insert("appProperties".to_string(), serde_json::Value::Object(map));
             }
             let (method, mut init_url) = match existing_id {
-                Some(id) => (HttpMethod::Patch, build_file_url(DRIVE_UPLOAD_BASE, Some(id))?),
+                Some(id) => (
+                    HttpMethod::Patch,
+                    build_file_url(DRIVE_UPLOAD_BASE, Some(id))?,
+                ),
                 None => (HttpMethod::Post, build_file_url(DRIVE_UPLOAD_BASE, None)?),
             };
             {
@@ -903,9 +923,12 @@ impl<T: HttpTransport> GDriveClient<T> {
             if init_resp.status != 200 {
                 return Err(GDriveError::HttpStatus(init_resp.status));
             }
-            let raw_location = init_resp
-                .single_header("Location")?
-                .ok_or(GDriveError::InvalidResponse("Location ausente no init resumível"))?;
+            let raw_location =
+                init_resp
+                    .single_header("Location")?
+                    .ok_or(GDriveError::InvalidResponse(
+                        "Location ausente no init resumível",
+                    ))?;
             validate_upload_session_uri(raw_location)?
         };
 
@@ -979,7 +1002,9 @@ impl<T: HttpTransport> GDriveClient<T> {
                     .read(&mut tmp)
                     .map_err(|e| GDriveError::Transport(e.to_string()))?;
                 if n == 0 {
-                    return Err(GDriveError::InvalidConfig("leitor terminou antes de total_len"));
+                    return Err(GDriveError::InvalidConfig(
+                        "leitor terminou antes de total_len",
+                    ));
                 }
                 buf.extend_from_slice(&tmp[..n]);
             }
@@ -1006,12 +1031,11 @@ impl<T: HttpTransport> GDriveClient<T> {
                 308 => {
                     let confirmed_next = match resp.header("Range") {
                         Some(r) => {
-                            let last = parse_resumable_range_end(r).ok_or(
-                                GDriveError::InvalidResponse("Range malformado no 308"),
-                            )?;
-                            let next = last.checked_add(1).ok_or(
-                                GDriveError::InvalidResponse("overflow de Range no 308"),
-                            )?;
+                            let last = parse_resumable_range_end(r)
+                                .ok_or(GDriveError::InvalidResponse("Range malformado no 308"))?;
+                            let next = last
+                                .checked_add(1)
+                                .ok_or(GDriveError::InvalidResponse("overflow de Range no 308"))?;
                             if next > end || next > total_len {
                                 return Err(GDriveError::InvalidResponse(
                                     "Range no 308 ultrapassa bytes enviados",
@@ -1047,7 +1071,9 @@ impl<T: HttpTransport> GDriveClient<T> {
                 code => return Err(GDriveError::HttpStatus(code)),
             }
         }
-        Err(GDriveError::InvalidResponse("loop de upload encerrado sem 200/201"))
+        Err(GDriveError::InvalidResponse(
+            "loop de upload encerrado sem 200/201",
+        ))
     }
 
     /// Upload resumível a partir de um slice em memória (delega para `upload_resumable_streaming`).
@@ -1275,7 +1301,10 @@ impl<T: HttpTransport> GDriveClient<T> {
         let resp = self.send(HttpRequest {
             method: HttpMethod::Get,
             url: url.into(),
-            headers: vec![("Range".to_string(), format!("bytes={begin}-{end_inclusive}"))],
+            headers: vec![(
+                "Range".to_string(),
+                format!("bytes={begin}-{end_inclusive}"),
+            )],
             body: Vec::new(),
         })?;
         if resp.status != 206 {
@@ -1294,11 +1323,10 @@ impl<T: HttpTransport> GDriveClient<T> {
                 "Content-Range divergente do intervalo solicitado",
             ));
         }
-        let expected_len = cr
-            .1
-            .checked_sub(cr.0)
-            .and_then(|d| d.checked_add(1))
-            .ok_or(GDriveError::InvalidResponse("overflow em Content-Range"))?;
+        let expected_len =
+            cr.1.checked_sub(cr.0)
+                .and_then(|d| d.checked_add(1))
+                .ok_or(GDriveError::InvalidResponse("overflow em Content-Range"))?;
         if resp.body.len() > max_bytes {
             return Err(GDriveError::ResponseTooLarge { max_bytes });
         }
@@ -1328,7 +1356,8 @@ impl<T: HttpTransport> GDriveClient<T> {
     pub fn get_start_page_token(&mut self) -> Result<String, GDriveError> {
         let mut url = Url::parse(&format!("{DRIVE_API_BASE}/changes/startPageToken"))
             .map_err(|_| GDriveError::InvalidConfig("URL base inválida"))?;
-        url.query_pairs_mut().append_pair("fields", "startPageToken");
+        url.query_pairs_mut()
+            .append_pair("fields", "startPageToken");
         let resp = self.send(HttpRequest {
             method: HttpMethod::Get,
             url: url.into(),
@@ -1430,12 +1459,11 @@ impl<T: HttpTransport> GDriveClient<T> {
                 token = next;
                 continue;
             }
-            let new_token = dto
-                .new_start_page_token
-                .filter(|s| !s.is_empty())
-                .ok_or(GDriveError::InvalidResponse(
+            let new_token = dto.new_start_page_token.filter(|s| !s.is_empty()).ok_or(
+                GDriveError::InvalidResponse(
                     "newStartPageToken ausente na última página de changes",
-                ))?;
+                ),
+            )?;
             return Ok(ChangesPage {
                 changes: all_changes,
                 new_start_page_token: new_token,
@@ -1507,7 +1535,13 @@ impl<T: HttpTransport> SyncProvider for GDriveSyncAdapter<T> {
         data: &[u8],
     ) -> Result<RemoteFileMeta, SyncEngineError> {
         self.lock_client()?
-            .upload_resumable(parent_id, existing_id, name, "application/octet-stream", data)
+            .upload_resumable(
+                parent_id,
+                existing_id,
+                name,
+                "application/octet-stream",
+                data,
+            )
             .map_err(map_gdrive_error)
     }
 
@@ -1518,8 +1552,8 @@ impl<T: HttpTransport> SyncProvider for GDriveSyncAdapter<T> {
     }
 
     fn server_time_ms(&self) -> Result<u64, SyncEngineError> {
-        self.lock_client()?
-            .last_server_time_ms()
-            .ok_or_else(|| SyncEngineError::Provider("cabeçalho Date ainda não observado".to_string()))
+        self.lock_client()?.last_server_time_ms().ok_or_else(|| {
+            SyncEngineError::Provider("cabeçalho Date ainda não observado".to_string())
+        })
     }
 }

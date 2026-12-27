@@ -137,7 +137,10 @@ fn run_with_timeout(
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("timeout aguardando resposta do keyring (verifique se o wallet está desbloqueado)".to_string());
+            return Err(
+                "timeout aguardando resposta do keyring (verifique se o wallet está desbloqueado)"
+                    .to_string(),
+            );
         }
     };
     let status = child

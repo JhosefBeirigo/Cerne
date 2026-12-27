@@ -152,7 +152,13 @@ impl<R: Read + Seek> ContainerReader<R> {
         let aad = chunk_aad(&self.header_bytes, chunk_index, is_final);
         let pt = self
             .cipher
-            .decrypt(XNonce::from_slice(&nonce), Payload { msg: &ct, aad: &aad })
+            .decrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: &ct,
+                    aad: &aad,
+                },
+            )
             .map(Zeroizing::new)
             .map_err(|_| to_io_err(VaultCryptoError::AuthenticationFailed))?;
         Ok(pt)
@@ -171,7 +177,10 @@ impl<R: Read + Seek> ContainerReader<R> {
 }
 
 fn from_io_or_crypto(err: io::Error) -> VaultCryptoError {
-    if let Some(inner) = err.get_ref().and_then(|e| e.downcast_ref::<VaultCryptoError>()) {
+    if let Some(inner) = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<VaultCryptoError>())
+    {
         return inner.clone();
     }
     VaultCryptoError::IoError

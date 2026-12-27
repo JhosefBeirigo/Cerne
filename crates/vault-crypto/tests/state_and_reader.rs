@@ -1,10 +1,9 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use vault_crypto::{
-    ContainerKind, ContainerReader, Dek, DeviceKindHwm, STATE_MAGIC, STATE_MAX_BYTES,
-    StagingEntry, VaultCryptoError, VaultStateEnvelope, VaultStateV1, chunk_physical_offset,
-    decrypt_state, derive_state_key, encrypt_container, encrypt_state, load_state,
-    save_state_atomic,
+    ContainerKind, ContainerReader, Dek, DeviceKindHwm, STATE_MAGIC, STATE_MAX_BYTES, StagingEntry,
+    VaultCryptoError, VaultStateEnvelope, VaultStateV1, chunk_physical_offset, decrypt_state,
+    derive_state_key, encrypt_container, encrypt_state, load_state, save_state_atomic,
 };
 
 struct TempDir(std::path::PathBuf);
@@ -215,7 +214,10 @@ fn streaming_container_reader_read_and_seek() {
     }
     assert_eq!(full, data);
 
-    assert_eq!(reader.seek(SeekFrom::End(-10)).unwrap(), (data.len() - 10) as u64);
+    assert_eq!(
+        reader.seek(SeekFrom::End(-10)).unwrap(),
+        (data.len() - 10) as u64
+    );
     let mut tail = [0u8; 10];
     reader.read_exact(&mut tail).unwrap();
     assert_eq!(&tail, &data[data.len() - 10..]);
@@ -249,7 +251,12 @@ fn streaming_container_reader_read_and_seek() {
         Err(VaultCryptoError::AuthenticationFailed)
     ));
     assert!(matches!(
-        ContainerReader::open(Cursor::new(&ct[..32]), &dek, ContainerKind::Blob, &object_id),
+        ContainerReader::open(
+            Cursor::new(&ct[..32]),
+            &dek,
+            ContainerKind::Blob,
+            &object_id
+        ),
         Err(VaultCryptoError::InvalidHeaderLength(32))
     ));
 }

@@ -207,21 +207,31 @@ impl fmt::Display for SyncEngineError {
             }
             Self::DuplicateEntry(_) => write!(f, "entry_uuid duplicado no mesmo envelope"),
             Self::InvalidTombstoneHead => {
-                write!(f, "tombstone deve manter head_blob_uuid == deleted_after_blob")
+                write!(
+                    f,
+                    "tombstone deve manter head_blob_uuid == deleted_after_blob"
+                )
             }
             Self::InvalidPath(msg) => write!(f, "logical_path inválido: {msg}"),
             Self::InvalidField(msg) => write!(f, "campo inválido: {msg}"),
             Self::InvalidPercent(p) => write!(f, "percent fora de 0..=100: {p}"),
             Self::PayloadTooLarge => write!(f, "payload excede o teto permitido"),
             Self::DeviceObjectIdMismatch => {
-                write!(f, "vault_device_id não corresponde ao object_id do cabeçalho")
+                write!(
+                    f,
+                    "vault_device_id não corresponde ao object_id do cabeçalho"
+                )
             }
             Self::ProviderUnauthorized => write!(f, "provedor remoto: token inválido ou expirado"),
             Self::ProviderInvalidGrant => write!(f, "provedor remoto: grant OAuth revogado"),
             Self::ProviderNotFound => write!(f, "provedor remoto: recurso não encontrado"),
-            Self::ProviderQuotaExceeded => write!(f, "provedor remoto: cota de armazenamento excedida"),
+            Self::ProviderQuotaExceeded => {
+                write!(f, "provedor remoto: cota de armazenamento excedida")
+            }
             Self::ProviderCursorExpired => write!(f, "provedor remoto: cursor/token expirado"),
-            Self::ProviderUploadSessionExpired => write!(f, "provedor remoto: sessão de upload expirada"),
+            Self::ProviderUploadSessionExpired => {
+                write!(f, "provedor remoto: sessão de upload expirada")
+            }
             Self::ProviderRateLimited { retry_after_secs } => match retry_after_secs {
                 Some(s) => write!(f, "provedor remoto: rate limited (aguardar {s}s)"),
                 None => write!(f, "provedor remoto: rate limited"),
@@ -259,7 +269,9 @@ fn decode_varint_u64(input: &[u8]) -> Option<u64> {
 }
 
 pub fn validate_catalog(catalog: &CatalogV1) -> Result<(), SyncEngineError> {
-    if catalog.device_label.len() > MAX_DEVICE_LABEL_BYTES || has_control_char(&catalog.device_label) {
+    if catalog.device_label.len() > MAX_DEVICE_LABEL_BYTES
+        || has_control_char(&catalog.device_label)
+    {
         return Err(SyncEngineError::InvalidField("device_label"));
     }
     let mut seen_entries = BTreeSet::new();
@@ -302,7 +314,8 @@ pub fn validate_reading(reading: &ReadingV1) -> Result<(), SyncEngineError> {
         if item.percent > 100 {
             return Err(SyncEngineError::InvalidPercent(item.percent));
         }
-        if item.position_ref.len() > MAX_POSITION_REF_BYTES || has_control_char(&item.position_ref) {
+        if item.position_ref.len() > MAX_POSITION_REF_BYTES || has_control_char(&item.position_ref)
+        {
             return Err(SyncEngineError::InvalidField("position_ref"));
         }
     }
@@ -317,8 +330,11 @@ pub fn encode_catalog(
     catalog: &CatalogV1,
 ) -> Result<(ContainerHeader, Vec<u8>), SyncEngineError> {
     validate_catalog(catalog)?;
-    let object_id =
-        derive_device_object_name(name_key, &catalog.vault_device_id, DeviceObjectKind::Catalog);
+    let object_id = derive_device_object_name(
+        name_key,
+        &catalog.vault_device_id,
+        DeviceObjectKind::Catalog,
+    );
     let env = CatalogEnvelopeRef::V1(catalog);
     let ser_len = postcard::experimental::serialized_size(&env)
         .map_err(|_| SyncEngineError::InvalidEnvelope)?;
@@ -333,7 +349,13 @@ pub fn encode_catalog(
     let written = postcard::to_slice(&env, &mut payload)
         .map_err(|_| SyncEngineError::InvalidEnvelope)?
         .len();
-    let (hdr, ct) = encrypt_container(dek, ContainerKind::Catalog, object_id, seq, &payload[..written])?;
+    let (hdr, ct) = encrypt_container(
+        dek,
+        ContainerKind::Catalog,
+        object_id,
+        seq,
+        &payload[..written],
+    )?;
     Ok((hdr, ct))
 }
 
@@ -356,8 +378,11 @@ pub fn decode_catalog(
         return Err(SyncEngineError::InvalidEnvelope);
     }
     let CatalogEnvelope::V1(catalog) = env;
-    let derived_id =
-        derive_device_object_name(name_key, &catalog.vault_device_id, DeviceObjectKind::Catalog);
+    let derived_id = derive_device_object_name(
+        name_key,
+        &catalog.vault_device_id,
+        DeviceObjectKind::Catalog,
+    );
     if &derived_id != expected_object_id || hdr.object_id != derived_id {
         return Err(SyncEngineError::DeviceObjectIdMismatch);
     }
@@ -373,8 +398,11 @@ pub fn encode_reading(
     reading: &ReadingV1,
 ) -> Result<(ContainerHeader, Vec<u8>), SyncEngineError> {
     validate_reading(reading)?;
-    let object_id =
-        derive_device_object_name(name_key, &reading.vault_device_id, DeviceObjectKind::Reading);
+    let object_id = derive_device_object_name(
+        name_key,
+        &reading.vault_device_id,
+        DeviceObjectKind::Reading,
+    );
     let env = ReadingEnvelopeRef::V1(reading);
     let ser_len = postcard::experimental::serialized_size(&env)
         .map_err(|_| SyncEngineError::InvalidEnvelope)?;
@@ -389,7 +417,13 @@ pub fn encode_reading(
     let written = postcard::to_slice(&env, &mut payload)
         .map_err(|_| SyncEngineError::InvalidEnvelope)?
         .len();
-    let (hdr, ct) = encrypt_container(dek, ContainerKind::Reading, object_id, seq, &payload[..written])?;
+    let (hdr, ct) = encrypt_container(
+        dek,
+        ContainerKind::Reading,
+        object_id,
+        seq,
+        &payload[..written],
+    )?;
     Ok((hdr, ct))
 }
 
@@ -412,8 +446,11 @@ pub fn decode_reading(
         return Err(SyncEngineError::InvalidEnvelope);
     }
     let ReadingEnvelope::V1(reading) = env;
-    let derived_id =
-        derive_device_object_name(name_key, &reading.vault_device_id, DeviceObjectKind::Reading);
+    let derived_id = derive_device_object_name(
+        name_key,
+        &reading.vault_device_id,
+        DeviceObjectKind::Reading,
+    );
     if &derived_id != expected_object_id || hdr.object_id != derived_id {
         return Err(SyncEngineError::DeviceObjectIdMismatch);
     }

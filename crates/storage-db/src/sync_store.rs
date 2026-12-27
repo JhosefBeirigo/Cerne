@@ -222,9 +222,15 @@ mod tests {
         let mut db = StorageDb::open_in_memory().unwrap();
         assert_eq!(db.get_sync_cursor("gdrive").unwrap(), None);
         db.set_sync_cursor("gdrive", "tok-1", 1000).unwrap();
-        assert_eq!(db.get_sync_cursor("gdrive").unwrap().as_deref(), Some("tok-1"));
+        assert_eq!(
+            db.get_sync_cursor("gdrive").unwrap().as_deref(),
+            Some("tok-1")
+        );
         db.set_sync_cursor("gdrive", "tok-2", 2000).unwrap();
-        assert_eq!(db.get_sync_cursor("gdrive").unwrap().as_deref(), Some("tok-2"));
+        assert_eq!(
+            db.get_sync_cursor("gdrive").unwrap().as_deref(),
+            Some("tok-2")
+        );
 
         db.insert_local_file(&NewLocalFile {
             id: "doc-1",
@@ -239,7 +245,9 @@ mod tests {
             body_text: Some("hello"),
         })
         .unwrap();
-        let oid = db.enqueue_outbox_file("UPLOAD", "doc-1", None, 1000).unwrap();
+        let oid = db
+            .enqueue_outbox_file("UPLOAD", "doc-1", None, 1000)
+            .unwrap();
         let pending = db.list_pending_outbox(1000, 10).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, oid);
@@ -254,7 +262,10 @@ mod tests {
 
         let info = db.get_file_sync_info("doc-1").unwrap().unwrap();
         assert_eq!(info.drive_file_id, None);
-        assert!(db.mark_file_synced("doc-1", "drv-123", Some("sha-r1")).unwrap());
+        assert!(
+            db.mark_file_synced("doc-1", "drv-123", Some("sha-r1"))
+                .unwrap()
+        );
         assert!(db.mark_file_synced("doc-1", "drv-123", None).unwrap());
         let info2 = db.get_file_sync_info("doc-1").unwrap().unwrap();
         assert_eq!(info2.drive_file_id.as_deref(), Some("drv-123"));

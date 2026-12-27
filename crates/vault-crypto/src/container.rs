@@ -68,7 +68,10 @@ impl ContainerKind {
         }
     }
 
-    pub(crate) fn check_encrypted_limit(self, encrypted_len: usize) -> Result<(), VaultCryptoError> {
+    pub(crate) fn check_encrypted_limit(
+        self,
+        encrypted_len: usize,
+    ) -> Result<(), VaultCryptoError> {
         match self {
             Self::Catalog if encrypted_len > CATALOG_MAX_ENCRYPTED_LEN => {
                 Err(VaultCryptoError::ContainerTooLarge)
@@ -199,7 +202,9 @@ pub fn padme_len(len: u64) -> Result<u64, VaultCryptoError> {
     let s = 32 - e.leading_zeros();
     let last_bits = e - s;
     let bit_mask = (1u64 << last_bits) - 1;
-    let rounded = len.checked_add(bit_mask).ok_or(VaultCryptoError::Overflow)?;
+    let rounded = len
+        .checked_add(bit_mask)
+        .ok_or(VaultCryptoError::Overflow)?;
     Ok(rounded & !bit_mask)
 }
 
@@ -370,7 +375,11 @@ pub fn encrypt_container(
         let nonce = chunk_nonce(&header.nonce_base, idx as u64);
         let aad = chunk_aad(&header_bytes, idx as u64, is_final);
         let tag = cipher
-            .encrypt_in_place_detached(XNonce::from_slice(&nonce), &aad, &mut chunk_buf[..chunk_len])
+            .encrypt_in_place_detached(
+                XNonce::from_slice(&nonce),
+                &aad,
+                &mut chunk_buf[..chunk_len],
+            )
             .map_err(|_| VaultCryptoError::AuthenticationFailed)?;
         out.extend_from_slice(&chunk_buf[..chunk_len]);
         out.extend_from_slice(&tag);

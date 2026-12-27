@@ -40,7 +40,15 @@ fn catalog_and_reading_codec_roundtrip_and_validations() {
     let cat = CatalogV1 {
         vault_device_id: dev,
         device_label: "Desktop".to_string(),
-        entries: vec![entry(10, "livros/dom-casmurro.epub", 100, 1, 100, vec![], None)],
+        entries: vec![entry(
+            10,
+            "livros/dom-casmurro.epub",
+            100,
+            1,
+            100,
+            vec![],
+            None,
+        )],
     };
     let cat_id = derive_device_object_name(&name_key, &dev, DeviceObjectKind::Catalog);
     let (hdr, ct) = encode_catalog(&dek, &name_key, 1, &cat).unwrap();
@@ -51,7 +59,15 @@ fn catalog_and_reading_codec_roundtrip_and_validations() {
     assert!(!format!("{dec:?}").contains("dom-casmurro.epub"));
 
     // Variante interna desconhecida (V2 -> discriminante 1) retorna UnsupportedCatalogVersion.
-    let v2_ct = vault_crypto::encrypt_container(&dek, vault_crypto::ContainerKind::Catalog, cat_id, 1, &[1u8, 0]).unwrap().1;
+    let v2_ct = vault_crypto::encrypt_container(
+        &dek,
+        vault_crypto::ContainerKind::Catalog,
+        cat_id,
+        1,
+        &[1u8, 0],
+    )
+    .unwrap()
+    .1;
     assert!(matches!(
         decode_catalog(&dek, &name_key, &cat_id, &v2_ct),
         Err(SyncEngineError::UnsupportedCatalogVersion(1))
@@ -61,7 +77,15 @@ fn catalog_and_reading_codec_roundtrip_and_validations() {
     let mut forged = cat.clone();
     forged.vault_device_id = other_dev;
     let forged_payload = postcard::to_allocvec(&sync_engine::CatalogEnvelope::V1(forged)).unwrap();
-    let forged_ct = vault_crypto::encrypt_container(&dek, vault_crypto::ContainerKind::Catalog, cat_id, 2, &forged_payload).unwrap().1;
+    let forged_ct = vault_crypto::encrypt_container(
+        &dek,
+        vault_crypto::ContainerKind::Catalog,
+        cat_id,
+        2,
+        &forged_payload,
+    )
+    .unwrap()
+    .1;
     assert!(matches!(
         decode_catalog(&dek, &name_key, &cat_id, &forged_ct),
         Err(SyncEngineError::DeviceObjectIdMismatch)
@@ -232,8 +256,16 @@ fn merge_edit_vs_edit_rename_create_vs_create_and_commutativity() {
     assert_eq!(main_entry.logical_path, "nota-renomeada.md");
     // CRÍTICO: history do vencedor NÃO pode conter os heads concorrentes perdedores (2 e 4)!
     assert_eq!(main_entry.history, vec![[1; 16]]);
-    assert!(baseline.iter().any(|e| e.head_blob_uuid == [2; 16] && e.logical_path.contains("conflito-02020202")));
-    assert!(baseline.iter().any(|e| e.head_blob_uuid == [4; 16] && e.logical_path.contains("conflito-04040404")));
+    assert!(
+        baseline
+            .iter()
+            .any(|e| e.head_blob_uuid == [2; 16] && e.logical_path.contains("conflito-02020202"))
+    );
+    assert!(
+        baseline
+            .iter()
+            .any(|e| e.head_blob_uuid == [4; 16] && e.logical_path.contains("conflito-04040404"))
+    );
 
     // Associatividade: merge(merge(A, B), C) == merge(A, merge(B, C))!
     let ab = CatalogV1 {
@@ -279,7 +311,11 @@ fn merge_edit_vs_edit_rename_create_vs_create_and_commutativity() {
         )],
     };
     let cyc_merged = merge_catalogs(&[cyc_a, cyc_b, cyc_t]);
-    assert!(cyc_merged.iter().any(|e| e.deleted.is_none() && e.head_blob_uuid == [2; 16]));
+    assert!(
+        cyc_merged
+            .iter()
+            .any(|e| e.deleted.is_none() && e.head_blob_uuid == [2; 16])
+    );
 
     // Múltiplos tombstones sob clock skew: tombstone descendente (2, hlc=200) vence ancestral (1, hlc=500).
     let skew_old = CatalogV1 {
@@ -321,7 +357,10 @@ fn merge_edit_vs_edit_rename_create_vs_create_and_commutativity() {
     };
     let skew_merged = merge_catalogs(&[skew_old, skew_new, skew_live]);
     assert_eq!(skew_merged.len(), 1);
-    assert_eq!(skew_merged[0].deleted.as_ref().unwrap().deleted_after_blob, [2; 16]);
+    assert_eq!(
+        skew_merged[0].deleted.as_ref().unwrap().deleted_after_blob,
+        [2; 16]
+    );
 
     // Create-vs-Create: entry 2 (path_hlc=100) vence "mesmo.txt"; entry 3 recebe sufixo.
     let e2 = baseline.iter().find(|e| e.entry_uuid == [2; 16]).unwrap();
@@ -369,7 +408,8 @@ fn reading_lww_gc_boundary_and_mock_provider() {
     let m = mock.upload_bytes("blobs", None, "a.enc", b"abc").unwrap();
     assert_eq!(mock.list_children("blobs").unwrap().len(), 1);
     assert_eq!(mock.download_bytes(&m.id).unwrap(), b"abc");
-    mock.upload_bytes("blobs", Some(&m.id), "a.enc", b"defg").unwrap();
+    mock.upload_bytes("blobs", Some(&m.id), "a.enc", b"defg")
+        .unwrap();
     assert_eq!(mock.download_bytes(&m.id).unwrap(), b"defg");
     mock.advance_clock_ms(500);
     assert_eq!(mock.server_time_ms().unwrap(), 1_500);
@@ -377,5 +417,8 @@ fn reading_lww_gc_boundary_and_mock_provider() {
     assert!(mock.list_children("blobs").unwrap().is_empty());
     assert_eq!(mock.is_trashed(&m.id), Some(true));
     assert!(mock.download_bytes(&m.id).is_err());
-    assert!(mock.upload_bytes("blobs", Some(&m.id), "a.enc", b"x").is_err());
+    assert!(
+        mock.upload_bytes("blobs", Some(&m.id), "a.enc", b"x")
+            .is_err()
+    );
 }

@@ -97,11 +97,7 @@ fn vault_conflict_path(logical_path: &str, tag: &str) -> String {
 
 /// Verifica se `x` descende de `y` (existe caminho dirigido `x -> ... -> y` no grafo de ancestralidade).
 /// Seguro contra ciclos.
-fn descends_from(
-    x: [u8; 16],
-    y: [u8; 16],
-    edges: &BTreeMap<[u8; 16], BTreeSet<[u8; 16]>>,
-) -> bool {
+fn descends_from(x: [u8; 16], y: [u8; 16], edges: &BTreeMap<[u8; 16], BTreeSet<[u8; 16]>>) -> bool {
     if x == y {
         return false;
     }
@@ -131,7 +127,9 @@ fn strictly_dominates(
     candidate: [u8; 16],
     edges: &BTreeMap<[u8; 16], BTreeSet<[u8; 16]>>,
 ) -> bool {
-    other != candidate && descends_from(other, candidate, edges) && !descends_from(candidate, other, edges)
+    other != candidate
+        && descends_from(other, candidate, edges)
+        && !descends_from(candidate, other, edges)
 }
 
 /// Constrói o grafo dirigido `head -> history[0] -> history[1] -> ...` a partir de todas as versões da entrada.
@@ -259,9 +257,13 @@ pub fn merge_catalogs(catalogs: &[CatalogV1]) -> Vec<CatalogEntry> {
             .iter()
             .copied()
             .filter(|(_, candidate)| {
-                !tombstones
-                    .iter()
-                    .any(|(_, other)| strictly_dominates(other.deleted_after_blob, candidate.deleted_after_blob, &edges))
+                !tombstones.iter().any(|(_, other)| {
+                    strictly_dominates(
+                        other.deleted_after_blob,
+                        candidate.deleted_after_blob,
+                        &edges,
+                    )
+                })
             })
             .collect();
 
@@ -294,7 +296,11 @@ pub fn merge_catalogs(catalogs: &[CatalogV1]) -> Vec<CatalogEntry> {
                 } else {
                     maximal_live.iter().all(|lv| {
                         lv.head_blob_uuid == marker.deleted_after_blob
-                            || strictly_dominates(marker.deleted_after_blob, lv.head_blob_uuid, &edges)
+                            || strictly_dominates(
+                                marker.deleted_after_blob,
+                                lv.head_blob_uuid,
+                                &edges,
+                            )
                     })
                 }
             }
@@ -339,8 +345,7 @@ pub fn merge_catalogs(catalogs: &[CatalogV1]) -> Vec<CatalogEntry> {
         );
 
         for loser in &maximal_live[1..] {
-            let conflict_id =
-                derive_vault_conflict_entry_id(&entry_uuid, &loser.head_blob_uuid);
+            let conflict_id = derive_vault_conflict_entry_id(&entry_uuid, &loser.head_blob_uuid);
             let tag = hex8(&loser.head_blob_uuid);
             let conflict_path = vault_conflict_path(&loser.logical_path, &tag);
             conflict_entries.push(CatalogEntry {
@@ -446,10 +451,7 @@ pub fn live_blob_uuids(entries: &[CatalogEntry]) -> BTreeSet<[u8; 16]> {
 }
 
 /// Descobre blobs órfãos (sem duplicatas) comparando a listagem remota de `vault/blobs/` com o conjunto de vivos.
-pub fn compute_orphan_blobs(
-    remote_blobs: &[[u8; 16]],
-    live: &BTreeSet<[u8; 16]>,
-) -> Vec<[u8; 16]> {
+pub fn compute_orphan_blobs(remote_blobs: &[[u8; 16]], live: &BTreeSet<[u8; 16]>) -> Vec<[u8; 16]> {
     let mut seen = BTreeSet::new();
     let mut orphans = Vec::new();
     for &id in remote_blobs {

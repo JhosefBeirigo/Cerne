@@ -68,7 +68,9 @@ fn framed_protocol_edge_cases_and_path_hardening() {
         format: ExtractFormat::Plain,
         max_text_bytes: None,
     });
-    assert!(matches!(proc_resp, WorkerResponse::Error { ref code, .. } if code == "forbidden_path"));
+    assert!(
+        matches!(proc_resp, WorkerResponse::Error { ref code, .. } if code == "forbidden_path")
+    );
 
     // Amplificação <head/> repetido injeta CSP apenas 1 vez
     let repeated_heads = "<head/>".repeat(100);

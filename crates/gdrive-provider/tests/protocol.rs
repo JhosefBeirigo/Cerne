@@ -219,7 +219,10 @@ fn oauth_config_strict_allowlist_and_redaction() {
     let req = HttpRequest {
         method: HttpMethod::Get,
         url: "https://www.googleapis.com/drive/v3/files".to_string(),
-        headers: vec![("Authorization".to_string(), "Bearer SECRET_TOKEN".to_string())],
+        headers: vec![(
+            "Authorization".to_string(),
+            "Bearer SECRET_TOKEN".to_string(),
+        )],
         body: b"secret-body".to_vec(),
     };
     let req_dbg = format!("{req:?}");
@@ -232,7 +235,10 @@ fn oauth_config_strict_allowlist_and_redaction() {
 fn drive_id_and_session_uri_validation_and_dates() {
     assert!(validate_drive_id("abc_123-XYZ").is_ok());
     for bad_id in ["", ".", "..", "a/b", "a?b=1", "a#frag", "a b", "id\n"] {
-        assert!(validate_drive_id(bad_id).is_err(), "esperado erro para {bad_id:?}");
+        assert!(
+            validate_drive_id(bad_id).is_err(),
+            "esperado erro para {bad_id:?}"
+        );
     }
 
     assert!(
@@ -404,7 +410,8 @@ fn upload_resumable_honors_308_partial_range_and_verifies_requests() {
     // 2º PUT retomou exatamente em 102400!
     assert_eq!(reqs[2].body.len(), payload.len() - 102_400);
     assert!(reqs[2].headers.iter().any(|(k, v)| {
-        k == "Content-Range" && v == &format!("bytes 102400-{}/{}", payload.len() - 1, payload.len())
+        k == "Content-Range"
+            && v == &format!("bytes 102400-{}/{}", payload.len() - 1, payload.len())
     }));
     assert_eq!(reqs[3].method, HttpMethod::Patch);
     assert!(reqs[4].headers.iter().any(|(k, _)| k == "Content-Type"));

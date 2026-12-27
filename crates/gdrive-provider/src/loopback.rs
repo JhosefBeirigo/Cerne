@@ -103,7 +103,9 @@ impl LoopbackOAuthServer {
                 continue;
             }
             let Ok(req_str) = std::str::from_utf8(&buf) else {
-                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
                 continue;
             };
             let Some(request_line) = req_str.lines().next() else {
@@ -113,12 +115,16 @@ impl LoopbackOAuthServer {
             let method = parts.next().unwrap_or("");
             let target = parts.next().unwrap_or("");
             if method != "GET" || !target.starts_with('/') {
-                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
                 continue;
             }
             // Ignora requisições acessórias do navegador (ex.: /favicon.ico) e caminhos fora de /callback.
             if target != "/callback" && !target.starts_with("/callback?") {
-                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
                 continue;
             }
 

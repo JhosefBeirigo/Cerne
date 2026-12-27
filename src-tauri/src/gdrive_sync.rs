@@ -77,9 +77,8 @@ async fn load_valid_access_token_async(
     state: &AppState,
 ) -> Result<Zeroizing<String>, String> {
     let (token, updated_json) = tauri::async_runtime::spawn_blocking(move || {
-        let raw = kwallet::load_secret()?.ok_or_else(|| {
-            "Google Drive não conectado (nenhum token no keyring)".to_string()
-        })?;
+        let raw = kwallet::load_secret()?
+            .ok_or_else(|| "Google Drive não conectado (nenhum token no keyring)".to_string())?;
         let stored: StoredOAuthPayload =
             serde_json::from_str(&raw).map_err(|_| "token armazenado inválido".to_string())?;
         let now = u64::try_from(now_ms()).unwrap_or(0);
@@ -110,7 +109,10 @@ async fn load_valid_access_token_async(
         let json = Zeroizing::new(
             serde_json::to_string(&updated).map_err(|_| "falha ao serializar token renovado")?,
         );
-        Ok((Zeroizing::new(refreshed.access_token().to_string()), Some(json)))
+        Ok((
+            Zeroizing::new(refreshed.access_token().to_string()),
+            Some(json),
+        ))
     })
     .await
     .map_err(|_| "falha na tarefa de token OAuth".to_string())??;
@@ -149,7 +151,11 @@ pub async fn gdrive_status(state: State<'_, AppState>) -> Result<GDriveStatusDto
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        let cid = db.get_setting(SETTING_CLIENT_ID).ok().flatten().unwrap_or_default();
+        let cid = db
+            .get_setting(SETTING_CLIENT_ID)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let root = db
             .get_setting(SETTING_ROOT_FOLDER_ID)
             .ok()
@@ -185,7 +191,8 @@ pub async fn gdrive_connect(
     let (backend, _) = kwallet::detect_backend();
     if !backend.is_available() {
         return Err(
-            "nenhum keyring disponível (instale `kwallet` no Arch Linux antes de conectar)".to_string(),
+            "nenhum keyring disponível (instale `kwallet` no Arch Linux antes de conectar)"
+                .to_string(),
         );
     }
 
@@ -201,8 +208,8 @@ pub async fn gdrive_connect(
     let secret_for_task = secret.clone();
     let cid_for_task = clean_id.clone();
 
-    let json_secret = tauri::async_runtime::spawn_blocking(
-        move || -> Result<Zeroizing<String>, String> {
+    let json_secret =
+        tauri::async_runtime::spawn_blocking(move || -> Result<Zeroizing<String>, String> {
             let server = LoopbackOAuthServer::bind().map_err(|e| e.to_string())?;
             let mut cfg = OAuthConfig::new(&cid_for_task, server.redirect_uri());
             cfg.client_secret = secret_for_task.clone();
@@ -213,7 +220,8 @@ pub async fn gdrive_connect(
             let code = server
                 .wait_for_code(&cfg, pkce.state(), OAUTH_TIMEOUT)
                 .map_err(|e| e.to_string())?;
-            let mut oauth_transport = ReqwestTransport::default_oauth().map_err(|e| e.to_string())?;
+            let mut oauth_transport =
+                ReqwestTransport::default_oauth().map_err(|e| e.to_string())?;
             let now = u64::try_from(now_ms()).unwrap_or(0);
             let tokens = exchange_code(&mut oauth_transport, &cfg, &pkce, &code, now)
                 .map_err(|e| format!("falha ao trocar código OAuth: {e}"))?;
@@ -225,13 +233,12 @@ pub async fn gdrive_connect(
                 refresh_token: tokens.refresh_token().map(ToString::to_string),
                 expires_at_ms: tokens.expires_at_ms(),
             };
-            let json = serde_json::to_string(&payload)
-                .map_err(|_| "falha ao serializar token OAuth")?;
+            let json =
+                serde_json::to_string(&payload).map_err(|_| "falha ao serializar token OAuth")?;
             Ok(Zeroizing::new(json))
-        },
-    )
-    .await
-    .map_err(|_| "falha na tarefa OAuth".to_string())??;
+        })
+        .await
+        .map_err(|_| "falha na tarefa OAuth".to_string())??;
 
     let cur_epoch = *state
         .gdrive_epoch
@@ -241,9 +248,10 @@ pub async fn gdrive_connect(
         return Err("conexão cancelada por outra operação OAuth".to_string());
     }
 
-    let used_backend = tauri::async_runtime::spawn_blocking(move || kwallet::store_secret(&json_secret))
-        .await
-        .map_err(|_| "falha na tarefa de keyring".to_string())??;
+    let used_backend =
+        tauri::async_runtime::spawn_blocking(move || kwallet::store_secret(&json_secret))
+            .await
+            .map_err(|_| "falha na tarefa de keyring".to_string())??;
 
     {
         let mut db = state
@@ -624,23 +632,25 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                     file_id,
                     drive_file_id,
                     remote_sha256,
-                } => match db.mark_file_synced(&file_id, &drive_file_id, remote_sha256.as_deref()) {
-                    Ok(true) => {
-                        db.mark_outbox_done(outbox_id)
-                            .map_err(|_| "falha ao concluir item na outbox".to_string())?;
-                        uploaded_count += 1;
+                } => {
+                    match db.mark_file_synced(&file_id, &drive_file_id, remote_sha256.as_deref()) {
+                        Ok(true) => {
+                            db.mark_outbox_done(outbox_id)
+                                .map_err(|_| "falha ao concluir item na outbox".to_string())?;
+                            uploaded_count += 1;
+                        }
+                        Ok(false) => {
+                            let _ = db.mark_outbox_done(outbox_id);
+                        }
+                        Err(_) => {
+                            let _ = db.mark_outbox_failed(
+                                outbox_id,
+                                "falha ao vincular drive_file_id no SQLite",
+                                sync_ts,
+                            );
+                        }
                     }
-                    Ok(false) => {
-                        let _ = db.mark_outbox_done(outbox_id);
-                    }
-                    Err(_) => {
-                        let _ = db.mark_outbox_failed(
-                            outbox_id,
-                            "falha ao vincular drive_file_id no SQLite",
-                            sync_ts,
-                        );
-                    }
-                },
+                }
                 OutboxExecOutcome::Done { outbox_id } => {
                     let _ = db.mark_outbox_done(outbox_id);
                 }
