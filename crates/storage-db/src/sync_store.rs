@@ -50,20 +50,38 @@ impl StorageDb {
             .map_err(StorageError::from)
     }
 
-    /// Vincula o `drive_file_id` retornado após upload e marca o arquivo como `SYNCED`.
+    /// Vincula o `drive_file_id` retornado após upload e marca o arquivo como `SYNCED` (se ativo).
+    /// Preserva `remote_sha256` anterior quando `remote_sha256` for `None`.
     pub fn mark_file_synced(
         &mut self,
         file_id: &str,
         drive_file_id: &str,
         remote_sha256: Option<&str>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         self.ensure_writable()?;
         validate_entity_id(file_id)?;
-        self.conn.execute(
-            "UPDATE files SET drive_file_id = ?1, remote_sha256 = ?2, sync_status = 'SYNCED' WHERE id = ?3;",
+        if drive_file_id.is_empty() || drive_file_id.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("drive_file_id inválido"));
+        }
+        let updated = self.conn.execute(
+            "UPDATE files
+                SET drive_file_id = ?1,
+                    remote_sha256 = COALESCE(?2, remote_sha256),
+                    sync_status = 'SYNCED'
+              WHERE id = ?3 AND is_deleted = 0;",
             params![drive_file_id, remote_sha256, file_id],
         )?;
-        Ok(())
+        Ok(updated == 1)
+    }
+
+    /// Conta todas as operações `PENDING` na `outbox` (incluindo itens em backoff).
+    pub fn count_pending_outbox(&self) -> Result<usize, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM outbox WHERE status = 'PENDING';",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
     }
 
     /// Enfileira uma operação de arquivo na `outbox` causal (`PENDING`).
@@ -232,6 +250,14 @@ mod tests {
 
         db.mark_outbox_done(oid).unwrap();
         assert!(db.list_pending_outbox(99_999, 10).unwrap().is_empty());
+        assert_eq!(db.count_pending_outbox().unwrap(), 0);
+
+        let info = db.get_file_sync_info("doc-1").unwrap().unwrap();
+        assert_eq!(info.drive_file_id, None);
+        assert!(db.mark_file_synced("doc-1", "drv-123", Some("sha-r1")).unwrap());
+        assert!(db.mark_file_synced("doc-1", "drv-123", None).unwrap());
+        let info2 = db.get_file_sync_info("doc-1").unwrap().unwrap();
+        assert_eq!(info2.drive_file_id.as_deref(), Some("drv-123"));
 
         db.clear_sync_state().unwrap();
         assert_eq!(db.get_sync_cursor("gdrive").unwrap(), None);

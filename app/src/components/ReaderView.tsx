@@ -280,21 +280,37 @@ export function ReaderView({
   }, []);
 
   const [initialCfi, setInitialCfi] = useState<string | undefined>(undefined);
+  const [cfiLoaded, setCfiLoaded] = useState(
+    () => !(document.format === 'EPUB' && isTauriRuntime() && document.zone === 'public'),
+  );
   const cfiTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    setInitialCfi(undefined);
+    if (cfiTimerRef.current !== null) {
+      window.clearTimeout(cfiTimerRef.current);
+      cfiTimerRef.current = null;
+    }
     if (document.format !== 'EPUB' || !isTauriRuntime() || document.zone !== 'public') {
-      setInitialCfi(undefined);
+      setCfiLoaded(true);
       return;
     }
+    setCfiLoaded(false);
     let cancelled = false;
     void invokeCommand<string | null>('get_setting', { key: `reader.cfi.${document.id}` })
       .then((cfi) => {
         if (!cancelled && cfi) setInitialCfi(cfi);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCfiLoaded(true);
+      });
     return () => {
       cancelled = true;
+      if (cfiTimerRef.current !== null) {
+        window.clearTimeout(cfiTimerRef.current);
+        cfiTimerRef.current = null;
+      }
     };
   }, [document.id, document.format, document.zone]);
 
@@ -657,7 +673,7 @@ export function ReaderView({
                 onLoadedPages={handleLoadedPdfPages}
               />
             </Suspense>
-          ) : document.format === 'EPUB' && binaryData ? (
+          ) : document.format === 'EPUB' && binaryData && cfiLoaded ? (
             <Suspense
               fallback={<div className="py-20 text-center text-xs opacity-65">Carregando leitor EPUB...</div>}
             >

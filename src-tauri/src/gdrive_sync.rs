@@ -4,8 +4,10 @@
 //! - Tokens (+ `client_secret` Desktop) persistidos exclusivamente no **KWallet** (nunca em texto claro)
 //! - Todos os comandos rodam em `spawn_blocking` com guarda `gdrive_epoch` contra corridas.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gdrive_provider::{
@@ -324,32 +326,45 @@ struct PendingOutboxJob {
     drive_file_id: Option<String>,
     filename: String,
     mime_type: String,
+    is_deleted: bool,
     local_path: std::path::PathBuf,
 }
 
+struct SyncFlightGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for SyncFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Orquestra um ciclo incremental de sincronização com o Google Drive:
-/// 1. Renova token se necessário (guardado por `gdrive_epoch`).
-/// 2. Garante a árvore `Cerne/public`, `.meta/*`, `vault/*`.
-/// 3. Executa operações `PENDING` da `outbox` (`UPLOAD`, `MOVE_RENAME`, `TRASH`).
-/// 4. Obtém `startPageToken` inicial ou consome `changes.list` (sem descartar eventos).
-/// 5. Persiste resultados e cursor em `sync_cursors`.
+/// 1. Garante single-flight (`gdrive_sync_active`) evitando uploads duplicados concorrentes.
+/// 2. Renova token se necessário (guardado por `gdrive_epoch`).
+/// 3. Garante a árvore `Cerne/public`, `.meta/*`, `vault/*`.
+/// 4. Executa operações `PENDING` da `outbox` preservando causalidade no mesmo lote.
+/// 5. Obtém `startPageToken` inicial ou consome `changes.list` sem descartar outcomes de uploads já concluídos.
 #[tauri::command]
 pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto, String> {
+    if state
+        .gdrive_sync_active
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("sincronização já está em andamento".to_string());
+    }
+    let _flight = SyncFlightGuard(&state.gdrive_sync_active);
+
     let expected_epoch = *state
         .gdrive_epoch
         .lock()
         .map_err(|_| "erro de lock no sync".to_string())?;
 
-    let (stored_root, stored_token, jobs) = {
+    let (stored_token, jobs) = {
         let db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        let root = db
-            .get_setting(SETTING_ROOT_FOLDER_ID)
-            .ok()
-            .flatten()
-            .filter(|s| !s.is_empty());
         let tok = db
             .get_sync_cursor("gdrive")
             .ok()
@@ -380,27 +395,37 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                 drive_file_id: info.drive_file_id,
                 filename: info.filename,
                 mime_type: info.mime_type,
+                is_deleted: info.is_deleted,
                 local_path,
             });
         }
-        (root, tok, jobs)
+        (tok, jobs)
     };
 
     let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
-    let (root_id, outcomes, new_token_to_save, pulled_changes, cursor_reset) =
+    let (root_id, outcomes, new_token_to_save, pulled_changes, cursor_reset, changes_err) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
             let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
             let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
             let layout = client
                 .ensure_root_layout()
                 .map_err(|e| format!("falha ao preparar árvore Cerne no Drive: {e}"))?;
-            let root_id = stored_root.unwrap_or(layout.root_id);
+            let root_id = layout.root_id;
             let public_id = layout.public_id;
 
+            let mut live_drive_ids: HashMap<String, String> = HashMap::new();
+            let mut failed_uploads: HashSet<String> = HashSet::new();
             let mut outcomes = Vec::with_capacity(jobs.len());
+
             for job in jobs {
                 match job.op.as_str() {
                     "UPLOAD" => {
+                        if job.is_deleted {
+                            outcomes.push(OutboxExecOutcome::Done {
+                                outbox_id: job.outbox_id,
+                            });
+                            continue;
+                        }
                         let mut opts = OpenOptions::new();
                         opts.read(true);
                         #[cfg(unix)]
@@ -413,6 +438,7 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                         let file = match opts.open(&job.local_path) {
                             Ok(f) => f,
                             Err(_) => {
+                                failed_uploads.insert(job.file_id.clone());
                                 outcomes.push(OutboxExecOutcome::Failed {
                                     outbox_id: job.outbox_id,
                                     error: "arquivo local ausente ou inválido".to_string(),
@@ -421,19 +447,19 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                             }
                         };
                         let len = match file.metadata() {
-                            Ok(m) if m.is_file() => {
-                                match usize::try_from(m.len()) {
-                                    Ok(n) => n,
-                                    Err(_) => {
-                                        outcomes.push(OutboxExecOutcome::Failed {
-                                            outbox_id: job.outbox_id,
-                                            error: "tamanho de arquivo excede limite".to_string(),
-                                        });
-                                        continue;
-                                    }
+                            Ok(m) if m.is_file() => match usize::try_from(m.len()) {
+                                Ok(n) => n,
+                                Err(_) => {
+                                    failed_uploads.insert(job.file_id.clone());
+                                    outcomes.push(OutboxExecOutcome::Failed {
+                                        outbox_id: job.outbox_id,
+                                        error: "tamanho de arquivo excede limite".to_string(),
+                                    });
+                                    continue;
                                 }
-                            }
+                            },
                             _ => {
+                                failed_uploads.insert(job.file_id.clone());
                                 outcomes.push(OutboxExecOutcome::Failed {
                                     outbox_id: job.outbox_id,
                                     error: "entrada local não é arquivo regular".to_string(),
@@ -441,6 +467,10 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                                 continue;
                             }
                         };
+                        let existing_did = live_drive_ids
+                            .get(&job.file_id)
+                            .cloned()
+                            .or_else(|| job.drive_file_id.clone());
                         let is_md = job.filename.to_ascii_lowercase().ends_with(".md");
                         let upload_opts = UploadOptions {
                             app_properties: None,
@@ -449,28 +479,38 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                         };
                         match client.upload_resumable_streaming(
                             &public_id,
-                            job.drive_file_id.as_deref(),
+                            existing_did.as_deref(),
                             &job.filename,
                             &job.mime_type,
                             len,
                             file,
                             &upload_opts,
                         ) {
-                            Ok(meta) => outcomes.push(OutboxExecOutcome::Uploaded {
-                                outbox_id: job.outbox_id,
-                                file_id: job.file_id,
-                                drive_file_id: meta.id,
-                                remote_sha256: None,
-                            }),
-                            Err(e) => outcomes.push(OutboxExecOutcome::Failed {
-                                outbox_id: job.outbox_id,
-                                error: format!("upload falhou: {e}"),
-                            }),
+                            Ok(meta) => {
+                                live_drive_ids.insert(job.file_id.clone(), meta.id.clone());
+                                outcomes.push(OutboxExecOutcome::Uploaded {
+                                    outbox_id: job.outbox_id,
+                                    file_id: job.file_id,
+                                    drive_file_id: meta.id,
+                                    remote_sha256: None,
+                                });
+                            }
+                            Err(e) => {
+                                failed_uploads.insert(job.file_id.clone());
+                                outcomes.push(OutboxExecOutcome::Failed {
+                                    outbox_id: job.outbox_id,
+                                    error: format!("upload falhou: {e}"),
+                                });
+                            }
                         }
                     }
                     "TRASH" => {
-                        if let Some(ref did) = job.drive_file_id {
-                            match client.trash_file(did) {
+                        let resolved_did = live_drive_ids
+                            .get(&job.file_id)
+                            .cloned()
+                            .or_else(|| job.drive_file_id.clone());
+                        if let Some(did) = resolved_did {
+                            match client.trash_file(&did) {
                                 Ok(()) => outcomes.push(OutboxExecOutcome::Done {
                                     outbox_id: job.outbox_id,
                                 }),
@@ -479,6 +519,11 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                                     error: format!("lixeira remota falhou: {e}"),
                                 }),
                             }
+                        } else if failed_uploads.contains(&job.file_id) {
+                            outcomes.push(OutboxExecOutcome::Failed {
+                                outbox_id: job.outbox_id,
+                                error: "aguardando upload anterior".to_string(),
+                            });
                         } else {
                             outcomes.push(OutboxExecOutcome::Done {
                                 outbox_id: job.outbox_id,
@@ -486,8 +531,12 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                         }
                     }
                     "MOVE_RENAME" => {
-                        if let Some(ref did) = job.drive_file_id {
-                            match client.move_rename(did, Some(&job.filename), None, None) {
+                        let resolved_did = live_drive_ids
+                            .get(&job.file_id)
+                            .cloned()
+                            .or_else(|| job.drive_file_id.clone());
+                        if let Some(did) = resolved_did {
+                            match client.move_rename(&did, Some(&job.filename), None, None) {
                                 Ok(_) => outcomes.push(OutboxExecOutcome::Done {
                                     outbox_id: job.outbox_id,
                                 }),
@@ -496,19 +545,26 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                                     error: format!("renomeação remota falhou: {e}"),
                                 }),
                             }
+                        } else if failed_uploads.contains(&job.file_id) {
+                            outcomes.push(OutboxExecOutcome::Failed {
+                                outbox_id: job.outbox_id,
+                                error: "aguardando upload anterior".to_string(),
+                            });
                         } else {
                             outcomes.push(OutboxExecOutcome::Done {
                                 outbox_id: job.outbox_id,
                             });
                         }
                     }
-                    _ => outcomes.push(OutboxExecOutcome::Done {
+                    other => outcomes.push(OutboxExecOutcome::Failed {
                         outbox_id: job.outbox_id,
+                        error: format!("operação de outbox ainda não suportada: {other}"),
                     }),
                 }
             }
 
-            let (new_tok, pulled, reset) = if let Some(cursor) = stored_token {
+            // Nunca descarta `outcomes` já concluídos caso `list_changes` ou `get_start_page_token` falhe.
+            let (new_tok, pulled, reset, changes_err) = if let Some(cursor) = stored_token {
                 match client.list_changes(&cursor) {
                     Ok(page) => {
                         let count = page.changes.len();
@@ -517,19 +573,31 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                         } else {
                             None
                         };
-                        (next_tok, count, false)
+                        (next_tok, count, false, None)
                     }
-                    Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => (None, 0, true),
-                    Err(e) => return Err(format!("falha ao sincronizar alterações do Drive: {e}")),
+                    Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => {
+                        (None, 0, true, None)
+                    }
+                    Err(e) => (
+                        None,
+                        0,
+                        false,
+                        Some(format!("falha ao listar alterações do Drive: {e}")),
+                    ),
                 }
             } else {
-                let fresh = client
-                    .get_start_page_token()
-                    .map_err(|e| format!("falha ao obter startPageToken inicial: {e}"))?;
-                (Some(fresh), 0, false)
+                match client.get_start_page_token() {
+                    Ok(fresh) => (Some(fresh), 0, false, None),
+                    Err(e) => (
+                        None,
+                        0,
+                        false,
+                        Some(format!("falha ao obter startPageToken inicial: {e}")),
+                    ),
+                }
             };
 
-            Ok((root_id, outcomes, new_tok, pulled, reset))
+            Ok((root_id, outcomes, new_tok, pulled, reset, changes_err))
         })
         .await
         .map_err(|_| "falha na tarefa de sincronização".to_string())??;
@@ -556,12 +624,23 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                     file_id,
                     drive_file_id,
                     remote_sha256,
-                } => {
-                    let _ =
-                        db.mark_file_synced(&file_id, &drive_file_id, remote_sha256.as_deref());
-                    let _ = db.mark_outbox_done(outbox_id);
-                    uploaded_count += 1;
-                }
+                } => match db.mark_file_synced(&file_id, &drive_file_id, remote_sha256.as_deref()) {
+                    Ok(true) => {
+                        db.mark_outbox_done(outbox_id)
+                            .map_err(|_| "falha ao concluir item na outbox".to_string())?;
+                        uploaded_count += 1;
+                    }
+                    Ok(false) => {
+                        let _ = db.mark_outbox_done(outbox_id);
+                    }
+                    Err(_) => {
+                        let _ = db.mark_outbox_failed(
+                            outbox_id,
+                            "falha ao vincular drive_file_id no SQLite",
+                            sync_ts,
+                        );
+                    }
+                },
                 OutboxExecOutcome::Done { outbox_id } => {
                     let _ = db.mark_outbox_done(outbox_id);
                 }
@@ -580,10 +659,12 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         }
         db.set_setting(SETTING_LAST_SYNC_MS, &sync_ts.to_string())
             .map_err(|_| "falha ao salvar timestamp de sync".to_string())?;
-        db.list_pending_outbox(sync_ts, 500)
-            .map(|v| v.len())
-            .unwrap_or(0)
+        db.count_pending_outbox().unwrap_or(0)
     };
+
+    if let Some(err) = changes_err {
+        return Err(err);
+    }
 
     Ok(SyncReportDto {
         uploaded_count,

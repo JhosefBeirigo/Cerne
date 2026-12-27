@@ -86,6 +86,7 @@ struct AppState {
     vault: Mutex<VaultSlot>,
     vault_setup_lock: Mutex<()>,
     gdrive_epoch: Mutex<u64>,
+    gdrive_sync_active: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1640,6 +1641,7 @@ pub fn run() {
         }),
         vault_setup_lock: Mutex::new(()),
         gdrive_epoch: Mutex::new(0),
+        gdrive_sync_active: std::sync::atomic::AtomicBool::new(false),
     };
 
     if let Err(err) = tauri::Builder::default()

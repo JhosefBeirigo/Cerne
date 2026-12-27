@@ -1146,17 +1146,28 @@ export function App() {
           if (f.zone === 'public') folderIdMap.set(f.id, f.id);
         }
         for (const move of moves) {
+          const doc = documentsRef.current.find((d) => d.id === move.docId);
+          if (!doc || doc.zone !== 'public') continue;
           if (!folderIdMap.has(move.toFolderId)) {
             try {
               const created = await invokeCommand<{ id: string }>('create_folder', {
                 name: move.toFolderName,
               });
               folderIdMap.set(move.toFolderId, created.id);
+              setFolders((prev) =>
+                prev.map((f) => (f.id === move.toFolderId ? { ...f, id: created.id } : f)),
+              );
+              setDocuments((prev) =>
+                prev.map((d) =>
+                  d.folder === move.toFolderId ? { ...d, folder: created.id } : d,
+                ),
+              );
             } catch {
-              // ignore duplicate/error
+              continue;
             }
           }
-          const realFolderId = folderIdMap.get(move.toFolderId) ?? move.toFolderId;
+          const realFolderId = folderIdMap.get(move.toFolderId);
+          if (!realFolderId) continue;
           void invokeCommand('move_document', {
             fileId: move.docId,
             targetFolderId: realFolderId,
@@ -1206,13 +1217,20 @@ export function App() {
             setFolders((prev) =>
               prev.map((f) => (f.id === targetId ? { ...f, id: created.id } : f)),
             );
-            setActiveFilter({ kind: 'folder', folderId: created.id });
+            setDocuments((prev) =>
+              prev.map((d) => (d.folder === targetId ? { ...d, folder: created.id } : d)),
+            );
+            setActiveFilter((cur) =>
+              cur.kind === 'folder' && cur.folderId === targetId
+                ? { kind: 'folder', folderId: created.id }
+                : cur,
+            );
           } catch {
             return;
           }
         }
         for (const did of docIds) {
-          const doc = documents.find((d) => d.id === did);
+          const doc = documentsRef.current.find((d) => d.id === did);
           if (doc?.zone === 'public') {
             void invokeCommand('move_document', {
               fileId: did,
@@ -1335,21 +1353,30 @@ export function App() {
       });
       return;
     }
+    if (syncState === 'syncing') return;
     setSyncState('syncing');
     void invokeCommand<{
       uploaded_count: number;
       pulled_changes: number;
       pending_outbox: number;
+      cursor_reset: boolean;
     }>('gdrive_sync_now')
       .then((res) => {
-        setSyncState('synced');
-        showToast(
-          `Sync concluído · ${res.uploaded_count} enviados · ${res.pulled_changes} remotos · ${res.pending_outbox} pendentes`,
-        );
+        setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
+        if (res.cursor_reset) {
+          showToast(
+            `Cursor do Drive expirou · ${res.uploaded_count} enviados · reconciliação necessária`,
+          );
+        } else {
+          showToast(
+            `Sync concluído · ${res.uploaded_count} enviados · ${res.pulled_changes} remotos · ${res.pending_outbox} pendentes`,
+          );
+        }
       })
-      .catch(() => {
+      .catch((err) => {
         setSyncState('offline');
-        showToast('Google Drive desconectado ou indisponível');
+        const msg = typeof err === 'string' && err.trim() ? err : 'Google Drive indisponível';
+        showToast(msg);
       });
   };
 
