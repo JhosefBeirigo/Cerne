@@ -1521,7 +1521,7 @@ export function App() {
                   value={formatFilter}
                   onChange={(e) => setFormatFilter(e.target.value as DocFormat | 'ALL')}
                   aria-label="Filtrar por tipo de arquivo"
-                  className="rounded-md bg-transparent px-1.5 py-0.5 text-xs text-ink-muted outline-none transition hover:bg-surface-hover hover:text-ink-primary"
+                  className="rounded-md border border-surface-border bg-surface-card px-2 py-1 text-xs text-ink-primary outline-none transition hover:bg-surface-hover"
                 >
                   <option value="ALL">Todos os tipos</option>
                   {ALL_FORMATS.map((fmt) => (
@@ -1534,7 +1534,7 @@ export function App() {
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortBy)}
                   aria-label="Ordenar itens"
-                  className="rounded-md bg-transparent px-1.5 py-0.5 text-xs text-ink-muted outline-none transition hover:bg-surface-hover hover:text-ink-primary"
+                  className="rounded-md border border-surface-border bg-surface-card px-2 py-1 text-xs text-ink-primary outline-none transition hover:bg-surface-hover"
                 >
                   <option value="recent">Mais recentes</option>
                   <option value="title">A–Z</option>
