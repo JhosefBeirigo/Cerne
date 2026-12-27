@@ -25,6 +25,7 @@ export interface EpubBookReaderProps {
 
 interface ZipEntry {
   dir?: boolean;
+  _data?: { uncompressedSize?: number };
   async: (type: 'string' | 'uint8array') => Promise<unknown>;
 }
 
@@ -48,11 +49,38 @@ interface ZipIndex {
   byTail: Map<string, ZipEntry | null>;
 }
 
-const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MiB
+// 1.5 MiB bruto -> ~2.0 MiB em base64 (alinhado com MAX_DATA_URI_LEN)
+const MAX_INLINE_IMAGE_BYTES = 1_500_000;
+const MAX_TEXT_ENTRY_BYTES = 8 * 1024 * 1024; // 8 MiB anti ZIP bomb para XML/XHTML
 const MAX_IMAGES_PER_CHAPTER = 24;
 const MAX_DATA_URI_LEN = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 12 * 1024 * 1024; // 12 MiB (teto por bytes, não só por contagem)
 const MAX_CACHE_ENTRIES = 24;
+const MAX_DOM_CHAPTERS = 6; // janela deslizante no modo scroll (evita crescimento ilimitado do DOM)
+
+async function readEntryStringBounded(entry: ZipEntry): Promise<string> {
+  const hint = entry._data?.uncompressedSize;
+  if (typeof hint === 'number' && hint > MAX_TEXT_ENTRY_BYTES) {
+    throw new Error('entrada textual do EPUB excede o limite de segurança');
+  }
+  const text = (await entry.async('string')) as string;
+  if (text.length > MAX_TEXT_ENTRY_BYTES) {
+    throw new Error('entrada textual do EPUB excede o limite de segurança');
+  }
+  return text;
+}
+
+async function readEntryBytesBounded(entry: ZipEntry, maxBytes: number): Promise<Uint8Array | null> {
+  const hint = entry._data?.uncompressedSize;
+  if (typeof hint === 'number' && hint > maxBytes) {
+    return null;
+  }
+  const bytes = (await entry.async('uint8array')) as Uint8Array;
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) {
+    return null;
+  }
+  return bytes;
+}
 
 function resolveRelativePath(baseFilePath: string, href: string): string {
   const normalizedBase = baseFilePath.replace(/\\/g, '/');
@@ -230,6 +258,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const [tocOpen, setTocOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadingChapter, setLoadingChapter] = useState(false);
+  const [chapterError, setChapterError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   renderedChaptersRef.current = renderedChapters;
@@ -272,7 +301,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         };
       }
 
-      const rawHtml = (await entry.async('string')) as string;
+      const rawHtml = await readEntryStringBounded(entry);
       const parsed = parseChapterDocument(rawHtml);
       const body =
         parsed.body ?? parsed.getElementsByTagName('body')[0] ?? parsed.documentElement;
@@ -305,7 +334,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           img.remove();
           continue;
         }
-        if (src.startsWith('data:')) {
+        if (/^data:/i.test(src)) {
           if (!isSafeDataImageUri(src)) img.remove();
           continue;
         }
@@ -320,8 +349,8 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           continue;
         }
         try {
-          const bytes = (await imgEntry.async('uint8array')) as Uint8Array;
-          if (bytes.byteLength === 0 || bytes.byteLength > MAX_INLINE_IMAGE_BYTES) {
+          const bytes = await readEntryBytesBounded(imgEntry, MAX_INLINE_IMAGE_BYTES);
+          if (!bytes) {
             img.remove();
             continue;
           }
@@ -356,6 +385,11 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           'base',
           'svg',
           'math',
+          'audio',
+          'video',
+          'source',
+          'track',
+          'picture',
         ],
         FORBID_ATTR: ['style', 'srcset', 'formaction', 'xlink:href'],
         ALLOW_UNKNOWN_PROTOCOLS: false,
@@ -425,11 +459,18 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         let opfPath: string | null = null;
         const containerEntry = byLower.get('meta-inf/container.xml');
         if (containerEntry) {
-          const containerXml = (await containerEntry.async('string')) as string;
+          const containerXml = await readEntryStringBounded(containerEntry);
           const containerDoc = parseXmlSafe(containerXml);
           if (containerDoc) {
             const rootfiles = getElementsByLocalName(containerDoc, 'rootfile');
-            opfPath = rootfiles[0]?.getAttribute('full-path')?.trim() ?? null;
+            const rawPath = rootfiles[0]?.getAttribute('full-path')?.trim() ?? null;
+            if (rawPath) {
+              try {
+                opfPath = decodeURIComponent(rawPath);
+              } catch {
+                opfPath = rawPath;
+              }
+            }
           }
         }
         if (!opfPath) {
@@ -444,7 +485,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         if (opfPath) {
           const opfEntry = lookupEntry(zipIndex, opfPath);
           if (opfEntry) {
-            const opfText = (await opfEntry.async('string')) as string;
+            const opfText = await readEntryStringBounded(opfEntry);
             const opfDoc = parseXmlSafe(opfText);
             if (opfDoc) {
               const manifest = new Map<string, { href: string; mediaType: string; props: string }>();
@@ -467,9 +508,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               if (navPath) {
                 const navEntry = lookupEntry(zipIndex, navPath);
                 if (navEntry) {
-                  const navXml = (await navEntry.async('string')) as string;
+                  const navXml = await readEntryStringBounded(navEntry);
                   const navDoc = parseChapterDocument(navXml);
-                  for (const a of Array.from(navDoc.querySelectorAll('nav a[href], a[href]'))) {
+                  const tocNav = Array.from(navDoc.querySelectorAll('nav')).find((n) => {
+                    const t =
+                      n.getAttribute('epub:type') ??
+                      n.getAttribute('role') ??
+                      '';
+                    return /\btoc\b|doc-toc/i.test(t);
+                  });
+                  const links = tocNav
+                    ? Array.from(tocNav.querySelectorAll('a[href]'))
+                    : Array.from(navDoc.querySelectorAll('nav a[href]'));
+                  for (const a of links) {
                     const href = a.getAttribute('href')?.trim();
                     const label = a.textContent?.replace(/\s+/g, ' ').trim();
                     if (!href || !label) continue;
@@ -481,7 +532,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               if (tocLabels.size === 0 && ncxPath) {
                 const ncxEntry = lookupEntry(zipIndex, ncxPath);
                 if (ncxEntry) {
-                  const ncxXml = (await ncxEntry.async('string')) as string;
+                  const ncxXml = await readEntryStringBounded(ncxEntry);
                   const ncxDoc = parseXmlSafe(ncxXml);
                   if (ncxDoc) {
                     for (const np of getElementsByLocalName(ncxDoc, 'navPoint')) {
@@ -580,12 +631,12 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       if (chapters.length === 0) return;
       const clamped = Math.max(0, Math.min(chapters.length - 1, idx));
       setTocOpen(false);
+      setChapterError(null);
 
       // Short-circuit: se o capítulo clicado já é o único visível, apenas rola para o topo.
       if (
         renderedChaptersRef.current.length === 1 &&
-        renderedChaptersRef.current[0].chapter.index === clamped &&
-        !loadingChapter
+        renderedChaptersRef.current[0].chapter.index === clamped
       ) {
         onScrollTopRef.current?.();
         return;
@@ -599,7 +650,6 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       const myToken = renderTokenRef.current;
       loadingNextRef.current = false;
 
-      setChapterIndex(clamped);
       setLoadingChapter(true);
 
       goTimerRef.current = window.setTimeout(() => {
@@ -607,20 +657,24 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         void parseChapter(chapters[clamped])
           .then((loaded) => {
             if (renderTokenRef.current !== myToken) return;
+            setChapterIndex(clamped);
             setRenderedChapters([loaded]);
             setLoadingChapter(false);
             reportProgress(clamped, chapters.length);
             onScrollTopRef.current?.();
           })
           .catch(() => {
-            if (renderTokenRef.current === myToken) setLoadingChapter(false);
+            if (renderTokenRef.current === myToken) {
+              setChapterError(`Não foi possível abrir o capítulo ${clamped + 1}.`);
+              setLoadingChapter(false);
+            }
           });
       }, 0);
     },
-    [chapters, loadingChapter, parseChapter, reportProgress],
+    [chapters, parseChapter, reportProgress],
   );
 
-  // Modo rolagem contínua: carrega próximo capítulo de forma segura (nunca durante loadingChapter).
+  // Modo rolagem contínua: carrega próximo capítulo sem sobrescrever o progresso do capítulo visível.
   const appendNextChapter = useCallback(() => {
     if (
       layoutMode !== 'scroll' ||
@@ -641,18 +695,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     void parseChapter(chapters[nextIdx])
       .then((loaded) => {
         if (renderTokenRef.current !== myToken) return;
-        setRenderedChapters((prev) =>
-          prev.some((p) => p.chapter.index === nextIdx) ? prev : [...prev, loaded],
-        );
-        setChapterIndex(nextIdx);
-        reportProgress(nextIdx, chapters.length);
+        setRenderedChapters((prev) => {
+          if (prev.some((p) => p.chapter.index === nextIdx)) return prev;
+          const next = [...prev, loaded];
+          // Janela deslizante: limita capítulos simultâneos no DOM para manter RAM baixa no WebKitGTK.
+          return next.length > MAX_DOM_CHAPTERS ? next.slice(next.length - MAX_DOM_CHAPTERS) : next;
+        });
       })
       .finally(() => {
         if (renderTokenRef.current === myToken) {
           loadingNextRef.current = false;
         }
       });
-  }, [layoutMode, loading, loadingChapter, chapters, chapterIndex, parseChapter, reportProgress]);
+  }, [layoutMode, loading, loadingChapter, chapters, chapterIndex, parseChapter]);
 
   useEffect(() => {
     // Crítico: não observa o sentinel enquanto está carregando/trocando capítulo (evita cascata/race).
@@ -705,7 +760,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       if (anchor) {
         const href = (anchor.getAttribute('href') ?? '').trim();
         e.preventDefault();
-        if (!href || href.startsWith('#')) return;
+        if (!href) return;
+        if (href.startsWith('#')) {
+          const anchorId = href.slice(1);
+          if (anchorId) {
+            const targetEl = document.getElementById(anchorId);
+            targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          return;
+        }
         if (/^(https?|mailto|tel|javascript|vbscript|file):/i.test(href)) return;
         const resolved = resolveRelativePath(sourcePath, href).toLowerCase();
         const found = chapters.find((c) => c.path.toLowerCase() === resolved);
@@ -783,6 +846,12 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               {c.label}
             </button>
           ))}
+        </div>
+      )}
+
+      {chapterError && (
+        <div className="mb-4 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-center text-xs text-warn">
+          {chapterError}
         </div>
       )}
 

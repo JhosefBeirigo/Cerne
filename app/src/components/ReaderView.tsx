@@ -345,7 +345,11 @@ export function ReaderView({
   );
 
   const handleToggleChrome = useCallback(() => {
-    setChromeVisible((v) => !v);
+    setSettingsOpen((open) => {
+      if (open) return false;
+      setChromeVisible((v) => !v);
+      return false;
+    });
   }, []);
 
   // Auto-save local para notas Markdown/TXT (só dispara quando draft diverge do conteúdo salvo).
@@ -379,6 +383,8 @@ export function ReaderView({
           onClose();
         }
       } else if (e.key === 'ArrowRight' && !isEditable) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
         if (document.format === 'EPUB' && binaryData && epubRef.current) {
           epubRef.current.next();
           return;
@@ -387,6 +393,8 @@ export function ReaderView({
         setCurrentPage(clamped);
         onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
       } else if (e.key === 'ArrowLeft' && !isEditable) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
         if (document.format === 'EPUB' && binaryData && epubRef.current) {
           epubRef.current.prev();
           return;
