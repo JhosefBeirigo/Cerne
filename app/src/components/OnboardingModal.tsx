@@ -65,7 +65,7 @@ const SYNC_OPTIONS: {
   {
     id: 'gdrive',
     title: 'Google Drive (BYOC)',
-    badge: 'Desktop (BYOC)',
+    badge: 'Desktop',
     description: 'Usa o escopo restrito drive.file na sua própria conta Google.',
     icon: Cloud,
   },

@@ -157,7 +157,7 @@ class MainActivity : TauriActivity() {
     if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
       if (immersiveReader) {
         val webView = webViewRef ?: findWebView(window.decorView)
-        if (webView != null && event.action == KeyEvent.ACTION_DOWN) {
+        if (webView != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
           val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) "up" else "down"
           val js =
             "(function(){if(typeof window.__cernePageFlip==='function'){window.__cernePageFlip('$dir');}else{window.dispatchEvent(new CustomEvent('cerne-volume-key',{detail:'$dir'}));}})()"

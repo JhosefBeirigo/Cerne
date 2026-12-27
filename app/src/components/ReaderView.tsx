@@ -862,6 +862,9 @@ export function ReaderView({
     };
   }, []);
 
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+
   // Registra o callback de paginação por Volume +/- enquanto o leitor estiver aberto.
   useEffect(() => {
     const win = window as unknown as {
@@ -874,19 +877,11 @@ export function ReaderView({
         else epubRef.current?.next();
         return;
       }
-      if (dir === 'up') {
-        setCurrentPage((p) => {
-          const next = Math.max(1, p - 1);
-          onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
-          return next;
-        });
-      } else if (dir === 'down') {
-        setCurrentPage((p) => {
-          const next = Math.min(totalPages, p + 1);
-          onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
-          return next;
-        });
-      }
+      const cur = currentPageRef.current;
+      const next = dir === 'up' ? Math.max(1, cur - 1) : Math.min(totalPages, cur + 1);
+      if (next === cur) return;
+      setCurrentPage(next);
+      onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
     };
     win.__cernePageFlip = flipPage;
     const onVolumeKey = (ev: Event) => {

@@ -309,26 +309,30 @@ fn urlencoding_path_segment(s: &str) -> String {
 }
 
 #[tauri::command]
-pub fn webdav_status() -> ProviderStatusDto {
-    let (backend, _) = kwallet::detect_backend();
-    match load_webdav_creds() {
-        Some(c) => ProviderStatusDto {
-            connected: true,
-            endpoint: c.url.clone(),
-            account: c.username.clone(),
-            region: None,
-            keyring_available: backend.is_available(),
-            keyring_backend: backend.as_label().to_string(),
-        },
-        None => ProviderStatusDto {
-            connected: false,
-            endpoint: String::new(),
-            account: String::new(),
-            region: None,
-            keyring_available: backend.is_available(),
-            keyring_backend: backend.as_label().to_string(),
-        },
-    }
+pub async fn webdav_status() -> Result<ProviderStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (backend, _) = kwallet::detect_backend();
+        match load_webdav_creds() {
+            Some(c) => ProviderStatusDto {
+                connected: true,
+                endpoint: c.url.clone(),
+                account: c.username.clone(),
+                region: None,
+                keyring_available: backend.is_available(),
+                keyring_backend: backend.as_label().to_string(),
+            },
+            None => ProviderStatusDto {
+                connected: false,
+                endpoint: String::new(),
+                account: String::new(),
+                region: None,
+                keyring_available: backend.is_available(),
+                keyring_backend: backend.as_label().to_string(),
+            },
+        }
+    })
+    .await
+    .map_err(|_| "consulta WebDAV cancelada".to_string())
 }
 
 #[tauri::command]
@@ -388,8 +392,12 @@ pub async fn webdav_connect(
 }
 
 #[tauri::command]
-pub fn webdav_disconnect() -> Result<(), String> {
-    kwallet::delete_named_secret(WEBDAV_KWALLET_ENTRY, WEBDAV_SECRET_ACCOUNT)
+pub async fn webdav_disconnect() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        kwallet::delete_named_secret(WEBDAV_KWALLET_ENTRY, WEBDAV_SECRET_ACCOUNT)
+    })
+    .await
+    .map_err(|_| "desconexão WebDAV cancelada".to_string())?
 }
 
 #[tauri::command]
@@ -425,10 +433,14 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
         for f in files {
             let Ok(path) = crate::safe_local_file_path(&state.data_dir, &f.id) else {
                 skipped += 1;
+                last_error.get_or_insert_with(|| format!("caminho inválido em {}", f.filename));
                 continue;
             };
             let Some(bytes) = read_local_file_safe(&path) else {
                 skipped += 1;
+                last_error.get_or_insert_with(|| {
+                    format!("ignorado (>64 MiB ou ilegível): {}", f.filename)
+                });
                 continue;
             };
             let remote_name = remote_object_name(&f.id, &f.filename);
@@ -464,26 +476,30 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
 }
 
 #[tauri::command]
-pub fn s3_status() -> ProviderStatusDto {
-    let (backend, _) = kwallet::detect_backend();
-    match load_s3_creds() {
-        Some(c) => ProviderStatusDto {
-            connected: true,
-            endpoint: c.endpoint.clone(),
-            account: c.bucket.clone(),
-            region: Some(c.region.clone()),
-            keyring_available: backend.is_available(),
-            keyring_backend: backend.as_label().to_string(),
-        },
-        None => ProviderStatusDto {
-            connected: false,
-            endpoint: String::new(),
-            account: String::new(),
-            region: Some("auto".to_string()),
-            keyring_available: backend.is_available(),
-            keyring_backend: backend.as_label().to_string(),
-        },
-    }
+pub async fn s3_status() -> Result<ProviderStatusDto, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let (backend, _) = kwallet::detect_backend();
+        match load_s3_creds() {
+            Some(c) => ProviderStatusDto {
+                connected: true,
+                endpoint: c.endpoint.clone(),
+                account: c.bucket.clone(),
+                region: Some(c.region.clone()),
+                keyring_available: backend.is_available(),
+                keyring_backend: backend.as_label().to_string(),
+            },
+            None => ProviderStatusDto {
+                connected: false,
+                endpoint: String::new(),
+                account: String::new(),
+                region: Some("auto".to_string()),
+                keyring_available: backend.is_available(),
+                keyring_backend: backend.as_label().to_string(),
+            },
+        }
+    })
+    .await
+    .map_err(|_| "consulta S3 cancelada".to_string())
 }
 
 #[tauri::command]
@@ -560,8 +576,12 @@ pub async fn s3_connect(
 }
 
 #[tauri::command]
-pub fn s3_disconnect() -> Result<(), String> {
-    kwallet::delete_named_secret(S3_KWALLET_ENTRY, S3_SECRET_ACCOUNT)
+pub async fn s3_disconnect() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        kwallet::delete_named_secret(S3_KWALLET_ENTRY, S3_SECRET_ACCOUNT)
+    })
+    .await
+    .map_err(|_| "desconexão S3 cancelada".to_string())?
 }
 
 #[tauri::command]
@@ -596,10 +616,14 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
         for f in files {
             let Ok(path) = crate::safe_local_file_path(&state.data_dir, &f.id) else {
                 skipped += 1;
+                last_error.get_or_insert_with(|| format!("caminho inválido em {}", f.filename));
                 continue;
             };
             let Some(bytes) = read_local_file_safe(&path) else {
                 skipped += 1;
+                last_error.get_or_insert_with(|| {
+                    format!("ignorado (>64 MiB ou ilegível): {}", f.filename)
+                });
                 continue;
             };
             let remote_name = remote_object_name(&f.id, &f.filename);

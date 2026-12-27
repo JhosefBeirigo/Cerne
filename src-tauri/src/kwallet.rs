@@ -230,7 +230,7 @@ pub fn load_named_secret(
     let Some(path) = bin else {
         return Ok(None);
     };
-    let (ok, out) = match backend {
+    let (ok, mut out) = match backend {
         KeyringBackend::KWallet => run_with_timeout(
             &path,
             &["-r", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
@@ -252,8 +252,12 @@ pub fn load_named_secret(
     if !ok {
         return Ok(None);
     }
-    let mut text = String::from_utf8(out.to_vec())
-        .map_err(|_| "conteúdo inválido retornado pelo keyring".to_string())?;
+    let raw_bytes = std::mem::take(&mut *out);
+    let mut text = String::from_utf8(raw_bytes).map_err(|e| {
+        let mut bad = e.into_bytes();
+        zeroize::Zeroize::zeroize(&mut bad);
+        "conteúdo inválido retornado pelo keyring".to_string()
+    })?;
     while text.ends_with(['\r', '\n']) {
         text.pop();
     }

@@ -202,7 +202,7 @@ export function SettingsModal({
       setS3Msg(null);
       return;
     }
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime() || tab !== 'sync') return;
     let cancelled = false;
     void invokeCommand<GDriveStatusDto>('gdrive_status')
       .then((status) => {
@@ -243,7 +243,7 @@ export function SettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, tab]);
 
   if (!open) return null;
 
@@ -318,6 +318,7 @@ export function SettingsModal({
         secretKey: s3SecretKey,
       });
       setS3Status(next);
+      setS3AccessKey('');
       setS3SecretKey('');
       setS3Msg({ text: `Bucket S3 conectado (${next.keyring_backend}).`, isError: false });
     } catch (err) {
@@ -1153,7 +1154,7 @@ export function SettingsModal({
                           {driveStatus?.builtin_oauth_configured && !showCustomOAuth ? (
                             <>
                               <button
-                                disabled={driveBusy || driveStatus?.keyring_available === false}
+                                disabled={driveBusy || driveStatus?.keyring_available !== true}
                                 onClick={() => void handleDriveConnect()}
                                 className="w-full rounded-lg bg-accent px-3 py-2 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
                               >
@@ -1214,7 +1215,7 @@ export function SettingsModal({
                                 disabled={
                                   driveBusy ||
                                   !clientIdInput.trim() ||
-                                  driveStatus?.keyring_available === false
+                                  driveStatus?.keyring_available !== true
                                 }
                                 onClick={() => void handleDriveConnect()}
                                 className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
