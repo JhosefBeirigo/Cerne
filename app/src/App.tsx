@@ -24,6 +24,7 @@ import { DocumentList } from './components/DocumentList';
 import { FolderManagerView } from './components/FolderManagerView';
 import { NewNoteModal } from './components/NewNoteModal';
 import { ReaderView } from './components/ReaderView';
+import { SanitizeLibraryModal } from './components/SanitizeLibraryModal';
 import {
   DEFAULT_SETTINGS,
   SettingsModal,
@@ -204,6 +205,7 @@ export function App() {
   const [vaultSetupOpen, setVaultSetupOpen] = useState(false);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [autoOrgOpen, setAutoOrgOpen] = useState(false);
+  const [sanitizeOpen, setSanitizeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -541,6 +543,7 @@ export function App() {
     settingsOpen,
     helpOpen,
     autoOrgOpen,
+    sanitizeOpen,
     newNoteOpen,
     vaultModalOpen,
     vaultSetupOpen,
@@ -554,6 +557,7 @@ export function App() {
       settingsOpen ||
       helpOpen ||
       autoOrgOpen ||
+      sanitizeOpen ||
       newNoteOpen ||
       conflictDocId ||
       vaultModalOpen ||
@@ -582,6 +586,7 @@ export function App() {
       else if (helpOpen) setHelpOpen(false);
       else if (settingsOpen) setSettingsOpen(false);
       else if (autoOrgOpen) setAutoOrgOpen(false);
+      else if (sanitizeOpen) setSanitizeOpen(false);
       else if (newNoteOpen) setNewNoteOpen(false);
       else if (conflictDocId) setConflictDocId(null);
       else if (vaultSetupOpen) setVaultSetupOpen(false);
@@ -600,6 +605,7 @@ export function App() {
     helpOpen,
     settingsOpen,
     autoOrgOpen,
+    sanitizeOpen,
     newNoteOpen,
     conflictDocId,
     vaultSetupOpen,
@@ -1902,14 +1908,13 @@ export function App() {
               <span className="hidden md:inline">Nota</span>
             </button>
             <button
-              onClick={() => void handleExtractMissingCovers()}
-              disabled={coverProgress !== null}
-              className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
-              title="Buscar capas de PDFs e EPUBs automaticamente em segundo plano"
+              onClick={() => setSanitizeOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              title="Sanitizar biblioteca (capas, nomes e duplicados)"
             >
               <BookImage className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">
-                {coverProgress ? `Capas ${coverProgress.current}/${coverProgress.total}` : 'Capas'}
+                {coverProgress ? `Capas ${coverProgress.current}/${coverProgress.total}` : 'Sanitizar'}
               </span>
             </button>
             <button
@@ -2409,6 +2414,55 @@ export function App() {
         onCreateTermFolder={handleCreateTermFolder}
         onUndo={handleUndoOrganize}
         onClose={() => setAutoOrgOpen(false)}
+      />
+
+      <SanitizeLibraryModal
+        open={sanitizeOpen}
+        documents={documents}
+        coverProgress={coverProgress}
+        onClose={() => setSanitizeOpen(false)}
+        onExtractCovers={() => void handleExtractMissingCovers()}
+        onStopCovers={() => {
+          coverCancelRef.current = true;
+        }}
+        onRenameDocument={handleRenameDocument}
+        showToast={showToast}
+        onLibraryChanged={() => {
+          if (!isTauriRuntime()) return;
+          void invokeCommand<BackendLibrarySnapshot>('list_library')
+            .then((snap) => {
+              setFolders((prev) => [
+                ...snap.folders,
+                ...prev.filter((f) => f.zone === 'vault'),
+              ]);
+              setDocuments((prev) => {
+                const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                return [
+                  ...snap.documents.map((d) => ({
+                    id: d.id,
+                    zone: d.zone,
+                    title: d.title,
+                    logicalPath: d.logical_path,
+                    folder: d.folder,
+                    format: d.format,
+                    sizeBytes: d.size_bytes,
+                    updatedAt: 'Agora',
+                    readingPercent: d.reading_percent,
+                    currentPage: d.current_page ?? undefined,
+                    totalPages: d.total_pages ?? undefined,
+                    downloaded: d.downloaded,
+                    favorite: favMap.get(d.id) ?? false,
+                    excerpt: d.excerpt,
+                    coverUrl: d.cover_url ?? undefined,
+                    hasCover: Boolean(d.has_cover || d.cover_url),
+                    deletedAt: d.deleted_at ?? undefined,
+                  })),
+                  ...prev.filter((d) => d.zone === 'vault'),
+                ];
+              });
+            })
+            .catch(() => {});
+        }}
       />
 
       {coverProgress && (
