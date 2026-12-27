@@ -111,11 +111,12 @@ impl StorageDb {
     pub fn get_sync_cursor(&self, provider: &str) -> Result<Option<String>, StorageError> {
         self.conn
             .query_row(
-                "SELECT cursor FROM sync_cursors WHERE provider = ?1;",
+                "SELECT start_page_token FROM sync_cursors WHERE provider = ?1;",
                 params![provider],
-                |r| r.get(0),
+                |r| r.get::<_, Option<String>>(0),
             )
             .optional()
+            .map(Option::flatten)
             .map_err(StorageError::from)
     }
 
@@ -128,9 +129,9 @@ impl StorageDb {
     ) -> Result<(), StorageError> {
         self.ensure_writable()?;
         self.conn.execute(
-            "INSERT INTO sync_cursors (provider, cursor, updated_at_ms)
+            "INSERT INTO sync_cursors (provider, start_page_token, last_sync_ms)
              VALUES (?1, ?2, ?3)
-             ON CONFLICT(provider) DO UPDATE SET cursor = excluded.cursor, updated_at_ms = excluded.updated_at_ms;",
+             ON CONFLICT(provider) DO UPDATE SET start_page_token = excluded.start_page_token, last_sync_ms = excluded.last_sync_ms;",
             params![provider, cursor, now_ms],
         )?;
         Ok(())
@@ -142,5 +143,49 @@ impl StorageDb {
         self.conn.execute("DELETE FROM sync_cursors;", [])?;
         self.conn.execute("DELETE FROM outbox;", [])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NewLocalFile;
+
+    #[test]
+    fn sync_cursors_and_outbox_roundtrip() {
+        let mut db = StorageDb::open_in_memory().unwrap();
+        assert_eq!(db.get_sync_cursor("gdrive").unwrap(), None);
+        db.set_sync_cursor("gdrive", "tok-1", 1000).unwrap();
+        assert_eq!(db.get_sync_cursor("gdrive").unwrap().as_deref(), Some("tok-1"));
+        db.set_sync_cursor("gdrive", "tok-2", 2000).unwrap();
+        assert_eq!(db.get_sync_cursor("gdrive").unwrap().as_deref(), Some("tok-2"));
+
+        db.insert_local_file(&NewLocalFile {
+            id: "doc-1",
+            parent_folder_id: None,
+            relative_path: "nota.md",
+            filename: "nota.md",
+            extension: "md",
+            mime_type: "text/markdown",
+            size_bytes: 5,
+            sha256: "abc",
+            now_ms: 1000,
+            body_text: Some("hello"),
+        })
+        .unwrap();
+        let oid = db.enqueue_outbox_file("UPLOAD", "doc-1", None, 1000).unwrap();
+        let pending = db.list_pending_outbox(1000, 10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, oid);
+
+        db.mark_outbox_failed(oid, "timeout", 1000).unwrap();
+        assert!(db.list_pending_outbox(1000, 10).unwrap().is_empty());
+        assert_eq!(db.list_pending_outbox(20_000, 10).unwrap().len(), 1);
+
+        db.mark_outbox_done(oid).unwrap();
+        assert!(db.list_pending_outbox(99_999, 10).unwrap().is_empty());
+
+        db.clear_sync_state().unwrap();
+        assert_eq!(db.get_sync_cursor("gdrive").unwrap(), None);
     }
 }

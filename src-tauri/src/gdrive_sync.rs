@@ -253,6 +253,7 @@ pub async fn gdrive_connect(
             .map_err(|_| "falha ao limpar root_folder_id anterior".to_string())?;
         let _ = db.set_setting(SETTING_START_PAGE_TOKEN, "");
         let _ = db.set_setting(SETTING_LAST_SYNC_MS, "");
+        let _ = db.clear_sync_state();
     }
 
     Ok(GDriveStatusDto {
@@ -284,12 +285,15 @@ pub async fn gdrive_disconnect(state: State<'_, AppState>) -> Result<(), String>
         .map_err(|_| "falha ao limpar estado do Drive".to_string())?;
     let _ = db.set_setting(SETTING_START_PAGE_TOKEN, "");
     let _ = db.set_setting(SETTING_LAST_SYNC_MS, "");
+    db.clear_sync_state()
+        .map_err(|_| "falha ao limpar cursores e fila de sincronização".to_string())?;
     Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncReportDto {
     pub pulled_changes: usize,
+    pub pending_outbox: usize,
     pub last_sync_ms: i64,
     pub cursor_reset: bool,
     pub root_folder_id: String,
@@ -307,7 +311,7 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         .lock()
         .map_err(|_| "erro de lock no sync".to_string())?;
 
-    let (stored_root, stored_token) = {
+    let (stored_root, stored_token, pending_outbox) = {
         let db = state
             .db
             .lock()
@@ -318,11 +322,21 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
             .flatten()
             .filter(|s| !s.is_empty());
         let tok = db
-            .get_setting(SETTING_START_PAGE_TOKEN)
+            .get_sync_cursor("gdrive")
             .ok()
             .flatten()
-            .filter(|s| !s.is_empty());
-        (root, tok)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                db.get_setting(SETTING_START_PAGE_TOKEN)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+            });
+        let pending = db
+            .list_pending_outbox(now_ms(), 500)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        (root, tok, pending)
     };
 
     let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
@@ -385,6 +399,8 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id)
             .map_err(|_| "falha ao salvar root_folder_id".to_string())?;
         if let Some(new_token) = new_token_to_save {
+            db.set_sync_cursor("gdrive", &new_token, sync_ts)
+                .map_err(|_| "falha ao salvar cursor de sincronização".to_string())?;
             db.set_setting(SETTING_START_PAGE_TOKEN, &new_token)
                 .map_err(|_| "falha ao salvar startPageToken".to_string())?;
         }
@@ -394,6 +410,7 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
 
     Ok(SyncReportDto {
         pulled_changes,
+        pending_outbox,
         last_sync_ms: sync_ts,
         cursor_reset,
         root_folder_id: root_id,
