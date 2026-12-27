@@ -43,25 +43,141 @@ export async function extractPdfCover(data: ArrayBuffer): Promise<string | null>
   }
 }
 
+function detectImageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function bytesToDataUrl(bytes: Uint8Array, mime: string): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
+async function normalizeCoverBytes(raw: Uint8Array): Promise<string | null> {
+  if (raw.byteLength === 0 || raw.byteLength > 6 * 1024 * 1024) return null;
+  const mime = detectImageMime(raw);
+  if (!mime) return null;
+  const direct = bytesToDataUrl(raw, mime);
+  if (direct.length <= MAX_COVER_DATA_URL_LEN) return direct;
+
+  // Redimensiona capas muito grandes para 360px de largura usando canvas local.
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('invalid cover image'));
+      img.src = direct;
+    });
+    const maxW = 360;
+    const scale = Math.min(1, maxW / Math.max(1, img.width));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL('image/jpeg', 0.85);
+    return out.length <= MAX_COVER_DATA_URL_LEN ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function extractEpubCover(data: ArrayBuffer): Promise<string | null> {
   try {
     const { default: ePub } = await import('epubjs');
     const book = ePub(data.slice(0));
     try {
-      const blobUrl = await book.coverUrl();
-      if (!blobUrl || !blobUrl.startsWith('blob:')) return null;
-      const resp = await fetch(blobUrl);
-      const blob = await resp.blob();
-      if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) return null;
-      if (blob.size > 3 * 1024 * 1024) return null;
-      const dataUrl = await new Promise<string | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () =>
-          resolve(typeof reader.result === 'string' ? reader.result : null);
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(blob);
-      });
-      return dataUrl && dataUrl.length <= MAX_COVER_DATA_URL_LEN ? dataUrl : null;
+      await book.ready;
+
+      // 1) Tenta o caminho oficial da capa declarado no OPF (EPUB 2 e EPUB 3).
+      const zip = (
+        book.archive as unknown as {
+          zip?: {
+            files?: Record<string, { dir?: boolean; async?: (t: 'uint8array') => Promise<Uint8Array> }>;
+          };
+        }
+      )?.zip;
+      const zipFiles = zip?.files;
+
+      const tryZipEntry = async (targetPath: string): Promise<string | null> => {
+        if (!zipFiles) return null;
+        const clean = targetPath.replace(/^\/+/, '');
+        const entry =
+          zipFiles[clean] ??
+          Object.entries(zipFiles).find(
+            ([k, v]) => !v.dir && k.toLowerCase().endsWith(clean.toLowerCase()),
+          )?.[1];
+        if (!entry || entry.dir || typeof entry.async !== 'function') return null;
+        const bytes = await entry.async('uint8array');
+        return normalizeCoverBytes(bytes);
+      };
+
+      const declaredCover = await book.loaded.cover.catch(() => null);
+      if (declaredCover && typeof declaredCover === 'string') {
+        const fromZip = await tryZipEntry(declaredCover);
+        if (fromZip) return fromZip;
+      }
+
+      // 2) Fallback via book.coverUrl() (detecta MIME por magic bytes, sem depender de blob.type).
+      const blobUrl = await book.coverUrl().catch(() => null);
+      if (blobUrl && blobUrl.startsWith('blob:')) {
+        try {
+          const resp = await fetch(blobUrl);
+          const buf = new Uint8Array(await resp.arrayBuffer());
+          const normalized = await normalizeCoverBytes(buf);
+          if (normalized) return normalized;
+        } catch {
+          // segue para fallback por nome de arquivo
+        }
+      }
+
+      // 3) Fallback heurístico: procura imagem com "cover"/"capa" dentro do ZIP do EPUB.
+      if (zipFiles) {
+        const imageExts = ['.jpg', '.jpeg', '.png', '.webp'];
+        const candidates = Object.entries(zipFiles)
+          .filter(([k, v]) => {
+            if (v.dir) return false;
+            const lower = k.toLowerCase();
+            return imageExts.some((ext) => lower.endsWith(ext));
+          })
+          .map(([k]) => k);
+        const namedCover = candidates.find((k) => /cover|capa/i.test(k));
+        if (namedCover) {
+          const fromNamed = await tryZipEntry(namedCover);
+          if (fromNamed) return fromNamed;
+        }
+      }
+
+      return null;
     } finally {
       const urlCache = (book.archive as unknown as { urlCache?: Record<string, string> })?.urlCache;
       if (urlCache) {
