@@ -844,15 +844,22 @@ async fn import_file(
         "md" | "txt" if inline_body.is_none() => Some("plain"),
         _ => None,
     };
+    let (max_index_bytes, allowed_formats) = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        load_index_policy(&db)
+    };
     let mut excerpt = inline_body
         .as_deref()
         .map(|s| s.chars().take(160).collect::<String>())
         .unwrap_or_default();
 
-    if let Some(fmt_str) = worker_fmt {
+    if let Some(fmt_str) = worker_fmt.filter(|_| should_index_ext(&ext, &allowed_formats)) {
         let path_clone = target_file.clone();
         if let Ok(Ok(extracted)) = tauri::async_runtime::spawn_blocking(move || {
-            worker_client::extract_file_isolated(&path_clone, fmt_str, MAX_NOTE_BYTES)
+            worker_client::extract_file_isolated(&path_clone, fmt_str, max_index_bytes)
         })
         .await
         {
@@ -1605,16 +1612,26 @@ async fn import_folder_dialog(
                                         _ => None,
                                     };
                                     if let Some(fmt_str) = worker_fmt {
-                                        if let Ok(extracted) = worker_client::extract_file_isolated(
-                                            &target_file,
-                                            fmt_str,
-                                            MAX_NOTE_BYTES,
-                                        ) {
-                                            if !extracted.is_empty() {
-                                                if let Ok(mut db) = app_state.db.lock() {
-                                                    let _ = db.update_file_extracted_body(
-                                                        &doc_id, &extracted,
-                                                    );
+                                        let (max_index_bytes, allowed_formats) = app_state
+                                            .db
+                                            .lock()
+                                            .ok()
+                                            .map(|db| load_index_policy(&db))
+                                            .unwrap_or((MAX_NOTE_BYTES, None));
+                                        if should_index_ext(&ext, &allowed_formats) {
+                                            if let Ok(extracted) =
+                                                worker_client::extract_file_isolated(
+                                                    &target_file,
+                                                    fmt_str,
+                                                    max_index_bytes,
+                                                )
+                                            {
+                                                if !extracted.is_empty() {
+                                                    if let Ok(mut db) = app_state.db.lock() {
+                                                        let _ = db.update_file_extracted_body(
+                                                            &doc_id, &extracted,
+                                                        );
+                                                    }
                                                 }
                                             }
                                         }
@@ -1971,6 +1988,38 @@ async fn render_pdf_page(
     .map_err(|_| "falha na tarefa de renderização PDF".to_string())??;
 
     Ok(tauri::ipc::Response::new(png_bytes))
+}
+
+fn load_index_policy(db: &StorageDb) -> (usize, Option<Vec<String>>) {
+    let raw = db.get_setting("ui.settings").ok().flatten();
+    let Some(json_str) = raw else {
+        return (MAX_NOTE_BYTES, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) else {
+        return (MAX_NOTE_BYTES, None);
+    };
+    let max_bytes = val
+        .get("maxIndexMb")
+        .and_then(|v| v.as_u64())
+        .map(|mb| (mb.clamp(2, 16) as usize) * 1024 * 1024)
+        .unwrap_or(MAX_NOTE_BYTES);
+    let formats = val
+        .get("indexedFormats")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_ascii_uppercase()))
+                .collect::<Vec<_>>()
+        });
+    (max_bytes, formats)
+}
+
+fn should_index_ext(ext: &str, allowed: &Option<Vec<String>>) -> bool {
+    let Some(list) = allowed else {
+        return true;
+    };
+    let fmt = ext_to_format(ext);
+    list.iter().any(|item| item == &fmt)
 }
 
 #[tauri::command]

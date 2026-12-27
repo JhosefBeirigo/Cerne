@@ -173,6 +173,27 @@ impl StorageDb {
         Ok(())
     }
 
+    /// Enfileira `UPLOAD` pendente para arquivos ativos que ainda não têm `drive_file_id` nem entrada `PENDING`.
+    /// Idempotente: chamar múltiplas vezes não duplica itens na `outbox`.
+    pub fn enqueue_missing_uploads(&mut self, now_ms: i64) -> Result<usize, StorageError> {
+        self.ensure_writable()?;
+        let inserted = self.conn.execute(
+            "INSERT INTO outbox (op, file_id, folder_id, payload_json, status, claimed_at_ms, attempts, next_attempt_ms, created_at_ms)
+             SELECT 'UPLOAD', f.id, NULL, NULL, 'PENDING', NULL, 0, 0, ?1
+               FROM files f
+              WHERE f.is_deleted = 0
+                AND f.drive_file_id IS NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM outbox o
+                     WHERE o.file_id = f.id
+                       AND o.op = 'UPLOAD'
+                       AND o.status = 'PENDING'
+                );",
+            params![now_ms],
+        )?;
+        Ok(inserted)
+    }
+
     /// Lê o cursor de sincronização (`start_page_token`) armazenado para um provedor.
     pub fn get_sync_cursor(&self, provider: &str) -> Result<Option<String>, StorageError> {
         self.conn
@@ -439,5 +460,15 @@ mod tests {
 
         db.clear_sync_state().unwrap();
         assert_eq!(db.get_sync_cursor("gdrive").unwrap(), None);
+
+        // Teste de idempotência de enqueue_missing_uploads: reativa arquivo sem drive_file_id.
+        db.conn
+            .execute(
+                "UPDATE files SET is_deleted = 0, deleted_at_ms = NULL, drive_file_id = NULL WHERE id = 'doc-1';",
+                [],
+            )
+            .unwrap();
+        assert_eq!(db.enqueue_missing_uploads(7000).unwrap(), 1);
+        assert_eq!(db.enqueue_missing_uploads(7001).unwrap(), 0);
     }
 }

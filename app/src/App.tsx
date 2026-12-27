@@ -416,6 +416,35 @@ export function App() {
     }
   }, [settingsHydrated, settings.onboardingDone]);
 
+  // Sync automático em segundo plano conforme `settings.syncIntervalMinutes`.
+  useEffect(() => {
+    if (!settingsHydrated || !isTauriRuntime()) return;
+    const mins = Math.max(5, Math.min(120, settings.syncIntervalMinutes || 15));
+    const timer = window.setInterval(() => {
+      if (syncInFlightRef.current) return;
+      void invokeCommand<{ connected: boolean }>('gdrive_status')
+        .then((st) => {
+          if (!st.connected || syncInFlightRef.current) return;
+          syncInFlightRef.current = true;
+          void invokeCommand<{
+            uploaded_count: number;
+            applied_changes: number;
+            conflict_count: number;
+            pending_outbox: number;
+          }>('gdrive_sync_now')
+            .then((res) => {
+              setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
+            })
+            .catch(() => {})
+            .finally(() => {
+              syncInFlightRef.current = false;
+            });
+        })
+        .catch(() => {});
+    }, mins * 60_000);
+    return () => window.clearInterval(timer);
+  }, [settingsHydrated, settings.syncIntervalMinutes]);
+
   // Aplica fonte e escala global da interface ao vivo (`rem` raiz + variável CSS `--font-ui`).
   useEffect(() => {
     const uiFontId = normalizeReaderFontId(settings.uiFontFamily ?? 'noto-sans');

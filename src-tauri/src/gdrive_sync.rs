@@ -400,10 +400,11 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         .map_err(|_| "erro de lock no sync".to_string())?;
 
     let (stored_token, jobs) = {
-        let db = state
+        let mut db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
+        let _ = db.enqueue_missing_uploads(now_ms());
         let tok = db
             .get_sync_cursor("gdrive")
             .ok()
