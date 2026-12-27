@@ -135,17 +135,23 @@ function NativeMuPdfReader({
     };
   }, [fileId]);
 
-  // Obtém total de páginas via MuPDF/pdfinfo.
+  // Obtém total de páginas via MuPDF/pdfinfo; sem backend nativo (ex.: Android),
+  // faz fallback imediato para pdfjs-dist offline.
   useEffect(() => {
     let cancelled = false;
     void invokeCommand<number | null>('pdf_page_count', { fileId })
       .then((n) => {
-        if (!cancelled && n && n > 0) {
+        if (cancelled) return;
+        if (n && n > 0) {
           setTotalPages(n);
           onLoadedPagesRef.current(n);
+        } else {
+          onFallbackRef.current();
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) onFallbackRef.current();
+      });
     return () => {
       cancelled = true;
     };
@@ -240,6 +246,7 @@ function NativeMuPdfReader({
             imgFilter={imgFilter}
             fetchPage={fetchPage}
             onVisible={onVisiblePageChange}
+            onFirstPageError={p === 1 ? () => onFallbackRef.current() : undefined}
           />
         ))}
       </div>
@@ -274,6 +281,7 @@ function LazyNativePdfPage({
   imgFilter,
   fetchPage,
   onVisible,
+  onFirstPageError,
 }: {
   page: number;
   dpi: number;
@@ -281,6 +289,7 @@ function LazyNativePdfPage({
   imgFilter: string;
   fetchPage: (p: number) => Promise<string>;
   onVisible?: (p: number) => void;
+  onFirstPageError?: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -306,7 +315,12 @@ function LazyNativePdfPage({
                 if (!cancelled) setUrl(u);
               })
               .catch(() => {
-                if (!cancelled) setError(true);
+                if (cancelled) return;
+                if (onFirstPageError) {
+                  onFirstPageError();
+                } else {
+                  setError(true);
+                }
               });
           }
           onVisible?.(page);
@@ -319,7 +333,7 @@ function LazyNativePdfPage({
       cancelled = true;
       observer.disconnect();
     };
-  }, [page, dpi, url, error, fetchPage, onVisible]);
+  }, [page, dpi, url, error, fetchPage, onVisible, onFirstPageError]);
 
   return (
     <div
@@ -416,7 +430,7 @@ function PdfJsFallbackReader({
         if (cancelled || !canvasRef.current) return;
         const baseViewport = pdfPage.getViewport({ scale: 1 });
         const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const cssWidth = Math.max(300, Math.min(maxWidth, window.innerWidth - 64));
+        const cssWidth = Math.max(240, Math.min(maxWidth, window.innerWidth - 32));
         let scale = (cssWidth / Math.max(1, baseViewport.width)) * dpr;
 
         const targetPixels = baseViewport.width * scale * baseViewport.height * scale;

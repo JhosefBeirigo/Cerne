@@ -1803,7 +1803,13 @@ export function App() {
 
   return (
     <div
-      className="relative flex h-screen w-screen overflow-hidden bg-surface-bg text-ink-primary"
+      className="relative flex h-[100dvh] w-full overflow-hidden bg-surface-bg text-ink-primary"
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -1859,7 +1865,7 @@ export function App() {
 
       <main className="flex min-w-0 flex-1 flex-col">
         {/* Top bar minimalista */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-2 px-3 pt-1 sm:gap-3 sm:px-6">
+        <header className="flex h-14 shrink-0 items-center justify-between gap-1.5 px-2.5 pt-1 sm:gap-3 sm:px-6">
           <button
             onClick={() => setMobileNavOpen(true)}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary md:hidden"
@@ -1893,12 +1899,12 @@ export function App() {
               title="Nova nota"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Nota</span>
+              <span className="hidden md:inline">Nota</span>
             </button>
             <button
               onClick={() => void handleExtractMissingCovers()}
               disabled={coverProgress !== null}
-              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
+              className="hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50 sm:flex"
               title="Buscar capas de PDFs e EPUBs automaticamente em segundo plano"
             >
               <BookImage className="h-3.5 w-3.5" />
@@ -1908,11 +1914,11 @@ export function App() {
             </button>
             <button
               onClick={() => setAutoOrgOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
               title="Auto-organizar"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Organizar</span>
+              <span className="hidden md:inline">Organizar</span>
             </button>
             {isTauriRuntime() ? (
               <button

@@ -174,6 +174,32 @@ impl StorageDb {
                 "use StorageDb::open_in_memory() para banco em memória",
             ));
         }
+        // No Android 14+/One UI, SQLITE_OPEN_NOFOLLOW falha com SQLITE_CANTOPEN sobre
+        // o bind-mount /data/user/0, disparando incorretamente o fallback read-only
+        // quando há um -wal normal. Validamos o arquivo com symlink_metadata antes de abrir.
+        #[cfg(target_os = "android")]
+        {
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) if !meta.is_file() => {
+                    return Err(StorageError::InvariantViolation(
+                        "caminho do banco não é um arquivo regular",
+                    ));
+                }
+                Ok(_) => {}
+                Err(io_err) if io_err.kind() == ErrorKind::NotFound => {}
+                Err(io_err) => return Err(StorageError::Io(io_err)),
+            }
+            let conn = Connection::open(path)?;
+            Self::initialize(conn, true)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Self::open_non_android(path)
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn open_non_android(path: &Path) -> Result<Self, StorageError> {
         #[cfg(unix)]
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty()

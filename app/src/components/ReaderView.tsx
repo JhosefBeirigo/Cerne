@@ -849,24 +849,32 @@ export function ReaderView({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col transition-colors duration-200"
-      style={{ backgroundColor: t.bg, color: t.text }}
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden transition-colors duration-200"
+      style={{
+        backgroundColor: t.bg,
+        color: t.text,
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
     >
       {/* Barra superior (oculta no modo foco total) */}
       <header
-        className={`flex h-14 shrink-0 items-center justify-between gap-3 border-b px-4 transition-all duration-200 ${
+        className={`flex h-12 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-all duration-200 sm:h-14 sm:gap-3 sm:px-4 ${
           chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0'
         }`}
         style={{ backgroundColor: t.panel, borderColor: t.border }}
       >
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
           <button
             onClick={handleClose}
-            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition hover:opacity-75"
+            className="flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-medium transition hover:opacity-75 sm:gap-1.5 sm:px-2"
             style={{ color: t.muted }}
+            aria-label="Voltar para biblioteca"
           >
             <ArrowLeft className="h-4 w-4" />
-            Biblioteca
+            <span className="hidden sm:inline">Biblioteca</span>
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -948,7 +956,7 @@ export function ReaderView({
               A-
             </button>
             <span
-              className="border-x px-1.5 py-1 text-[10px] tabular-nums"
+              className="hidden border-x px-1.5 py-1 text-[10px] tabular-nums sm:inline"
               style={{ borderColor: t.border, color: t.muted }}
             >
               {prefs.fontSize}
@@ -991,7 +999,7 @@ export function ReaderView({
               setSettingsOpen(false);
               setShortcutsOpen((o) => !o);
             }}
-            className="rounded-lg border p-1.5 transition hover:opacity-80"
+            className="hidden rounded-lg border p-1.5 transition hover:opacity-80 sm:inline-flex"
             style={{ borderColor: t.border }}
             title="Atalhos de teclado (?)"
             aria-label="Atalhos de teclado"
@@ -1017,7 +1025,7 @@ export function ReaderView({
       {/* Painel de marcadores e anotações por livro */}
       {bookmarksOpen && chromeVisible && document.zone === 'public' && (
         <div
-          className="cerne-pop fixed right-24 top-16 z-50 w-72 space-y-3 rounded-2xl border p-4 text-xs shadow-2xl"
+          className="cerne-pop fixed right-3 top-16 z-50 w-72 max-w-[calc(100vw-1.5rem)] space-y-3 rounded-2xl border p-4 text-xs shadow-2xl sm:right-24"
           style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
         >
           <div className="flex items-center justify-between">
@@ -1353,7 +1361,7 @@ export function ReaderView({
       {/* Barra inferior de progresso (oculta no modo foco total ou edição) */}
       {!isEditable && (
         <footer
-          className={`flex h-12 shrink-0 items-center justify-between gap-4 border-t px-6 text-xs transition-all duration-200 ${
+          className={`flex h-12 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs transition-all duration-200 sm:gap-4 sm:px-6 ${
             chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'
           }`}
           style={{ backgroundColor: t.panel, borderColor: t.border, color: t.muted }}
@@ -1361,23 +1369,24 @@ export function ReaderView({
           <button
             onClick={() => goToPage(currentPage - 1)}
             disabled={currentPage <= 1}
-            className="flex items-center gap-1 rounded px-2 py-1 transition hover:opacity-80 disabled:opacity-30"
+            className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 transition hover:opacity-80 disabled:opacity-30 sm:px-2"
+            aria-label="Anterior"
           >
             <ChevronLeft className="h-4 w-4" />
-            Anterior
+            <span className="hidden sm:inline">Anterior</span>
           </button>
 
-          <div className="flex flex-1 items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <input
               type="range"
               min={1}
               max={totalPages}
               value={currentPage}
               onChange={(e) => goToPage(Number(e.target.value))}
-              className="flex-1 accent-accent"
+              className="min-w-0 flex-1 accent-accent"
               aria-label={document.format === 'EPUB' ? 'Capítulo atual' : 'Página atual'}
             />
-            <span className="w-28 shrink-0 text-right tabular-nums">
+            <span className="shrink-0 whitespace-nowrap text-right text-[11px] tabular-nums sm:w-28 sm:text-xs">
               {document.format === 'EPUB' ? 'cap.' : 'pág.'} {currentPage}/{totalPages} ({progressPct}%)
             </span>
           </div>
@@ -1385,9 +1394,10 @@ export function ReaderView({
           <button
             onClick={() => goToPage(currentPage + 1)}
             disabled={currentPage >= totalPages}
-            className="flex items-center gap-1 rounded px-2 py-1 transition hover:opacity-80 disabled:opacity-30"
+            className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 transition hover:opacity-80 disabled:opacity-30 sm:px-2"
+            aria-label="Próxima"
           >
-            Próxima
+            <span className="hidden sm:inline">Próxima</span>
             <ChevronRight className="h-4 w-4" />
           </button>
         </footer>
