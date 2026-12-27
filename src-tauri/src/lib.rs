@@ -1176,21 +1176,27 @@ fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), St
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        let has_remote = db
-            .get_file_sync_info(&file_id)
-            .ok()
-            .flatten()
-            .and_then(|info| info.drive_file_id)
+        let sync_info = db.get_file_sync_info(&file_id).ok().flatten();
+        let has_remote = sync_info
+            .as_ref()
+            .and_then(|info| info.drive_file_id.as_ref())
             .is_some();
+        let already_deleted = sync_info.as_ref().is_some_and(|info| info.is_deleted);
         if has_remote {
             // Mantém a linha em soft-delete para que a FK de `outbox` preserve a operação TRASH até sincronizar.
-            let trashed = db
-                .soft_delete_file(&file_id, now_ms())
-                .map_err(|_| "não foi possível excluir o documento".to_string())?;
-            if trashed {
+            let ok = if already_deleted {
                 let _ = db.enqueue_outbox_file("TRASH", &file_id, None, now_ms());
-            }
-            (trashed, true)
+                true
+            } else {
+                let trashed = db
+                    .soft_delete_file(&file_id, now_ms())
+                    .map_err(|_| "não foi possível excluir o documento".to_string())?;
+                if trashed {
+                    let _ = db.enqueue_outbox_file("TRASH", &file_id, None, now_ms());
+                }
+                trashed
+            };
+            (ok, true)
         } else {
             let ok = db
                 .purge_file(&file_id)
@@ -1312,21 +1318,26 @@ fn remove_duplicates(
             };
             if permanent {
                 let target_file = safe_local_file_path(&state.data_dir, id)?;
-                let has_remote = db
-                    .get_file_sync_info(id)
-                    .ok()
-                    .flatten()
-                    .and_then(|info| info.drive_file_id)
+                let sync_info = db.get_file_sync_info(id).ok().flatten();
+                let has_remote = sync_info
+                    .as_ref()
+                    .and_then(|info| info.drive_file_id.as_ref())
                     .is_some();
+                let already_deleted = sync_info.as_ref().is_some_and(|info| info.is_deleted);
                 let removed = if has_remote {
                     // Preserva a linha em soft-delete para que a FK de `outbox` propague TRASH ao Drive.
-                    let trashed = db
-                        .soft_delete_file(id, now)
-                        .map_err(|_| "não foi possível excluir duplicado".to_string())?;
-                    if trashed {
+                    if already_deleted {
                         let _ = db.enqueue_outbox_file("TRASH", id, None, now);
+                        true
+                    } else {
+                        let trashed = db
+                            .soft_delete_file(id, now)
+                            .map_err(|_| "não foi possível excluir duplicado".to_string())?;
+                        if trashed {
+                            let _ = db.enqueue_outbox_file("TRASH", id, None, now);
+                        }
+                        trashed
                     }
-                    trashed
                 } else {
                     db.purge_file(id)
                         .map_err(|_| "não foi possível excluir duplicado".to_string())?

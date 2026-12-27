@@ -8,7 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LibraryDocument } from '../lib/cerneApi';
 import {
   cleanBookTitle,
@@ -71,6 +71,7 @@ export function SanitizeLibraryModal({
 }: SanitizeLibraryModalProps) {
   const [tab, setTab] = useState<SanitizeTab>('covers');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const selectionInitRef = useRef(false);
   const [resolvedNames, setResolvedNames] = useState<Map<string, string>>(new Map());
   const [nameBusy, setNameBusy] = useState(false);
   const [nameStatus, setNameStatus] = useState<string | null>(null);
@@ -108,18 +109,15 @@ export function SanitizeLibraryModal({
   }, [publicDocs, resolvedNames]);
 
   useEffect(() => {
-    if (!open) return;
-    setSelectedIds((prev) => {
-      if (prev.size === 0) {
-        return new Set(renameSuggestions.map((s) => s.id));
-      }
-      const next = new Set(prev);
-      for (const s of renameSuggestions) {
-        if (!next.has(s.id)) next.add(s.id);
-      }
-      return next;
-    });
-  }, [open, renameSuggestions.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!open) {
+      selectionInitRef.current = false;
+      return;
+    }
+    if (!selectionInitRef.current) {
+      selectionInitRef.current = true;
+      setSelectedIds(new Set(renameSuggestions.map((s) => s.id)));
+    }
+  }, [open, renameSuggestions]);
 
   if (!open) return null;
 
