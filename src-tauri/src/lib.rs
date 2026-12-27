@@ -2507,6 +2507,7 @@ async fn vault_delete_entry(app: tauri::AppHandle, entry_id: String) -> Result<(
     .map_err(|_| "falha ao remover item do Cofre E2EE".to_string())?
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     harden_linux_process();
 
