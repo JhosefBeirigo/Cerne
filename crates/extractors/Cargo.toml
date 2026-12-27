@@ -7,7 +7,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+calamine = "0.29"
 epub-sanitize = { path = "../epub-sanitize" }
+quick-xml = "0.38"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [lints]

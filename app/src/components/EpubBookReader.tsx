@@ -1,3 +1,4 @@
+import DOMPurify from 'dompurify';
 import ePub, { type Book, type Rendition } from 'epubjs';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
@@ -9,42 +10,49 @@ export interface EpubBookHandle {
 
 export interface EpubBookReaderProps {
   data: ArrayBuffer;
+  initialCfi?: string | null;
   bgColor: string;
   textColor: string;
   fontFamily: 'serif' | 'sans';
   fontSize: number;
   lineHeight: number;
   maxWidth: number;
-  onProgress: (percent: number, page: number, totalPages: number) => void;
+  onProgress: (percent: number, page: number, totalPages: number, cfi?: string) => void;
   onToggleChrome: () => void;
 }
 
-const FORBIDDEN_SELECTORS =
-  'script, iframe, object, embed, applet, form, input, textarea, button, meta[http-equiv]';
-
-/** Defesa em profundidade sobre o DOM do capítulo EPUB (além de allowScriptedContent=false + CSP). */
+/** Defesa em profundidade usando DOMPurify sobre o HTML do capítulo EPUB. */
 function sanitizeChapterDocument(doc: Document | null | undefined) {
-  if (!doc) return;
-  doc.querySelectorAll(FORBIDDEN_SELECTORS).forEach((el) => el.remove());
-  doc.querySelectorAll('*').forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      const val = attr.value.trim().toLowerCase();
-      if (
-        name.startsWith('on') ||
-        name === 'srcset' ||
-        ((name === 'href' || name === 'src') &&
-          (val.startsWith('javascript:') || val.startsWith('data:text/html')))
-      ) {
-        el.removeAttribute(attr.name);
-      }
-    }
+  if (!doc || !doc.body) return;
+  const cleanHtml = DOMPurify.sanitize(doc.body.innerHTML, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: [
+      'script',
+      'iframe',
+      'object',
+      'embed',
+      'applet',
+      'form',
+      'input',
+      'textarea',
+      'button',
+      'select',
+      'meta',
+      'link',
+      'base',
+      'svg',
+      'math',
+    ],
+    FORBID_ATTR: ['srcset', 'formaction', 'xlink:href'],
+    ALLOW_UNKNOWN_PROTOCOLS: false,
   });
+  doc.body.innerHTML = cleanHtml;
 }
 
 const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function EpubBookReader(
   {
     data,
+    initialCfi,
     bgColor,
     textColor,
     fontFamily,
@@ -134,6 +142,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         Math.min(100, Math.max(0, pct)),
         Math.max(1, page),
         Math.max(1, total),
+        location?.start?.cfi,
       );
     };
 
@@ -156,7 +165,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       .catch(() => {});
 
     void rendition
-      .display()
+      .display(initialCfi ?? undefined)
       .then(() => {
         if (!cancelled) setLoading(false);
       })

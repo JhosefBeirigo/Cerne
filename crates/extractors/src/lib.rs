@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{Read, Seek, SeekFrom};
 
+use quick_xml::Reader as XmlReader;
+use quick_xml::events::Event as XmlEvent;
 use zip::ZipArchive;
 
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MiB (alinhado com storage-db::MAX_TEXT_BYTES)
@@ -225,18 +227,38 @@ fn resolve_relative_zip_path(base_dir: &str, href: &str) -> String {
     }
 }
 
-/// Tenta extrair a ordem de capítulos da `spine` do OPF (`META-INF/container.xml` -> `.opf`).
+/// Tenta extrair a ordem de capítulos da `spine` do OPF (`META-INF/container.xml` -> `.opf`) usando `quick-xml`.
 fn parse_opf_spine_order<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Option<Vec<String>> {
     let mut container_xml = String::new();
     {
         let entry = archive.by_name("META-INF/container.xml").ok()?;
         entry.take(64 * 1024).read_to_string(&mut container_xml).ok()?;
     }
-    let opf_path = extract_xml_attr(&container_xml, "full-path")?;
-    let base_dir = opf_path
-        .rsplit_once('/')
-        .map(|(d, _)| d)
-        .unwrap_or("");
+
+    let mut opf_path: Option<String> = None;
+    let mut r = XmlReader::from_str(&container_xml);
+    loop {
+        match r.read_event() {
+            Ok(XmlEvent::Empty(e) | XmlEvent::Start(e)) => {
+                let local = e.local_name();
+                if local.as_ref() == b"rootfile" {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"full-path" {
+                            opf_path = Some(String::from_utf8_lossy(&attr.value).into_owned());
+                            break;
+                        }
+                    }
+                    if opf_path.is_some() {
+                        break;
+                    }
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let opf_path = opf_path?;
+    let base_dir = opf_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
 
     let mut opf_xml = String::new();
     {
@@ -246,19 +268,37 @@ fn parse_opf_spine_order<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Option<
 
     let mut manifest: BTreeMap<String, String> = BTreeMap::new();
     let mut spine_ids: Vec<String> = Vec::new();
-    for segment in opf_xml.split('<') {
-        let trimmed = segment.trim_start();
-        if trimmed.starts_with("item ") || trimmed.starts_with("item\t") || trimmed.starts_with("item\n") {
-            if let (Some(id), Some(href)) = (
-                extract_xml_attr(trimmed, "id"),
-                extract_xml_attr(trimmed, "href"),
-            ) {
-                manifest.insert(id, resolve_relative_zip_path(base_dir, &href));
-            }
-        } else if trimmed.starts_with("itemref ") || trimmed.starts_with("itemref\t") {
-            if let Some(idref) = extract_xml_attr(trimmed, "idref") {
-                spine_ids.push(idref);
-            }
+    let mut opf_reader = XmlReader::from_str(&opf_xml);
+    loop {
+        match opf_reader.read_event() {
+            Ok(XmlEvent::Empty(e) | XmlEvent::Start(e)) => match e.local_name().as_ref() {
+                b"item" => {
+                    let mut id: Option<String> = None;
+                    let mut href: Option<String> = None;
+                    for attr in e.attributes().flatten() {
+                        match attr.key.as_ref() {
+                            b"id" => id = Some(String::from_utf8_lossy(&attr.value).into_owned()),
+                            b"href" => {
+                                href = Some(String::from_utf8_lossy(&attr.value).into_owned())
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let (Some(id), Some(href)) = (id, href) {
+                        manifest.insert(id, resolve_relative_zip_path(base_dir, &href));
+                    }
+                }
+                b"itemref" => {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == b"idref" {
+                            spine_ids.push(String::from_utf8_lossy(&attr.value).into_owned());
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
         }
     }
 
@@ -273,17 +313,218 @@ fn parse_opf_spine_order<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Option<
     }
 }
 
-fn extract_xml_attr(fragment: &str, attr: &str) -> Option<String> {
-    let needle = format!("{attr}=");
-    let pos = fragment.find(&needle)?;
-    let rest = fragment[pos + needle.len()..].trim_start();
-    let quote = rest.as_bytes().first().copied()?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
+/// Extrai texto de um único membro XML dentro de um ZIP (`.docx` `word/document.xml` ou `.odt` `content.xml`)
+/// com validação de razão de compressão, teto de tamanho e truncamento UTF-8.
+fn extract_zip_xml_text<R: Read + Seek>(
+    mut reader: R,
+    entry_name: &str,
+    limits: ExtractLimits,
+) -> Result<ExtractedText, ExtractError> {
+    let archive_len = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    if archive_len > limits.max_archive_bytes {
+        return Err(ExtractError::ArchiveTooLarge(archive_len));
     }
-    let after = &rest[1..];
-    let end = after.find(quote as char)?;
-    Some(after[..end].to_string())
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+
+    let mut archive =
+        ZipArchive::new(reader).map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    if archive.len() > limits.max_epub_entries {
+        return Err(ExtractError::TooManyEntries(archive.len()));
+    }
+
+    let entry = archive
+        .by_name(entry_name)
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    let compressed = entry.compressed_size();
+    let declared = entry.size();
+    check_compression_ratio(entry_name, compressed, declared, limits.max_compression_ratio)?;
+    if declared > limits.max_entry_bytes {
+        return Err(ExtractError::EntryTooLarge {
+            name: sanitize_error_name(entry_name),
+            size: declared,
+        });
+    }
+    let mut raw = Vec::new();
+    entry
+        .take(limits.max_entry_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    if raw.len() as u64 > limits.max_entry_bytes {
+        return Err(ExtractError::EntryTooLarge {
+            name: sanitize_error_name(entry_name),
+            size: raw.len() as u64,
+        });
+    }
+    check_compression_ratio(entry_name, compressed, raw.len() as u64, limits.max_compression_ratio)?;
+
+    let xml = std::str::from_utf8(&raw).map_err(|_| ExtractError::InvalidUtf8)?;
+    let mut xml_reader = XmlReader::from_str(xml);
+    let mut out = String::new();
+    let mut is_truncated = false;
+    let mut last_was_space = true;
+
+    loop {
+        match xml_reader.read_event() {
+            Ok(XmlEvent::Text(t)) => {
+                let s = String::from_utf8_lossy(t.as_ref());
+                let clean = strip_reserved(&s);
+                for ch in clean.chars() {
+                    let next_ch = if ch.is_whitespace() {
+                        if last_was_space {
+                            continue;
+                        }
+                        last_was_space = true;
+                        ' '
+                    } else {
+                        last_was_space = false;
+                        ch
+                    };
+                    if out.len() + next_ch.len_utf8() > limits.max_text_bytes {
+                        is_truncated = true;
+                        return Ok(ExtractedText {
+                            text: out.trim().to_string(),
+                            is_truncated,
+                        });
+                    }
+                    out.push(next_ch);
+                }
+            }
+            Ok(XmlEvent::End(e)) => {
+                let local = e.local_name();
+                if matches!(local.as_ref(), b"p" | b"h" | b"br" | b"tr") && !last_was_space {
+                    if out.len() < limits.max_text_bytes {
+                        out.push('\n');
+                        last_was_space = true;
+                    } else {
+                        is_truncated = true;
+                        break;
+                    }
+                }
+            }
+            Ok(XmlEvent::Eof) => break,
+            Err(e) => return Err(ExtractError::ZipError(e.to_string())),
+            _ => {}
+        }
+    }
+
+    Ok(ExtractedText {
+        text: out.trim().to_string(),
+        is_truncated,
+    })
+}
+
+/// Extrai texto de um documento `.docx` (`word/document.xml`) usando `zip` + `quick-xml`.
+pub fn extract_docx_text<R: Read + Seek>(
+    reader: R,
+    limits: ExtractLimits,
+) -> Result<ExtractedText, ExtractError> {
+    extract_zip_xml_text(reader, "word/document.xml", limits)
+}
+
+/// Extrai texto de um documento `.odt` (`content.xml`) usando `zip` + `quick-xml`.
+pub fn extract_odt_text<R: Read + Seek>(
+    reader: R,
+    limits: ExtractLimits,
+) -> Result<ExtractedText, ExtractError> {
+    extract_zip_xml_text(reader, "content.xml", limits)
+}
+
+/// Extrai texto de planilhas (`.xlsx`, `.ods`, `.xls`) usando `calamine` (Rust puro),
+/// respeitando teto de tamanho do arquivo e truncamento UTF-8 em `max_text_bytes`.
+pub fn extract_spreadsheet_text<R: Read + Seek>(
+    mut reader: R,
+    limits: ExtractLimits,
+) -> Result<ExtractedText, ExtractError> {
+    use calamine::{Reader, open_workbook_auto_from_rs};
+
+    let archive_len = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    if archive_len > limits.max_archive_bytes {
+        return Err(ExtractError::ArchiveTooLarge(archive_len));
+    }
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+
+    let mut buf = Vec::new();
+    let cap = limits.max_archive_bytes.min(64 * 1024 * 1024);
+    reader
+        .take(cap.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    if buf.len() as u64 > cap {
+        return Err(ExtractError::ArchiveTooLarge(buf.len() as u64));
+    }
+
+    let mut workbook = open_workbook_auto_from_rs(std::io::Cursor::new(buf))
+        .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+    let sheet_names = workbook.sheet_names().to_vec();
+
+    let mut out = String::new();
+    let mut is_truncated = false;
+    'outer: for name in sheet_names {
+        let Ok(range) = workbook.worksheet_range(&name) else {
+            continue;
+        };
+        if !out.is_empty() {
+            if out.len() + 1 > limits.max_text_bytes {
+                is_truncated = true;
+                break;
+            }
+            out.push('\n');
+        }
+        let header = format!("[{}]\n", strip_reserved(&name));
+        if out.len() + header.len() > limits.max_text_bytes {
+            let (part, _) = truncate_utf8_bytes(&header, limits.max_text_bytes.saturating_sub(out.len()));
+            out.push_str(part);
+            is_truncated = true;
+            break;
+        }
+        out.push_str(&header);
+
+        for row in range.rows() {
+            let mut first_cell = true;
+            for cell in row {
+                let text = cell.to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                let sep = if first_cell { "" } else { " " };
+                first_cell = false;
+                let clean = strip_reserved(&text);
+                let needed = sep.len() + clean.len();
+                if out.len() + needed > limits.max_text_bytes {
+                    let rem = limits.max_text_bytes.saturating_sub(out.len());
+                    if rem > sep.len() {
+                        out.push_str(sep);
+                        let (part, _) = truncate_utf8_bytes(&clean, rem - sep.len());
+                        out.push_str(part);
+                    }
+                    is_truncated = true;
+                    break 'outer;
+                }
+                out.push_str(sep);
+                out.push_str(&clean);
+            }
+            if !first_cell {
+                if out.len() + 1 > limits.max_text_bytes {
+                    is_truncated = true;
+                    break 'outer;
+                }
+                out.push('\n');
+            }
+        }
+    }
+
+    Ok(ExtractedText {
+        text: out.trim().to_string(),
+        is_truncated,
+    })
 }
 
 /// Extrai texto de um EPUB (`Read + Seek`) com truncamento UTF-8 limpo no limite `max_text_bytes`.

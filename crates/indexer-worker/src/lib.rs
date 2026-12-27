@@ -10,7 +10,8 @@ use std::path::Path;
 
 use extractors::{
     DEFAULT_MAX_ARCHIVE_BYTES, DEFAULT_MAX_ENTRY_BYTES, DEFAULT_MAX_TEXT_BYTES, ExtractLimits,
-    extract_epub_text_truncating, extract_html_text, extract_plain_text_truncating,
+    extract_docx_text, extract_epub_text_truncating, extract_html_text, extract_odt_text,
+    extract_plain_text_truncating, extract_spreadsheet_text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,9 @@ pub enum ExtractFormat {
     Plain,
     Html,
     Epub,
+    Docx,
+    Odt,
+    Spreadsheet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,7 +363,10 @@ pub fn handle_request(req: WorkerRequest) -> WorkerResponse {
             };
             let max_file_bytes = match format {
                 ExtractFormat::Plain | ExtractFormat::Html => DEFAULT_MAX_ENTRY_BYTES,
-                ExtractFormat::Epub => DEFAULT_MAX_ARCHIVE_BYTES,
+                ExtractFormat::Epub
+                | ExtractFormat::Docx
+                | ExtractFormat::Odt
+                | ExtractFormat::Spreadsheet => DEFAULT_MAX_ARCHIVE_BYTES,
             };
             let file = match open_regular_nofollow(Path::new(&path), max_file_bytes) {
                 Ok(f) => f,
@@ -414,6 +421,36 @@ pub fn handle_request(req: WorkerRequest) -> WorkerResponse {
                     }
                 }
                 ExtractFormat::Epub => match extract_epub_text_truncating(file, limits) {
+                    Ok(res) => WorkerResponse::Extracted {
+                        text: res.text,
+                        is_truncated: res.is_truncated,
+                    },
+                    Err(e) => WorkerResponse::Error {
+                        code: "extract_error".to_string(),
+                        message: e.to_string(),
+                    },
+                },
+                ExtractFormat::Docx => match extract_docx_text(file, limits) {
+                    Ok(res) => WorkerResponse::Extracted {
+                        text: res.text,
+                        is_truncated: res.is_truncated,
+                    },
+                    Err(e) => WorkerResponse::Error {
+                        code: "extract_error".to_string(),
+                        message: e.to_string(),
+                    },
+                },
+                ExtractFormat::Odt => match extract_odt_text(file, limits) {
+                    Ok(res) => WorkerResponse::Extracted {
+                        text: res.text,
+                        is_truncated: res.is_truncated,
+                    },
+                    Err(e) => WorkerResponse::Error {
+                        code: "extract_error".to_string(),
+                        message: e.to_string(),
+                    },
+                },
+                ExtractFormat::Spreadsheet => match extract_spreadsheet_text(file, limits) {
                     Ok(res) => WorkerResponse::Extracted {
                         text: res.text,
                         is_truncated: res.is_truncated,

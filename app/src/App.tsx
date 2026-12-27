@@ -42,6 +42,7 @@ import {
   type Zone,
 } from './lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from './lib/tauriBridge';
+import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
 
 type SortBy = 'recent' | 'title' | 'progress';
 
@@ -853,6 +854,21 @@ export function App() {
               downloaded: true,
               excerpt: created.excerpt,
             });
+            // Extrai capa automaticamente (1ª página do PDF ou capa do EPUB) e persiste.
+            if (created.format === 'PDF' || created.format === 'EPUB') {
+              void (created.format === 'PDF' ? extractPdfCover(buf) : extractEpubCover(buf))
+                .then((coverUrl) => {
+                  if (!coverUrl) return;
+                  setDocuments((prev) =>
+                    prev.map((d) => (d.id === created.id ? { ...d, coverUrl } : d)),
+                  );
+                  void invokeCommand('save_cover', {
+                    fileId: created.id,
+                    coverDataUrl: coverUrl,
+                  }).catch(() => {});
+                })
+                .catch(() => {});
+            }
           } catch {
             failed++;
           }

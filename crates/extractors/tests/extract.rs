@@ -1,8 +1,9 @@
 use std::io::{Cursor, Write};
 
 use extractors::{
-    ExtractError, ExtractLimits, extract_epub_text, extract_epub_text_truncating,
-    extract_html_text, extract_plain_text, extract_plain_text_truncating,
+    ExtractError, ExtractLimits, extract_docx_text, extract_epub_text,
+    extract_epub_text_truncating, extract_html_text, extract_odt_text, extract_plain_text,
+    extract_plain_text_truncating,
 };
 use zip::write::SimpleFileOptions;
 
@@ -160,4 +161,23 @@ fn epub_extract_respects_opf_spine_and_blocks_zip_bombs_and_duplicates() {
         ),
         Err(ExtractError::ArchiveTooLarge(_))
     ));
+}
+
+#[test]
+fn docx_and_odt_extract_text_via_quick_xml() {
+    let docx = build_epub(&[(
+        "word/document.xml",
+        br#"<w:document><w:body><w:p><w:r><w:t>Ol&aacute; </w:t></w:r><w:r><w:t>DOCX</w:t></w:r></w:p><w:p><w:r><w:t>Cerne</w:t></w:r></w:p></w:body></w:document>"#,
+    )]);
+    let docx_res = extract_docx_text(Cursor::new(&docx), ExtractLimits::default()).unwrap();
+    assert!(!docx_res.is_truncated);
+    assert!(docx_res.text.contains("DOCX"));
+    assert!(docx_res.text.contains("Cerne"));
+
+    let odt = build_epub(&[(
+        "content.xml",
+        br#"<office:document-content><office:body><office:text><text:p>Texto ODT</text:p></office:text></office:body></office:document-content>"#,
+    )]);
+    let odt_res = extract_odt_text(Cursor::new(&odt), ExtractLimits::default()).unwrap();
+    assert_eq!(odt_res.text, "Texto ODT");
 }

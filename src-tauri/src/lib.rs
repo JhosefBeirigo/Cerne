@@ -696,7 +696,8 @@ async fn import_file(
         .unwrap_or_default();
     if !matches!(
         ext.as_str(),
-        "pdf" | "epub" | "docx" | "md" | "txt" | "html" | "xhtml" | "htm"
+        "pdf" | "epub" | "docx" | "odt" | "xlsx" | "ods" | "xls" | "md" | "txt" | "html" | "xhtml"
+            | "htm"
     ) {
         return Err("formato de arquivo não suportado".to_string());
     }
@@ -758,9 +759,12 @@ async fn import_file(
         return Err("não foi possível registrar o arquivo importado".to_string());
     }
 
-    // Extração isolada fora do processo principal para EPUB/HTML (e texto se exceder inline).
+    // Extração isolada fora do processo principal para EPUB/HTML/DOCX/ODT/planilhas (e texto se exceder inline).
     let worker_fmt = match ext.as_str() {
         "epub" => Some("epub"),
+        "docx" => Some("docx"),
+        "odt" => Some("odt"),
+        "xlsx" | "ods" | "xls" => Some("spreadsheet"),
         "html" | "xhtml" | "htm" => Some("html"),
         "md" | "txt" if inline_body.is_none() => Some("plain"),
         _ => None,
