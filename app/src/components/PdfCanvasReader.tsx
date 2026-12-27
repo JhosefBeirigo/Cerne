@@ -234,7 +234,7 @@ function NativeMuPdfReader({
         <img
           src={imgUrl}
           alt={`Página ${page}`}
-          className="h-auto w-full rounded-lg shadow-lg transition-opacity duration-150"
+          className="cerne-fade-in h-auto w-full rounded-lg shadow-lg transition-opacity duration-200"
           style={{
             maxWidth,
             filter: imgFilter,
@@ -304,7 +304,7 @@ function LazyNativePdfPage({
         <img
           src={url}
           alt={`Página ${page}`}
-          className="h-auto w-full rounded-lg"
+          className="cerne-fade-in h-auto w-full rounded-lg"
           style={{ filter: imgFilter }}
         />
       ) : error ? (

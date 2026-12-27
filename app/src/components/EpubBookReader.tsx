@@ -532,7 +532,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       {tocOpen && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="mb-6 max-h-64 overflow-y-auto rounded-xl border border-current/15 p-2 text-xs shadow-lg"
+          className="cerne-pop mb-6 max-h-64 overflow-y-auto rounded-xl border border-current/15 p-2 text-xs shadow-lg"
           style={{ backgroundColor: bgColor }}
         >
           {chapters.map((c) => (
@@ -560,7 +560,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       ) : (
         <div className="space-y-12">
           {renderedChapters.map((item, pos) => (
-            <section key={item.chapter.index}>
+            <section key={item.chapter.index} className="cerne-slide-up">
               {pos > 0 && (
                 <div className="mb-6 flex items-center gap-3 text-[11px] uppercase tracking-wider opacity-45">
                   <div className="h-px flex-1 bg-current/20" />

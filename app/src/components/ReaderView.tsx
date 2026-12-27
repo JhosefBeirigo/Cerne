@@ -585,7 +585,7 @@ export function ReaderView({
       {/* Painel de customização independente */}
       {settingsOpen && chromeVisible && (
         <div
-          className="fixed right-4 top-16 z-50 w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-2xl"
+          className="cerne-pop fixed right-4 top-16 z-50 w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-2xl"
           style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
         >
           <div>

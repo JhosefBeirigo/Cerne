@@ -86,7 +86,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
           src={effectiveCover}
           alt={`Capa de ${doc.title}`}
           loading="lazy"
-          className="h-full w-full object-cover"
+          className="cerne-fade-in h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
         {doc.zone === 'vault' && (
           <Lock className="absolute right-2 top-2 h-3.5 w-3.5 rounded bg-black/50 p-0.5 text-vault" />
@@ -161,7 +161,7 @@ export function DocumentList({
                 onContextMenu(e, doc);
               }}
               onClick={() => onSelect(doc.id)}
-              className={`group flex flex-col rounded-xl p-1.5 text-left transition ${
+              className={`group flex flex-col rounded-xl p-1.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                 selected ? 'ring-2 ring-accent/70' : 'hover:bg-surface-hover/60'
               }`}
             >
