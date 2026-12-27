@@ -4,6 +4,7 @@ import {
   CloudOff,
   FilePlus2,
   FolderUp,
+  Image as ImageIcon,
   LayoutGrid,
   List,
   RefreshCw,
@@ -1583,7 +1584,7 @@ export function App() {
               className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
               title="Buscar capas de PDFs e EPUBs automaticamente em segundo plano"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <ImageIcon className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">
                 {coverProgress ? `Capas ${coverProgress.current}/${coverProgress.total}` : 'Capas'}
               </span>
