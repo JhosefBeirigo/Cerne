@@ -400,7 +400,7 @@ export function ReaderView({
           onClose();
         }
       } else if (e.key === 'ArrowRight' && !isEditable) {
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
         const el = e.target as HTMLElement | null;
         const tag = el?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
@@ -413,7 +413,7 @@ export function ReaderView({
         setCurrentPage(clamped);
         onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
       } else if (e.key === 'ArrowLeft' && !isEditable) {
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
         const el = e.target as HTMLElement | null;
         const tag = el?.tagName;
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
@@ -834,7 +834,7 @@ export function ReaderView({
               aria-label="Página atual"
             />
             <span className="w-28 shrink-0 text-right tabular-nums">
-              pág. {currentPage}/{totalPages} ({progressPct}%)
+              {document.format === 'EPUB' ? 'cap.' : 'pág.'} {currentPage}/{totalPages} ({progressPct}%)
             </span>
           </div>
 

@@ -319,11 +319,6 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         return empty;
       }
 
-      const titleFromDom =
-        getElementsByLocalName(parsed, 'h1')[0]?.textContent?.trim() ??
-        getElementsByLocalName(parsed, 'h2')[0]?.textContent?.trim() ??
-        '';
-
       // Processa imagens com teto estrito de quantidade, MIME e tamanho.
       const imgs = Array.from(body.querySelectorAll('img'));
       for (let i = 0; i < imgs.length; i++) {
@@ -371,6 +366,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
       const cleanHtml = DOMPurify.sanitize(body.innerHTML, {
         USE_PROFILES: { html: true },
+        SANITIZE_NAMED_PROPS: true,
         FORBID_TAGS: [
           'script',
           'style',
@@ -400,7 +396,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
       const result: LoadedChapter = {
         chapter: chap,
-        title: chap.label || titleFromDom.slice(0, 120),
+        title: chap.label,
         html: cleanHtml,
         approxBytes: cleanHtml.length * 2,
       };
@@ -642,11 +638,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       setTocOpen(false);
       setChapterError(null);
 
-      // Short-circuit: se o capítulo clicado já é o único visível, apenas rola para o topo.
+      // Short-circuit: se o capítulo clicado já é o único visível, cancela qualquer timer pendente e rola ao topo.
       if (
         renderedChaptersRef.current.length === 1 &&
         renderedChaptersRef.current[0].chapter.index === clamped
       ) {
+        if (goTimerRef.current !== null) {
+          window.clearTimeout(goTimerRef.current);
+          goTimerRef.current = null;
+        }
+        renderTokenRef.current += 1;
+        loadingNextRef.current = false;
+        setLoadingChapter(false);
+        activeChapterRef.current = clamped;
         onScrollTopRef.current?.();
         return;
       }
@@ -707,10 +711,13 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         if (renderTokenRef.current !== myToken) return;
         setRenderedChapters((prev) => {
           if (prev.some((p) => p.chapter.index === nextIdx)) return prev;
-          // Mantém capítulos anteriores no DOM durante a rolagem para não causar pulo de scroll
-          // nem impedir o usuário de voltar rolando; a lista é limpa ao pular pelo sumário/slider.
           return [...prev, loaded];
         });
+      })
+      .catch(() => {
+        if (renderTokenRef.current === myToken) {
+          setChapterError(`Não foi possível carregar o capítulo ${nextIdx + 1}.`);
+        }
       })
       .finally(() => {
         if (renderTokenRef.current === myToken) {
@@ -755,35 +762,45 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
     const observer = new IntersectionObserver(
       (entries) => {
-        let bestIdx: number | null = null;
-        let bestRatio = 0;
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           const raw = entry.target.getAttribute('data-chap-idx');
           if (raw === null) continue;
           const idx = Number.parseInt(raw, 10);
-          if (Number.isFinite(idx) && entry.intersectionRatio >= bestRatio) {
-            bestRatio = entry.intersectionRatio;
-            bestIdx = idx;
+          if (Number.isFinite(idx) && idx !== activeChapterRef.current) {
+            activeChapterRef.current = idx;
+            setChapterIndex(idx);
+            reportProgress(idx, chapters.length);
+            break;
           }
         }
-        if (bestIdx !== null && bestIdx !== activeChapterRef.current) {
-          activeChapterRef.current = bestIdx;
-          setChapterIndex(bestIdx);
-          reportProgress(bestIdx, chapters.length);
-        }
       },
-      { threshold: [0.15, 0.45] },
+      // Faixa superior do viewport: funciona mesmo em capítulos muito maiores que a tela.
+      { rootMargin: '-18% 0px -60% 0px', threshold: 0 },
     );
     for (const s of sections) observer.observe(s);
     return () => observer.disconnect();
   }, [layoutMode, loading, loadingChapter, renderedChapters.length, chapters.length, reportProgress]);
 
+  // Fecha apenas o sumário (TOC) ao pressionar Escape, sem fechar o livro inteiro.
+  useEffect(() => {
+    if (!tocOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setTocOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [tocOpen]);
+
   useImperativeHandle(
     ref,
     () => ({
-      prev: () => goToChapter(chapterIndex - 1),
-      next: () => goToChapter(chapterIndex + 1),
+      prev: () => goToChapter(activeChapterRef.current - 1),
+      next: () => goToChapter(activeChapterRef.current + 1),
       goToChapter: (index: number) => goToChapter(index),
       goToPercent: (percent: number) => {
         if (chapters.length === 0) return;
@@ -793,7 +810,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         goToChapter(target);
       },
     }),
-    [chapterIndex, chapters.length, goToChapter],
+    [chapters.length, goToChapter],
   );
 
   // Intercepta cliques em `<a href>` (internos trocam de capítulo; externos são bloqueados com segurança).
@@ -820,9 +837,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
                 ? CSS.escape(anchorId)
                 : anchorId.replace(/"/g, '\\"');
-            const targetEl =
-              scope.querySelector<HTMLElement>(`[id="${escaped}"], [name="${escaped}"]`) ??
-              document.getElementById(anchorId);
+            const targetEl = scope.querySelector<HTMLElement>(
+              `[id="${escaped}"], [name="${escaped}"], [id="user-content-${escaped}"]`,
+            );
             targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
           return;
