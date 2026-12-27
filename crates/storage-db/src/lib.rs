@@ -8,8 +8,8 @@ use std::path::Path;
 
 use core_domain::validate_logical_path;
 #[cfg(not(target_os = "android"))]
-use rusqlite::DatabaseName;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{DatabaseName, OpenFlags};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub mod library;
 pub mod sync_store;
