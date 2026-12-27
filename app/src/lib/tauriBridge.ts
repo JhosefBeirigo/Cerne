@@ -10,6 +10,7 @@ export type CerneCommand =
   | 'delete_folder'
   | 'create_note'
   | 'import_file'
+  | 'import_folder_dialog'
   | 'read_note_content'
   | 'read_document_bytes'
   | 'update_note'

@@ -1163,6 +1163,271 @@ fn is_allowed_ui_setting_key(key: &str) -> bool {
     key.starts_with("ui.") || key.starts_with("reader.")
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderImportReportDto {
+    pub folder_id: String,
+    pub folder_name: String,
+    pub imported_count: usize,
+    pub skipped_count: usize,
+}
+
+fn pick_directory_native() -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (bin, args): (&str, &[&str]) = if Path::new("/usr/bin/zenity").is_file() {
+            (
+                "/usr/bin/zenity",
+                &[
+                    "--file-selection",
+                    "--directory",
+                    "--title=Selecionar pasta para importar no Cerne",
+                ],
+            )
+        } else if Path::new("/usr/bin/kdialog").is_file() {
+            ("/usr/bin/kdialog", &["--getexistingdirectory", "."])
+        } else {
+            return Err("nenhum seletor nativo encontrado (instale `zenity`)".to_string());
+        };
+        let output = std::process::Command::new(bin)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|_| "falha ao abrir seletor de pasta nativo".to_string())?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path_str.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PathBuf::from(path_str)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("seletor nativo de pasta disponível apenas no Linux".to_string())
+    }
+}
+
+fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|_| "não foi possível abrir o arquivo".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "falha ao ler metadados do arquivo".to_string())?;
+    if !meta.is_file() {
+        return Err("entrada não é um arquivo regular".to_string());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "falha ao ler o arquivo".to_string())?;
+    if buf.len() > max_bytes {
+        return Err("arquivo excede o tamanho máximo permitido".to_string());
+    }
+    Ok(buf)
+}
+
+fn collect_supported_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 8 || out.len() >= 500 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 500 {
+            break;
+        }
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_supported_files(&path, depth + 1, out);
+        } else if meta.is_file() && meta.len() <= MAX_IMPORT_BYTES as u64 {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if matches!(
+                ext.as_str(),
+                "pdf"
+                    | "epub"
+                    | "docx"
+                    | "odt"
+                    | "xlsx"
+                    | "ods"
+                    | "xls"
+                    | "html"
+                    | "xhtml"
+                    | "htm"
+                    | "md"
+                    | "txt"
+            ) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// Abre um seletor nativo de diretório (Linux: `zenity`/`kdialog`) e importa
+/// recursivamente todos os arquivos suportados diretamente no Rust (sem IPC JSON gigante).
+#[tauri::command]
+async fn import_folder_dialog(
+    state: State<'_, AppState>,
+) -> Result<Option<FolderImportReportDto>, String> {
+    let selected = tauri::async_runtime::spawn_blocking(pick_directory_native)
+        .await
+        .map_err(|_| "falha na tarefa de seleção de pasta".to_string())??;
+    let Some(dir) = selected else {
+        return Ok(None);
+    };
+    let meta = fs::symlink_metadata(&dir).map_err(|_| "pasta selecionada inválida".to_string())?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err("caminho selecionado não é um diretório válido".to_string());
+    }
+
+    let folder_name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| normalize_logical_path_nfc(s.trim()))
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+        .unwrap_or_else(|| "Importados".to_string());
+
+    let folder = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        if let Some(existing) = db
+            .list_user_folders()
+            .map_err(|_| "falha ao listar pastas".to_string())?
+            .into_iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&folder_name))
+        {
+            existing
+        } else {
+            let new_id = format!("fld-{}", random_hex_id(8)?);
+            db.create_user_folder(&new_id, &folder_name, now_ms())
+                .map_err(|_| "não foi possível criar a pasta".to_string())?
+        }
+    };
+
+    let mut files = Vec::new();
+    collect_supported_files(&dir, 0, &mut files);
+    let mut imported_count = 0usize;
+    let mut skipped_count = 0usize;
+
+    for src_path in files {
+        let Some(raw_name) = src_path.file_name().and_then(|n| n.to_str()) else {
+            skipped_count += 1;
+            continue;
+        };
+        let clean_name = normalize_logical_path_nfc(raw_name.trim());
+        let ext = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        let bytes = match read_file_bounded(&src_path, MAX_IMPORT_BYTES) {
+            Ok(b) => b,
+            Err(_) => {
+                skipped_count += 1;
+                continue;
+            }
+        };
+        let id = match random_hex_id(8) {
+            Ok(hex) => format!("doc-{hex}"),
+            Err(_) => {
+                skipped_count += 1;
+                continue;
+            }
+        };
+        let relative_path = format!("{}/{}", folder.logical_path, clean_name);
+        if validate_logical_path(&relative_path).is_err() {
+            skipped_count += 1;
+            continue;
+        }
+        let target_file = match safe_local_file_path(&state.data_dir, &id) {
+            Ok(p) => p,
+            Err(_) => {
+                skipped_count += 1;
+                continue;
+            }
+        };
+        if write_private_file_atomic(&target_file, &bytes).is_err() {
+            skipped_count += 1;
+            continue;
+        }
+        let size_bytes = i64::try_from(bytes.len()).unwrap_or(0);
+        let digest = sha256_hex(&bytes);
+        let inline_body = if matches!(ext.as_str(), "md" | "txt") && bytes.len() <= MAX_NOTE_BYTES {
+            String::from_utf8(bytes).ok()
+        } else {
+            None
+        };
+        let now = now_ms();
+        let inserted = {
+            let mut db = match state.db.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    let _ = fs::remove_file(&target_file);
+                    skipped_count += 1;
+                    continue;
+                }
+            };
+            let r = db.insert_local_file(&NewLocalFile {
+                id: &id,
+                parent_folder_id: Some(&folder.id),
+                relative_path: &relative_path,
+                filename: &clean_name,
+                extension: &ext,
+                mime_type: ext_to_mime(&ext),
+                size_bytes,
+                sha256: &digest,
+                now_ms: now,
+                body_text: inline_body.as_deref(),
+            });
+            if r.is_ok() {
+                let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now);
+                true
+            } else {
+                false
+            }
+        };
+        if !inserted {
+            let _ = fs::remove_file(&target_file);
+            skipped_count += 1;
+            continue;
+        }
+        imported_count += 1;
+    }
+
+    Ok(Some(FolderImportReportDto {
+        folder_id: folder.id,
+        folder_name: folder.name,
+        imported_count,
+        skipped_count,
+    }))
+}
+
 #[tauri::command]
 async fn sanitize_epub_chapter(html: String) -> Result<String, String> {
     if html.len() > 8 * 1024 * 1024 {
@@ -1670,6 +1935,7 @@ pub fn run() {
             delete_folder,
             create_note,
             import_file,
+            import_folder_dialog,
             read_note_content,
             read_document_bytes,
             update_note,
