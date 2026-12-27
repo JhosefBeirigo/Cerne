@@ -24,7 +24,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use storage_db::{NewLocalFile, StorageDb};
 use subtle::ConstantTimeEq;
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 use vault_crypto::{
     Argon2Params, Dek, HEADER_LEN, NameKey, RecoveryKey, Rkw, StateKey, VaultCryptoError,
     VaultHeader, VaultStateEnvelope, VaultStateV1, decode_recovery_key, derive_name_key,
@@ -1171,6 +1171,16 @@ pub struct FolderImportReportDto {
     pub skipped_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ImportProgressEvent {
+    folder_name: String,
+    current: usize,
+    total: usize,
+    filename: String,
+    imported: usize,
+    skipped: usize,
+}
+
 fn pick_directory_native() -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "linux")]
     {
@@ -1235,15 +1245,17 @@ fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+const MAX_FOLDER_IMPORT_FILES: usize = 5_000;
+
 fn collect_supported_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    if depth > 8 || out.len() >= 500 {
+    if depth > 8 || out.len() >= MAX_FOLDER_IMPORT_FILES {
         return;
     }
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= 500 {
+        if out.len() >= MAX_FOLDER_IMPORT_FILES {
             break;
         }
         let name = entry.file_name();
@@ -1290,6 +1302,7 @@ fn collect_supported_files(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 /// recursivamente todos os arquivos suportados diretamente no Rust (sem IPC JSON gigante).
 #[tauri::command]
 async fn import_folder_dialog(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<FolderImportReportDto>, String> {
     let selected = tauri::async_runtime::spawn_blocking(pick_directory_native)
@@ -1329,96 +1342,125 @@ async fn import_folder_dialog(
         }
     };
 
-    let mut files = Vec::new();
-    collect_supported_files(&dir, 0, &mut files);
-    let mut imported_count = 0usize;
-    let mut skipped_count = 0usize;
+    let data_dir = state.data_dir.clone();
+    let app_for_task = app.clone();
+    let folder_for_task = folder.clone();
 
-    for src_path in files {
-        let Some(raw_name) = src_path.file_name().and_then(|n| n.to_str()) else {
-            skipped_count += 1;
-            continue;
-        };
-        let clean_name = normalize_logical_path_nfc(raw_name.trim());
-        let ext = src_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
+    let (imported_count, skipped_count) = tauri::async_runtime::spawn_blocking(move || {
+        let app_state = app_for_task.state::<AppState>();
+        let mut files = Vec::new();
+        collect_supported_files(&dir, 0, &mut files);
+        let total = files.len();
+        let emit_step = if total <= 50 { 1 } else { 5 };
+        let mut imported_count = 0usize;
+        let mut skipped_count = 0usize;
 
-        let bytes = match read_file_bounded(&src_path, MAX_IMPORT_BYTES) {
-            Ok(b) => b,
-            Err(_) => {
-                skipped_count += 1;
-                continue;
-            }
-        };
-        let id = match random_hex_id(8) {
-            Ok(hex) => format!("doc-{hex}"),
-            Err(_) => {
-                skipped_count += 1;
-                continue;
-            }
-        };
-        let relative_path = format!("{}/{}", folder.logical_path, clean_name);
-        if validate_logical_path(&relative_path).is_err() {
-            skipped_count += 1;
-            continue;
-        }
-        let target_file = match safe_local_file_path(&state.data_dir, &id) {
-            Ok(p) => p,
-            Err(_) => {
-                skipped_count += 1;
-                continue;
-            }
-        };
-        if write_private_file_atomic(&target_file, &bytes).is_err() {
-            skipped_count += 1;
-            continue;
-        }
-        let size_bytes = i64::try_from(bytes.len()).unwrap_or(0);
-        let digest = sha256_hex(&bytes);
-        let inline_body = if matches!(ext.as_str(), "md" | "txt") && bytes.len() <= MAX_NOTE_BYTES {
-            String::from_utf8(bytes).ok()
-        } else {
-            None
-        };
-        let now = now_ms();
-        let inserted = {
-            let mut db = match state.db.lock() {
-                Ok(g) => g,
-                Err(_) => {
-                    let _ = fs::remove_file(&target_file);
-                    skipped_count += 1;
-                    continue;
+        let _ = app_for_task.emit(
+            "import-progress",
+            ImportProgressEvent {
+                folder_name: folder_for_task.name.clone(),
+                current: 0,
+                total,
+                filename: String::new(),
+                imported: 0,
+                skipped: 0,
+            },
+        );
+
+        for (idx, src_path) in files.into_iter().enumerate() {
+            let current = idx + 1;
+            let raw_name = src_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let clean_name = normalize_logical_path_nfc(raw_name.trim());
+            let ext = src_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+
+            let mut ok = false;
+            if !clean_name.is_empty() {
+                if let (Ok(bytes), Ok(id)) = (
+                    read_file_bounded(&src_path, MAX_IMPORT_BYTES),
+                    random_hex_id(8),
+                ) {
+                    let doc_id = format!("doc-{id}");
+                    let relative_path = format!("{}/{}", folder_for_task.logical_path, clean_name);
+                    if validate_logical_path(&relative_path).is_ok() {
+                        if let Ok(target_file) = safe_local_file_path(&data_dir, &doc_id) {
+                            if write_private_file_atomic(&target_file, &bytes).is_ok() {
+                                let size_bytes = i64::try_from(bytes.len()).unwrap_or(0);
+                                let digest = sha256_hex(&bytes);
+                                let inline_body = if matches!(ext.as_str(), "md" | "txt")
+                                    && bytes.len() <= MAX_NOTE_BYTES
+                                {
+                                    String::from_utf8(bytes).ok()
+                                } else {
+                                    None
+                                };
+                                let now = now_ms();
+                                let inserted = {
+                                    if let Ok(mut db) = app_state.db.lock() {
+                                        let r = db.insert_local_file(&NewLocalFile {
+                                            id: &doc_id,
+                                            parent_folder_id: Some(&folder_for_task.id),
+                                            relative_path: &relative_path,
+                                            filename: &clean_name,
+                                            extension: &ext,
+                                            mime_type: ext_to_mime(&ext),
+                                            size_bytes,
+                                            sha256: &digest,
+                                            now_ms: now,
+                                            body_text: inline_body.as_deref(),
+                                        });
+                                        if r.is_ok() {
+                                            let _ = db
+                                                .enqueue_outbox_file("UPLOAD", &doc_id, None, now);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if inserted {
+                                    ok = true;
+                                } else {
+                                    let _ = fs::remove_file(&target_file);
+                                }
+                            }
+                        }
+                    }
                 }
-            };
-            let r = db.insert_local_file(&NewLocalFile {
-                id: &id,
-                parent_folder_id: Some(&folder.id),
-                relative_path: &relative_path,
-                filename: &clean_name,
-                extension: &ext,
-                mime_type: ext_to_mime(&ext),
-                size_bytes,
-                sha256: &digest,
-                now_ms: now,
-                body_text: inline_body.as_deref(),
-            });
-            if r.is_ok() {
-                let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now);
-                true
-            } else {
-                false
             }
-        };
-        if !inserted {
-            let _ = fs::remove_file(&target_file);
-            skipped_count += 1;
-            continue;
+            if ok {
+                imported_count += 1;
+            } else {
+                skipped_count += 1;
+            }
+
+            if current == 1 || current == total || current % emit_step == 0 {
+                let _ = app_for_task.emit(
+                    "import-progress",
+                    ImportProgressEvent {
+                        folder_name: folder_for_task.name.clone(),
+                        current,
+                        total,
+                        filename: clean_name,
+                        imported: imported_count,
+                        skipped: skipped_count,
+                    },
+                );
+            }
         }
-        imported_count += 1;
-    }
+        (imported_count, skipped_count)
+    })
+    .await
+    .map_err(|_| "falha na tarefa de importação da pasta".to_string())?;
 
     Ok(Some(FolderImportReportDto {
         folder_id: folder.id,

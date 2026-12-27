@@ -40,7 +40,8 @@ export type CerneCommand =
   | 'gdrive_sync_now';
 
 interface TauriInternals {
-  invoke<T>(cmd: CerneCommand, args?: Record<string, unknown>): Promise<T>;
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  transformCallback?: (callback: (payload: unknown) => void, once?: boolean) => number;
 }
 
 declare global {
@@ -61,4 +62,29 @@ export async function invokeCommand<T>(
     throw new Error('Runtime Tauri indisponível.');
   }
   return window.__TAURI_INTERNALS__.invoke<T>(cmd, args);
+}
+
+/** Inscreve-se em um evento Tauri v2 (`app.emit`) sem depender de `@tauri-apps/api`. */
+export async function listenEvent<T>(
+  event: string,
+  handler: (payload: T) => void,
+): Promise<() => void> {
+  const internals = typeof window !== 'undefined' ? window.__TAURI_INTERNALS__ : undefined;
+  if (!internals?.invoke || !internals.transformCallback) {
+    return () => {};
+  }
+  const cbId = internals.transformCallback((raw) => {
+    const evt = raw as { payload?: T };
+    if (evt && 'payload' in evt && evt.payload !== undefined) {
+      handler(evt.payload);
+    }
+  });
+  const eventId = await internals.invoke<number>('plugin:event|listen', {
+    event,
+    target: { kind: 'Any' },
+    handler: cbId,
+  });
+  return () => {
+    void internals.invoke('plugin:event|unlisten', { event, eventId }).catch(() => {});
+  };
 }

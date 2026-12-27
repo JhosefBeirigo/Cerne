@@ -42,7 +42,7 @@ import {
   type ThemeId,
   type Zone,
 } from './lib/cerneApi';
-import { invokeCommand, isTauriRuntime } from './lib/tauriBridge';
+import { invokeCommand, isTauriRuntime, listenEvent } from './lib/tauriBridge';
 import { getReaderFontCss, normalizeReaderFontId } from './lib/readerFonts';
 import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
 
@@ -190,6 +190,14 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [continueOpen, setContinueOpen] = useState(true);
   const [fileDropActive, setFileDropActive] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    folder_name: string;
+    current: number;
+    total: number;
+    filename: string;
+    imported: number;
+    skipped: number;
+  } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -226,6 +234,29 @@ export function App() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+    };
+  }, []);
+
+  // Ouve eventos de progresso em tempo real da importação nativa de pasta.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    void listenEvent<{
+      folder_name: string;
+      current: number;
+      total: number;
+      filename: string;
+      imported: number;
+      skipped: number;
+    }>('import-progress', (payload) => {
+      setImportProgress(payload);
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
     };
   }, []);
 
@@ -1529,6 +1560,7 @@ export function App() {
                         })),
                         ...prev.filter((d) => d.zone === 'vault'),
                       ]);
+                      setImportProgress(null);
                       setActiveFilter({ kind: 'folder', folderId: report.folder_id });
                       showToast(
                         report.skipped_count > 0
@@ -1537,6 +1569,7 @@ export function App() {
                       );
                     })
                     .catch((err) => {
+                      setImportProgress(null);
                       showToast(typeof err === 'string' ? err : 'Falha ao importar pasta');
                     });
                 }}
@@ -1899,6 +1932,41 @@ export function App() {
         onUndo={handleUndoOrganize}
         onClose={() => setAutoOrgOpen(false)}
       />
+
+      {importProgress && (
+        <div className="fixed bottom-16 right-6 z-50 w-80 rounded-xl border border-surface-border bg-surface-card p-4 shadow-2xl">
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="truncate font-semibold text-ink-primary">
+              Importando &ldquo;{importProgress.folder_name}&rdquo;
+            </span>
+            <span className="ml-2 shrink-0 tabular-nums text-ink-muted">
+              {importProgress.current}/{importProgress.total} (
+              {importProgress.total > 0
+                ? Math.round((importProgress.current / importProgress.total) * 100)
+                : 0}
+              %)
+            </span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-surface-panel">
+            <div
+              className="h-full rounded-full bg-accent transition-all duration-150"
+              style={{
+                width: `${
+                  importProgress.total > 0
+                    ? Math.min(100, Math.round((importProgress.current / importProgress.total) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+            <span className="truncate">{importProgress.filename || 'Preparando arquivos...'}</span>
+            {importProgress.skipped > 0 && (
+              <span className="shrink-0 text-warn">{importProgress.skipped} ignorado(s)</span>
+            )}
+          </div>
+        </div>
+      )}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </div>
