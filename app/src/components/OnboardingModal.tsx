@@ -341,8 +341,10 @@ export function OnboardingModal({
                     </>
                   ) : syncProvider === 'syncthing' ? (
                     <>
-                      Configure a pasta no app <strong>Syncthing</strong> usando o caminho indicado
-                      em <strong>Configurações → Sincronização</strong>.
+                      No <strong>PC</strong>, exporte a biblioteca (livros + capas + nomes sanitizados +
+                      progresso) em <strong>Configurações → Sincronização → Syncthing</strong>. No{' '}
+                      <strong>Android</strong>, basta selecionar essa mesma pasta e tocar em{' '}
+                      <strong>Importar do Syncthing</strong>.
                     </>
                   ) : (
                     <>

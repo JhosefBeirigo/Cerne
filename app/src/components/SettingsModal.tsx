@@ -45,6 +45,26 @@ interface CloudSyncReportDto {
   provider: string;
 }
 
+interface SyncthingBundleInfoDto {
+  saved_dir: string | null;
+  detected_dir: string | null;
+  has_manifest: boolean;
+  book_count: number;
+  cover_count: number;
+  exported_at_ms: number | null;
+  candidate_dirs: string[];
+}
+
+interface SyncthingBundleReportDto {
+  bundle_dir: string;
+  total: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+  covers: number;
+  metadata: number;
+}
+
 interface GDriveStatusDto {
   connected: boolean;
   keyring_available: boolean;
@@ -170,6 +190,10 @@ export function SettingsModal({
   const [s3SecretKey, setS3SecretKey] = useState('');
   const [s3Busy, setS3Busy] = useState(false);
   const [s3Msg, setS3Msg] = useState<{ text: string; isError: boolean } | null>(null);
+  const [stInfo, setStInfo] = useState<SyncthingBundleInfoDto | null>(null);
+  const [stDirInput, setStDirInput] = useState('');
+  const [stBusy, setStBusy] = useState(false);
+  const [stMsg, setStMsg] = useState<{ text: string; isError: boolean } | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
   const [dupMsg, setDupMsg] = useState<string | null>(null);
@@ -245,6 +269,14 @@ export function SettingsModal({
             setWebdavMsg({ text: 'Falha ao consultar status do WebDAV/keyring.', isError: true });
           }
         });
+    } else if (selectedProvider === 'syncthing') {
+      void invokeCommand<SyncthingBundleInfoDto>('syncthing_get_bundle_info')
+        .then((info) => {
+          if (cancelled) return;
+          setStInfo(info);
+          setStDirInput((prev) => prev || info.detected_dir || info.saved_dir || '');
+        })
+        .catch(() => {});
     } else if (selectedProvider === 's3') {
       void invokeCommand<ProviderStatusDto>('s3_status')
         .then((st) => {
@@ -359,6 +391,82 @@ export function SettingsModal({
       });
     } finally {
       setS3Busy(false);
+    }
+  };
+
+  const handleSyncthingPickDir = async () => {
+    setStMsg(null);
+    try {
+      const picked = await invokeCommand<string | null>('syncthing_pick_bundle_dir');
+      if (picked) {
+        setStDirInput(picked);
+        const info = await invokeCommand<SyncthingBundleInfoDto>('syncthing_get_bundle_info').catch(
+          () => null,
+        );
+        if (info) setStInfo(info);
+      }
+    } catch (err) {
+      setStMsg({
+        text: typeof err === 'string' ? err : 'Digite o caminho da pasta manualmente.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleSyncthingExport = async () => {
+    setStBusy(true);
+    setStMsg(null);
+    try {
+      const report = await invokeCommand<SyncthingBundleReportDto | null>(
+        'syncthing_export_bundle',
+        { targetDir: stDirInput.trim() || null },
+      );
+      if (!report) return;
+      setStDirInput(report.bundle_dir);
+      setStMsg({
+        text: `Exportado para ${report.bundle_dir} · ${report.processed} novo(s), ${report.skipped} já atualizado(s), ${report.covers} capa(s), ${report.metadata} metadado(s).`,
+        isError: report.failed > 0,
+      });
+      const info = await invokeCommand<SyncthingBundleInfoDto>('syncthing_get_bundle_info').catch(
+        () => null,
+      );
+      if (info) setStInfo(info);
+    } catch (err) {
+      setStMsg({
+        text: typeof err === 'string' ? err : 'Falha ao exportar pacote Syncthing.',
+        isError: true,
+      });
+    } finally {
+      setStBusy(false);
+    }
+  };
+
+  const handleSyncthingImport = async () => {
+    setStBusy(true);
+    setStMsg(null);
+    try {
+      const report = await invokeCommand<SyncthingBundleReportDto | null>(
+        'syncthing_import_bundle',
+        { sourceDir: stDirInput.trim() || null },
+      );
+      if (!report) return;
+      setStDirInput(report.bundle_dir);
+      setStMsg({
+        text: `Importado de ${report.bundle_dir} · ${report.processed} novo(s), ${report.skipped} já presente(s), ${report.covers} capa(s), ${report.metadata} metadado(s).`,
+        isError: report.failed > 0,
+      });
+      const info = await invokeCommand<SyncthingBundleInfoDto>('syncthing_get_bundle_info').catch(
+        () => null,
+      );
+      if (info) setStInfo(info);
+      onLibraryChanged?.();
+    } catch (err) {
+      setStMsg({
+        text: typeof err === 'string' ? err : 'Falha ao importar pacote Syncthing.',
+        isError: true,
+      });
+    } finally {
+      setStBusy(false);
     }
   };
 
@@ -1035,16 +1143,107 @@ export function SettingsModal({
                     </div>
                   )}
                   {settings.syncProvider === 'syncthing' && (
-                    <div className="space-y-1 rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-secondary">
-                      <div>
-                        <strong>Syncthing (já funciona hoje):</strong> instale nos dois aparelhos e
-                        compartilhe uma pasta de livros em comum — grátis, ilimitado e sem nuvem.
+                    <div className="space-y-2.5 rounded-lg border border-surface-border bg-surface-card p-3 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-ink-primary">
+                          Syncthing (Pasta completa P2P)
+                        </span>
+                        {stInfo?.has_manifest && (
+                          <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+                            {stInfo.book_count} livro(s) · {stInfo.cover_count} capa(s)
+                          </span>
+                        )}
                       </div>
-                      <div>
-                        Linux: <code>~/.local/share/cerne/files</code> · No Android, use o
-                        Syncthing para sincronizar uma pasta acessível e importe os arquivos pelo
-                        app.
-                      </div>
+                      <p className="text-[10px] leading-relaxed text-ink-muted">
+                        Transfere em um só pacote os <strong>livros</strong>,{' '}
+                        <strong>capas já buscadas</strong>, <strong>nomes sanitizados</strong>,{' '}
+                        <strong>pastas</strong>, <strong>favoritos</strong>,{' '}
+                        <strong>progresso de leitura</strong> e{' '}
+                        <strong>sinopses/metadados</strong> via <code>cerne-sync.json</code>.
+                      </p>
+
+                      {isTauriRuntime() ? (
+                        <>
+                          <div className="space-y-1.5">
+                            <div className="flex gap-1.5">
+                              <input
+                                type="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={stDirInput}
+                                onChange={(e) => setStDirInput(e.target.value)}
+                                placeholder={
+                                  stInfo?.candidate_dirs?.[0] ??
+                                  '/caminho/para/pasta/Cerne-Sync'
+                                }
+                                className="min-w-0 flex-1 rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-[11px] text-ink-primary outline-none focus:border-accent"
+                              />
+                              <button
+                                type="button"
+                                disabled={stBusy}
+                                onClick={() => void handleSyncthingPickDir()}
+                                className="shrink-0 rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-[10px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
+                              >
+                                Pasta
+                              </button>
+                            </div>
+
+                            {stInfo && stInfo.candidate_dirs.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {stInfo.candidate_dirs.map((cand) => (
+                                  <button
+                                    key={cand}
+                                    type="button"
+                                    onClick={() => setStDirInput(cand)}
+                                    className="rounded border border-surface-border bg-surface-bg px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
+                                  >
+                                    {cand.replace('/storage/emulated/0/', '')}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={stBusy}
+                              onClick={() => void handleSyncthingImport()}
+                              className="flex-1 rounded-lg bg-accent px-2.5 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                            >
+                              {stBusy ? 'Processando…' : 'Importar do Syncthing'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={stBusy}
+                              onClick={() => void handleSyncthingExport()}
+                              className="flex-1 rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 font-medium text-ink-primary hover:bg-surface-hover disabled:opacity-50"
+                            >
+                              Exportar p/ Syncthing
+                            </button>
+                          </div>
+
+                          {syncProgress?.provider === 'Syncthing' && (
+                            <SyncProgressCard progress={syncProgress} />
+                          )}
+
+                          {stMsg && (
+                            <div
+                              className={`rounded px-2 py-1.5 text-[10px] leading-relaxed ${
+                                stMsg.isError
+                                  ? 'bg-warn-soft text-warn'
+                                  : 'bg-accent-soft text-accent'
+                              }`}
+                            >
+                              {stMsg.text}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="text-[10px] text-ink-muted">
+                          Disponível no aplicativo instalado (Linux e Android).
+                        </div>
+                      )}
                     </div>
                   )}
                   {settings.syncProvider === 's3' && (

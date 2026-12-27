@@ -12,6 +12,7 @@ mod android_bridge;
 mod cloud_providers;
 mod gdrive_sync;
 mod kwallet;
+mod syncthing_bundle;
 mod vault_store;
 mod worker_client;
 
@@ -2712,6 +2713,10 @@ pub fn run() {
             cloud_providers::s3_connect,
             cloud_providers::s3_disconnect,
             cloud_providers::s3_sync_now,
+            syncthing_bundle::syncthing_get_bundle_info,
+            syncthing_bundle::syncthing_pick_bundle_dir,
+            syncthing_bundle::syncthing_export_bundle,
+            syncthing_bundle::syncthing_import_bundle,
             gdrive_sync::gdrive_ensure_layout,
             gdrive_sync::gdrive_sync_now,
         ])

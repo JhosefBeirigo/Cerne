@@ -51,7 +51,11 @@ export type CerneCommand =
   | 's3_status'
   | 's3_connect'
   | 's3_disconnect'
-  | 's3_sync_now';
+  | 's3_sync_now'
+  | 'syncthing_get_bundle_info'
+  | 'syncthing_pick_bundle_dir'
+  | 'syncthing_export_bundle'
+  | 'syncthing_import_bundle';
 
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;

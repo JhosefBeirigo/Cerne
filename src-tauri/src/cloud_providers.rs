@@ -487,21 +487,34 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
     let guard = try_acquire_sync(&WEBDAV_SYNC_ACTIVE)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        emit_sync_progress(&app, "WebDAV", "preparing", 0, 0, 0, 0, 0, "", false);
         let state = app.state::<AppState>();
-        let creds = load_webdav_creds().ok_or_else(|| "WebDAV não conectado".to_string())?;
+        let creds = match load_webdav_creds() {
+            Some(c) => c,
+            None => {
+                emit_sync_progress(&app, "WebDAV", "error", 0, 0, 0, 0, 1, "", true);
+                return Err("WebDAV não conectado".to_string());
+            }
+        };
         let client = build_client()?;
-        ensure_webdav_collection(
+        if let Err(e) = ensure_webdav_collection(
             &client,
             &format!("{}/Cerne/", creds.url),
             &creds.username,
             &creds.password,
-        )?;
-        ensure_webdav_collection(
+        ) {
+            emit_sync_progress(&app, "WebDAV", "error", 0, 0, 0, 0, 1, "", true);
+            return Err(e);
+        }
+        if let Err(e) = ensure_webdav_collection(
             &client,
             &format!("{}/Cerne/public/", creds.url),
             &creds.username,
             &creds.password,
-        )?;
+        ) {
+            emit_sync_progress(&app, "WebDAV", "error", 0, 0, 0, 0, 1, "", true);
+            return Err(e);
+        }
         let files = {
             let db = state
                 .db

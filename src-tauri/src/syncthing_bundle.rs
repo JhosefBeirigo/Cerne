@@ -1,0 +1,767 @@
+//! Pacote portável para **Syncthing** (`cerne-sync.json` + `files/` + `covers/`).
+//!
+//! Fluxo principal:
+//! - No **PC (Linux)**: exporta a biblioteca pública completa para uma pasta compartilhada
+//!   pelo Syncthing — livros, **capas já extraídas/buscadas**, **nomes sanitizados**,
+//!   **pastas**, **progresso de leitura**, **favoritos** e **metadados online (`meta.<id>`)**.
+//! - No **Android** (ou outro PC): importa diretamente dessa mesma pasta em uma única ação,
+//!   pulando arquivos já presentes com o mesmo tamanho e emitindo `sync-progress` em tempo real.
+//!
+//! Segurança: zero código `unsafe`, validação estrita contra path traversal em todos os IDs e
+//! caminhos do manifesto, escrita atômica de `cerne-sync.json` e execução em `spawn_blocking`.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use storage_db::library::NewLocalFile;
+use tauri::{AppHandle, Manager, State};
+
+use crate::cloud_providers::emit_sync_progress;
+use crate::{
+    AppState, now_ms, pick_directory_native, safe_cover_file_path, safe_local_file_path,
+    write_private_file_atomic,
+};
+
+const BUNDLE_FORMAT: &str = "cerne-syncthing-bundle";
+const BUNDLE_VERSION: u32 = 1;
+const MANIFEST_FILENAME: &str = "cerne-sync.json";
+const SETTING_BUNDLE_DIR: &str = "syncthing.bundle_dir";
+const SETTING_FAVORITES: &str = "ui.favorites";
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+
+#[cfg(target_os = "android")]
+const ANDROID_CANDIDATE_DIRS: &[&str] = &[
+    "/storage/emulated/0/Cerne-Sync",
+    "/storage/emulated/0/Documents/Cerne-Sync",
+    "/storage/emulated/0/Download/Cerne-Sync",
+    "/storage/emulated/0/Syncthing/Cerne-Sync",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncthingBundleManifest {
+    pub format: String,
+    pub version: u32,
+    pub exported_at_ms: i64,
+    pub folders: Vec<BundleFolder>,
+    #[serde(default)]
+    pub favorites: Vec<String>,
+    pub books: Vec<BundleBook>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleFolder {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleBook {
+    pub id: String,
+    pub folder_id: Option<String>,
+    pub folder_name: Option<String>,
+    pub relative_path: String,
+    pub filename: String,
+    pub extension: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub local_mtime_ms: Option<i64>,
+    #[serde(default)]
+    pub reading_percent: f64,
+    #[serde(default)]
+    pub position_ref: Option<String>,
+    #[serde(default)]
+    pub has_cover: bool,
+    #[serde(default)]
+    pub cover_file: Option<String>,
+    pub bundle_file: String,
+    #[serde(default)]
+    pub meta_json: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncthingBundleInfoDto {
+    pub saved_dir: Option<String>,
+    pub detected_dir: Option<String>,
+    pub has_manifest: bool,
+    pub book_count: usize,
+    pub cover_count: usize,
+    pub exported_at_ms: Option<i64>,
+    pub candidate_dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncthingBundleReportDto {
+    pub bundle_dir: String,
+    pub total: usize,
+    pub processed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub covers: usize,
+    pub metadata: usize,
+}
+
+fn is_safe_entity_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !id.contains("..")
+}
+
+fn is_safe_bundle_rel(rel: &str, expected_prefix: &str) -> bool {
+    if !rel.starts_with(expected_prefix) || rel.contains('\\') || rel.contains('\0') {
+        return false;
+    }
+    let path = Path::new(rel);
+    if path.is_absolute() {
+        return false;
+    }
+    path.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|_| "falha ao abrir arquivo para hash".to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|_| "falha ao ler arquivo para hash".to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+fn copy_file_if_changed(src: &Path, dst: &Path) -> Result<bool, String> {
+    let src_len = fs::metadata(src)
+        .map_err(|_| "arquivo de origem inacessível".to_string())?
+        .len();
+    if let Ok(dst_meta) = fs::metadata(dst) {
+        if dst_meta.is_file() && dst_meta.len() == src_len {
+            return Ok(false);
+        }
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|_| "falha ao criar subpasta de destino".to_string())?;
+    }
+    let tmp = dst.with_extension("cerne_tmp");
+    {
+        let mut reader = File::open(src).map_err(|_| "falha ao ler origem".to_string())?;
+        let mut writer = File::create(&tmp).map_err(|_| "falha ao criar destino".to_string())?;
+        io::copy(&mut reader, &mut writer).map_err(|_| "falha ao copiar arquivo".to_string())?;
+    }
+    fs::rename(&tmp, dst).map_err(|_| {
+        let _ = fs::remove_file(&tmp);
+        "falha ao finalizar cópia de arquivo".to_string()
+    })?;
+    Ok(true)
+}
+
+fn read_manifest_summary(dir: &Path) -> Option<(usize, usize, Option<i64>)> {
+    let manifest_path = dir.join(MANIFEST_FILENAME);
+    let meta = fs::metadata(&manifest_path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = fs::read(&manifest_path).ok()?;
+    let manifest: SyncthingBundleManifest = serde_json::from_slice(&raw).ok()?;
+    if manifest.format != BUNDLE_FORMAT {
+        return None;
+    }
+    let cover_count = manifest.books.iter().filter(|b| b.has_cover).count();
+    Some((
+        manifest.books.len(),
+        cover_count,
+        Some(manifest.exported_at_ms),
+    ))
+}
+
+#[tauri::command]
+pub async fn syncthing_get_bundle_info(
+    state: State<'_, AppState>,
+) -> Result<SyncthingBundleInfoDto, String> {
+    let saved_dir = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.get_setting(SETTING_BUNDLE_DIR)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        let candidates: Vec<String> = ANDROID_CANDIDATE_DIRS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        #[cfg(not(target_os = "android"))]
+        let candidates: Vec<String> = Vec::new();
+
+        let detected_dir = saved_dir
+            .as_deref()
+            .filter(|p| Path::new(p).join(MANIFEST_FILENAME).is_file())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|p| Path::new(p.as_str()).join(MANIFEST_FILENAME).is_file())
+                    .cloned()
+            });
+
+        let summary = detected_dir
+            .as_deref()
+            .and_then(|d| read_manifest_summary(Path::new(d)));
+
+        Ok(SyncthingBundleInfoDto {
+            saved_dir,
+            detected_dir,
+            has_manifest: summary.is_some(),
+            book_count: summary.map(|s| s.0).unwrap_or(0),
+            cover_count: summary.map(|s| s.1).unwrap_or(0),
+            exported_at_ms: summary.and_then(|s| s.2),
+            candidate_dirs: candidates,
+        })
+    })
+    .await
+    .map_err(|_| "falha ao consultar pasta Syncthing".to_string())?
+}
+
+#[tauri::command]
+pub async fn syncthing_pick_bundle_dir() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(pick_directory_native()?.map(|p| p.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| "falha ao abrir seletor de pasta".to_string())?
+}
+
+#[tauri::command]
+pub async fn syncthing_export_bundle(
+    app: AppHandle,
+    target_dir: Option<String>,
+) -> Result<Option<SyncthingBundleReportDto>, String> {
+    let dir = match target_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let picked = tauri::async_runtime::spawn_blocking(pick_directory_native)
+                .await
+                .map_err(|_| "falha ao abrir seletor de pasta".to_string())??;
+            match picked {
+                Some(p) => p,
+                None => return Ok(None),
+            }
+        }
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let data_dir = state.data_dir.clone();
+        emit_sync_progress(&app, "Syncthing", "preparing", 0, 0, 0, 0, 0, "", false);
+
+        fs::create_dir_all(dir.join("files"))
+            .map_err(|_| "não foi possível criar a pasta files/ no destino".to_string())?;
+        fs::create_dir_all(dir.join("covers"))
+            .map_err(|_| "não foi possível criar a pasta covers/ no destino".to_string())?;
+
+        let (folders, files, favorites, meta_map) = {
+            let db = state
+                .db
+                .lock()
+                .map_err(|_| "erro de lock no banco".to_string())?;
+            let folders = db
+                .list_user_folders()
+                .map_err(|_| "falha ao listar pastas".to_string())?;
+            let files = db
+                .list_active_files()
+                .map_err(|_| "falha ao listar arquivos".to_string())?;
+            let fav_raw = db.get_setting(SETTING_FAVORITES).ok().flatten();
+            let favorites: Vec<String> = fav_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
+                .unwrap_or_default();
+            let mut meta_map = HashMap::new();
+            for f in &files {
+                let key = format!("meta.{}", f.id);
+                if let Ok(Some(val)) = db.get_setting(&key) {
+                    if !val.trim().is_empty() {
+                        meta_map.insert(f.id.clone(), val);
+                    }
+                }
+            }
+            (folders, files, favorites, meta_map)
+        };
+
+        let fav_set: HashSet<&str> = favorites.iter().map(String::as_str).collect();
+        let folder_names: HashMap<&str, &str> = folders
+            .iter()
+            .map(|f| (f.id.as_str(), f.name.as_str()))
+            .collect();
+
+        let total = files.len();
+        let mut books = Vec::with_capacity(total);
+        let mut processed = 0usize;
+        let mut skipped = 0usize;
+        let mut failed = 0usize;
+        let mut covers_exported = 0usize;
+        let mut metadata_exported = 0usize;
+
+        for (idx, f) in files.iter().enumerate() {
+            emit_sync_progress(
+                &app,
+                "Syncthing",
+                "uploading",
+                idx,
+                total,
+                processed,
+                skipped,
+                failed,
+                &f.filename,
+                false,
+            );
+            let Ok(src_file) = safe_local_file_path(&data_dir, &f.id) else {
+                skipped += 1;
+                continue;
+            };
+            if !src_file.is_file() {
+                skipped += 1;
+                continue;
+            }
+            let ext_clean = f.extension.trim().trim_start_matches('.').to_lowercase();
+            let bundle_file_rel = if ext_clean.is_empty() {
+                format!("files/{}", f.id)
+            } else {
+                format!("files/{}.{}", f.id, ext_clean)
+            };
+            let dst_file = dir.join(&bundle_file_rel);
+            match copy_file_if_changed(&src_file, &dst_file) {
+                Ok(true) => processed += 1,
+                Ok(false) => skipped += 1,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            }
+
+            let mut cover_file_rel = None;
+            let mut has_cover = false;
+            if let Ok(src_cover) = safe_cover_file_path(&data_dir, &f.id) {
+                if src_cover.is_file() {
+                    let rel = format!("covers/{}.cover", f.id);
+                    if copy_file_if_changed(&src_cover, &dir.join(&rel)).is_ok() {
+                        cover_file_rel = Some(rel);
+                        has_cover = true;
+                        covers_exported += 1;
+                    }
+                }
+            }
+
+            let meta_json = meta_map.get(&f.id).cloned();
+            if meta_json.is_some() {
+                metadata_exported += 1;
+            }
+
+            books.push(BundleBook {
+                id: f.id.clone(),
+                folder_id: f.parent_folder_id.clone(),
+                folder_name: f
+                    .parent_folder_id
+                    .as_deref()
+                    .and_then(|fid| folder_names.get(fid).copied())
+                    .map(ToOwned::to_owned),
+                relative_path: f.relative_path.clone(),
+                filename: f.filename.clone(),
+                extension: f.extension.clone(),
+                mime_type: f.mime_type.clone(),
+                size_bytes: f.size_bytes,
+                local_mtime_ms: f.local_mtime_ms,
+                reading_percent: f.reading_percent,
+                position_ref: f.reading_position_ref.clone(),
+                has_cover,
+                cover_file: cover_file_rel,
+                bundle_file: bundle_file_rel,
+                meta_json,
+                favorite: fav_set.contains(f.id.as_str()),
+            });
+
+            emit_sync_progress(
+                &app,
+                "Syncthing",
+                "uploading",
+                idx + 1,
+                total,
+                processed,
+                skipped,
+                failed,
+                &f.filename,
+                false,
+            );
+        }
+
+        let manifest = SyncthingBundleManifest {
+            format: BUNDLE_FORMAT.to_string(),
+            version: BUNDLE_VERSION,
+            exported_at_ms: now_ms(),
+            folders: folders
+                .into_iter()
+                .map(|f| BundleFolder {
+                    id: f.id,
+                    name: f.name,
+                })
+                .collect(),
+            favorites,
+            books,
+        };
+        let encoded = serde_json::to_vec_pretty(&manifest)
+            .map_err(|_| "falha ao serializar manifesto Syncthing".to_string())?;
+        write_private_file_atomic(&dir.join(MANIFEST_FILENAME), &encoded)?;
+
+        let dir_str = dir.to_string_lossy().into_owned();
+        if let Ok(mut db) = state.db.lock() {
+            let _ = db.set_setting(SETTING_BUNDLE_DIR, &dir_str);
+        }
+
+        emit_sync_progress(
+            &app,
+            "Syncthing",
+            "done",
+            total,
+            total,
+            processed,
+            skipped,
+            failed,
+            "",
+            true,
+        );
+
+        Ok(Some(SyncthingBundleReportDto {
+            bundle_dir: dir_str,
+            total,
+            processed,
+            skipped,
+            failed,
+            covers: covers_exported,
+            metadata: metadata_exported,
+        }))
+    })
+    .await
+    .map_err(|_| "exportação Syncthing cancelada".to_string())?
+}
+
+#[tauri::command]
+pub async fn syncthing_import_bundle(
+    app: AppHandle,
+    source_dir: Option<String>,
+) -> Result<Option<SyncthingBundleReportDto>, String> {
+    let dir = match source_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let picked = tauri::async_runtime::spawn_blocking(pick_directory_native)
+                .await
+                .map_err(|_| "falha ao abrir seletor de pasta".to_string())??;
+            match picked {
+                Some(p) => p,
+                None => return Ok(None),
+            }
+        }
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let data_dir = state.data_dir.clone();
+        emit_sync_progress(&app, "Syncthing", "preparing", 0, 0, 0, 0, 0, "", false);
+
+        let manifest_path = dir.join(MANIFEST_FILENAME);
+        let meta = match fs::metadata(&manifest_path) {
+            Ok(m) if m.is_file() && m.len() <= MAX_MANIFEST_BYTES => m,
+            _ => {
+                emit_sync_progress(&app, "Syncthing", "error", 0, 0, 0, 0, 1, "", true);
+                return Err(format!(
+                    "Arquivo {MANIFEST_FILENAME} não encontrado em {}",
+                    dir.to_string_lossy()
+                ));
+            }
+        };
+        let _ = meta;
+        let raw = fs::read(&manifest_path)
+            .map_err(|_| "falha ao ler manifesto cerne-sync.json".to_string())?;
+        let manifest: SyncthingBundleManifest = serde_json::from_slice(&raw)
+            .map_err(|_| "manifesto cerne-sync.json inválido ou corrompido".to_string())?;
+        if manifest.format != BUNDLE_FORMAT {
+            return Err("formato de manifesto Syncthing não reconhecido".to_string());
+        }
+
+        let ts = now_ms();
+        // Garante pastas no banco (mapeia folder_id do manifesto -> folder_id local por nome).
+        let mut folder_map: HashMap<String, (String, String)> = HashMap::new();
+        let mut folder_by_name: HashMap<String, (String, String)> = HashMap::new();
+        {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| "erro de lock no banco".to_string())?;
+            for existing in db.list_user_folders().unwrap_or_default() {
+                folder_by_name.insert(existing.name.to_lowercase(), (existing.id, existing.name));
+            }
+            for bf in &manifest.folders {
+                if !is_safe_entity_id(&bf.id) || bf.name.trim().is_empty() {
+                    continue;
+                }
+                let key = bf.name.trim().to_lowercase();
+                if let Some(found) = folder_by_name.get(&key) {
+                    folder_map.insert(bf.id.clone(), found.clone());
+                } else if let Ok(created) = db.create_user_folder(&bf.id, bf.name.trim(), ts) {
+                    let pair = (created.id, created.name);
+                    folder_by_name.insert(key, pair.clone());
+                    folder_map.insert(bf.id.clone(), pair);
+                }
+            }
+        }
+
+        let total = manifest.books.len();
+        let mut processed = 0usize;
+        let mut skipped = 0usize;
+        let mut failed = 0usize;
+        let mut covers_imported = 0usize;
+        let mut metadata_imported = 0usize;
+        let mut favs_to_add: HashSet<String> = manifest
+            .favorites
+            .into_iter()
+            .filter(|id| is_safe_entity_id(id))
+            .collect();
+
+        for (idx, book) in manifest.books.iter().enumerate() {
+            emit_sync_progress(
+                &app,
+                "Syncthing",
+                "uploading",
+                idx,
+                total,
+                processed,
+                skipped,
+                failed,
+                &book.filename,
+                false,
+            );
+
+            if !is_safe_entity_id(&book.id) || !is_safe_bundle_rel(&book.bundle_file, "files/") {
+                skipped += 1;
+                continue;
+            }
+            let src_file = dir.join(&book.bundle_file);
+            if !src_file.is_file() {
+                skipped += 1;
+                continue;
+            }
+            let Ok(dst_file) = safe_local_file_path(&data_dir, &book.id) else {
+                skipped += 1;
+                continue;
+            };
+
+            let copied = match copy_file_if_changed(&src_file, &dst_file) {
+                Ok(c) => c,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            };
+
+            // Copia a capa já pronta do pacote (sem re-extrair nem baixar de novo).
+            if let Some(cover_rel) = &book.cover_file {
+                if is_safe_bundle_rel(cover_rel, "covers/") {
+                    let src_cover = dir.join(cover_rel);
+                    if src_cover.is_file() {
+                        if let Ok(dst_cover) = safe_cover_file_path(&data_dir, &book.id) {
+                            if copy_file_if_changed(&src_cover, &dst_cover).is_ok() {
+                                covers_imported += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Garante pasta do livro (caso venha em folder_name mas não em folders[]).
+            let resolved_folder = book
+                .folder_id
+                .as_deref()
+                .and_then(|fid| folder_map.get(fid).cloned())
+                .or_else(|| {
+                    book.folder_name
+                        .as_deref()
+                        .and_then(|n| folder_by_name.get(&n.trim().to_lowercase()).cloned())
+                });
+
+            let size_bytes = fs::metadata(&dst_file)
+                .map(|m| i64::try_from(m.len()).unwrap_or(0))
+                .unwrap_or(book.size_bytes.max(0));
+
+            let sha256 = if copied {
+                match sha256_file_hex(&dst_file) {
+                    Ok(h) => h,
+                    Err(_) => {
+                        failed += 1;
+                        continue;
+                    }
+                }
+            } else {
+                String::new()
+            };
+
+            let safe_rel = match &resolved_folder {
+                Some((_, fname)) => format!("{fname}/{}", book.filename),
+                None => book.filename.clone(),
+            };
+
+            let db_ok = {
+                let mut db = state
+                    .db
+                    .lock()
+                    .map_err(|_| "erro de lock no banco".to_string())?;
+                let exists = db.has_active_file(&book.id).unwrap_or(false);
+                if !exists {
+                    let final_sha = if sha256.is_empty() {
+                        sha256_file_hex(&dst_file).unwrap_or_default()
+                    } else {
+                        sha256
+                    };
+                    let new_file = NewLocalFile {
+                        id: &book.id,
+                        parent_folder_id: resolved_folder.as_ref().map(|(id, _)| id.as_str()),
+                        relative_path: &safe_rel,
+                        filename: &book.filename,
+                        extension: &book.extension,
+                        mime_type: &book.mime_type,
+                        size_bytes,
+                        sha256: &final_sha,
+                        now_ms: book.local_mtime_ms.unwrap_or(ts),
+                        body_text: None,
+                    };
+                    db.insert_local_file(&new_file).is_ok()
+                } else {
+                    // Mantém nome sanitizado e pasta sincronizados mesmo se o arquivo já existia.
+                    let _ = db.rename_file(&book.id, &book.filename, ts);
+                    if let Some((fid, _)) = &resolved_folder {
+                        let _ = db.move_file_to_folder(&book.id, fid);
+                    }
+                    true
+                }
+            };
+
+            if !db_ok {
+                failed += 1;
+                continue;
+            }
+
+            {
+                let mut db = state
+                    .db
+                    .lock()
+                    .map_err(|_| "erro de lock no banco".to_string())?;
+                if book.reading_percent > 0.0 || book.position_ref.is_some() {
+                    let pos = book.position_ref.as_deref().unwrap_or("");
+                    let _ = db.upsert_reading_progress(&book.id, book.reading_percent, pos, ts);
+                }
+                if let Some(meta_json) = &book.meta_json {
+                    if !meta_json.trim().is_empty() {
+                        if db
+                            .set_setting(&format!("meta.{}", book.id), meta_json)
+                            .is_ok()
+                        {
+                            metadata_imported += 1;
+                        }
+                    }
+                }
+            }
+
+            if book.favorite {
+                favs_to_add.insert(book.id.clone());
+            }
+            if copied {
+                processed += 1;
+            } else {
+                skipped += 1;
+            }
+
+            emit_sync_progress(
+                &app,
+                "Syncthing",
+                "uploading",
+                idx + 1,
+                total,
+                processed,
+                skipped,
+                failed,
+                &book.filename,
+                false,
+            );
+        }
+
+        // Mescla favoritos sem apagar os locais.
+        let dir_str = dir.to_string_lossy().into_owned();
+        if let Ok(mut db) = state.db.lock() {
+            let mut merged: HashSet<String> = db
+                .get_setting(SETTING_FAVORITES)
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            merged.extend(favs_to_add);
+            if let Ok(json) = serde_json::to_string(&merged.into_iter().collect::<Vec<_>>()) {
+                let _ = db.set_setting(SETTING_FAVORITES, &json);
+            }
+            let _ = db.set_setting(SETTING_BUNDLE_DIR, &dir_str);
+        }
+
+        emit_sync_progress(
+            &app,
+            "Syncthing",
+            "done",
+            total,
+            total,
+            processed,
+            skipped,
+            failed,
+            "",
+            true,
+        );
+
+        Ok(Some(SyncthingBundleReportDto {
+            bundle_dir: dir_str,
+            total,
+            processed,
+            skipped,
+            failed,
+            covers: covers_imported,
+            metadata: metadata_imported,
+        }))
+    })
+    .await
+    .map_err(|_| "importação Syncthing cancelada".to_string())?
+}
