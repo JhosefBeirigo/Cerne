@@ -1559,6 +1559,170 @@ async fn extract_pdf_cover_native(
 }
 
 #[tauri::command]
+async fn pdf_page_count(
+    state: State<'_, AppState>,
+    file_id: String,
+) -> Result<Option<u32>, String> {
+    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
+    let active = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.has_active_file(&file_id)
+            .map_err(|_| "falha ao consultar documento".to_string())?
+    };
+    if !active {
+        return Err("documento não encontrado".to_string());
+    }
+    let pdf_path = safe_local_file_path(&state.data_dir, &file_id)?;
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            // Prioriza MuPDF (`mutool`, mesmo motor do SumatraPDF, AGPLv3).
+            if Path::new("/usr/bin/mutool").is_file() {
+                if let Ok(out) = std::process::Command::new("/usr/bin/mutool")
+                    .args([
+                        "show",
+                        pdf_path.to_str().unwrap_or(""),
+                        "trailer/Root/Pages/Count",
+                    ])
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                {
+                    if out.status.success() {
+                        if let Ok(n) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+                            if n > 0 {
+                                return Ok(Some(n));
+                            }
+                        }
+                    }
+                }
+            }
+            // Fallback nativo: Poppler (`pdfinfo`).
+            if Path::new("/usr/bin/pdfinfo").is_file() {
+                if let Ok(out) = std::process::Command::new("/usr/bin/pdfinfo")
+                    .arg(&pdf_path)
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                {
+                    if out.status.success() {
+                        for line in String::from_utf8_lossy(&out.stdout).lines() {
+                            if let Some(rest) = line.strip_prefix("Pages:") {
+                                if let Ok(n) = rest.trim().parse::<u32>() {
+                                    if n > 0 {
+                                        return Ok(Some(n));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(None)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = pdf_path;
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|_| "falha ao contar páginas do PDF".to_string())?
+}
+
+/// Renderiza uma única página PDF nativamente em PNG via IPC binário (`tauri::ipc::Response`).
+/// Prioriza **MuPDF** (`mutool draw`, mesmo motor C do SumatraPDF) com fallback automático para Poppler (`pdftoppm`).
+#[tauri::command]
+async fn render_pdf_page(
+    state: State<'_, AppState>,
+    file_id: String,
+    page: u32,
+    dpi: Option<u32>,
+) -> Result<tauri::ipc::Response, String> {
+    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
+    let safe_page = page.max(1);
+    let safe_dpi = dpi.unwrap_or(130).clamp(72, 220);
+
+    let active = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.has_active_file(&file_id)
+            .map_err(|_| "falha ao consultar documento".to_string())?
+    };
+    if !active {
+        return Err("documento não encontrado".to_string());
+    }
+    let pdf_path = safe_local_file_path(&state.data_dir, &file_id)?;
+
+    let png_bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            let page_str = safe_page.to_string();
+            let dpi_str = safe_dpi.to_string();
+            const MAX_RENDERED_PAGE_BYTES: usize = 16 * 1024 * 1024;
+
+            // 1) MuPDF (`mutool draw`) — motor C nativo do SumatraPDF.
+            if Path::new("/usr/bin/mutool").is_file() {
+                if let Ok(out) = std::process::Command::new("/usr/bin/mutool")
+                    .args(["draw", "-q", "-F", "png", "-r", &dpi_str, "-o", "-"])
+                    .arg(&pdf_path)
+                    .arg(&page_str)
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                {
+                    if out.status.success()
+                        && !out.stdout.is_empty()
+                        && out.stdout.len() <= MAX_RENDERED_PAGE_BYTES
+                    {
+                        return Ok(out.stdout);
+                    }
+                }
+            }
+
+            // 2) Fallback nativo: Poppler (`pdftoppm -png`).
+            if Path::new("/usr/bin/pdftoppm").is_file() {
+                let out = std::process::Command::new("/usr/bin/pdftoppm")
+                    .args([
+                        "-png",
+                        "-r",
+                        &dpi_str,
+                        "-f",
+                        &page_str,
+                        "-l",
+                        &page_str,
+                        "-singlefile",
+                    ])
+                    .arg(&pdf_path)
+                    .stderr(std::process::Stdio::null())
+                    .output()
+                    .map_err(|_| "falha ao executar pdftoppm".to_string())?;
+                if out.status.success()
+                    && !out.stdout.is_empty()
+                    && out.stdout.len() <= MAX_RENDERED_PAGE_BYTES
+                {
+                    return Ok(out.stdout);
+                }
+            }
+
+            Err("nenhum renderizador PDF nativo disponível (instale `mupdf-tools`)".to_string())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pdf_path, safe_page, safe_dpi);
+            Err("renderização PDF nativa disponível apenas no Linux".to_string())
+        }
+    })
+    .await
+    .map_err(|_| "falha na tarefa de renderização PDF".to_string())??;
+
+    Ok(tauri::ipc::Response::new(png_bytes))
+}
+
+#[tauri::command]
 async fn sanitize_epub_chapter(html: String) -> Result<String, String> {
     if html.len() > 8 * 1024 * 1024 {
         return Err("capítulo EPUB excede o tamanho máximo permitido".to_string());
@@ -2072,6 +2236,8 @@ pub fn run() {
             update_reading_progress,
             save_cover,
             extract_pdf_cover_native,
+            pdf_page_count,
+            render_pdf_page,
             rename_document,
             move_document,
             trash_document,

@@ -248,6 +248,10 @@ export function ReaderView({
       };
     }
     if (isTauriRuntime() && isBinaryBook) {
+      // PDFs da Zona Pública usam renderização nativa página-a-página (MuPDF/Poppler), sem carregar o arquivo inteiro na RAM do WebView.
+      if (document.format === 'PDF' && document.zone === 'public') {
+        return;
+      }
       let cancelled = false;
       setBinaryLoading(true);
       setBinaryError(null);
@@ -697,12 +701,15 @@ export function ReaderView({
             <div className="rounded-xl border border-warn/30 bg-warn-soft p-6 text-center text-xs text-warn">
               {binaryError}
             </div>
-          ) : document.format === 'PDF' && binaryData ? (
+          ) : document.format === 'PDF' &&
+            ((isTauriRuntime() && document.zone === 'public') || binaryData) ? (
             <Suspense
               fallback={<div className="py-20 text-center text-xs opacity-65">Carregando leitor PDF...</div>}
             >
               <PdfCanvasReader
                 data={binaryData}
+                fileId={document.id}
+                zone={document.zone}
                 currentPage={currentPage}
                 maxWidth={prefs.maxWidth}
                 theme={prefs.theme}

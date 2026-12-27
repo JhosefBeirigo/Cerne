@@ -1,39 +1,243 @@
 import * as pdfjsLib from 'pdfjs-dist';
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
 import { useEffect, useRef, useState } from 'react';
 import type { ReaderTheme } from './ReaderView';
+import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
-// Empacota o worker localmente no bundle Vite (100% offline, zero CDN externa).
+// Worker local empacotado pelo Vite (100% offline, sem CDN).
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
   import.meta.url,
 ).toString();
 
-const MAX_CANVAS_PIXELS = 16_000_000; // 16 MP teto anti-OOM em páginas pôster
+const MAX_CANVAS_PIXELS = 16_000_000; // 16 MP (anti-OOM em páginas gigantes)
+const MAX_CACHE_PAGES = 8;
 
-export interface PdfCanvasReaderProps {
-  data: ArrayBuffer;
+interface PdfCanvasReaderProps {
+  data: ArrayBuffer | null;
+  fileId?: string;
+  zone?: 'public' | 'vault';
   currentPage: number;
   maxWidth: number;
   theme: ReaderTheme;
   onLoadedPages: (numPages: number) => void;
 }
 
+function toPngBlob(raw: ArrayBuffer | Uint8Array | number[]): Blob {
+  if (raw instanceof ArrayBuffer) return new Blob([raw], { type: 'image/png' });
+  if (raw instanceof Uint8Array) {
+    return new Blob([raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer], {
+      type: 'image/png',
+    });
+  }
+  return new Blob([new Uint8Array(raw)], { type: 'image/png' });
+}
+
+/**
+ * Leitor PDF híbrido:
+ * - No Tauri Linux (Zona Pública): renderiza página a página nativamente em C via **MuPDF (`mutool`)**
+ *   (mesmo motor do SumatraPDF, AGPLv3) com fallback para Poppler (`pdftoppm`), cache LRU de 8 páginas
+ *   e pré-carregamento da página seguinte/anterior.
+ * - No navegador dev / Cofre E2EE: usa `pdfjs-dist` 100% offline.
+ */
 export default function PdfCanvasReader({
   data,
-  currentPage,
+  fileId,
+  zone,
+  currentPage: page,
   maxWidth,
   theme,
   onLoadedPages,
 }: PdfCanvasReaderProps) {
+  const useNative = Boolean(isTauriRuntime() && fileId && zone === 'public');
+  const [nativeFailed, setNativeFailed] = useState(false);
+
+  if (useNative && !nativeFailed && fileId) {
+    return (
+      <NativeMuPdfReader
+        fileId={fileId}
+        page={page}
+        maxWidth={maxWidth}
+        theme={theme}
+        onLoadedPages={onLoadedPages}
+        onFallback={() => setNativeFailed(true)}
+      />
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="py-20 text-center text-xs opacity-65">Carregando documento PDF...</div>
+    );
+  }
+
+  return (
+    <PdfJsFallbackReader
+      data={data}
+      page={page}
+      maxWidth={maxWidth}
+      theme={theme}
+      onLoadedPages={onLoadedPages}
+    />
+  );
+}
+
+function NativeMuPdfReader({
+  fileId,
+  page,
+  maxWidth,
+  theme,
+  onLoadedPages,
+  onFallback,
+}: {
+  fileId: string;
+  page: number;
+  maxWidth: number;
+  theme: ReaderTheme;
+  onLoadedPages: (numPages: number) => void;
+  onFallback: () => void;
+}) {
+  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [loading, setLoading] = useState(true);
+  const cacheRef = useRef<Map<string, string>>(new Map());
+  const onLoadedPagesRef = useRef(onLoadedPages);
+  onLoadedPagesRef.current = onLoadedPages;
+  const onFallbackRef = useRef(onFallback);
+  onFallbackRef.current = onFallback;
+
+  const dpi = Math.min(200, Math.max(110, Math.round((maxWidth / 600) * 130)));
+
+  // Limpa blob URLs ao desmontar ou trocar de arquivo.
+  useEffect(() => {
+    const cache = cacheRef.current;
+    return () => {
+      for (const u of cache.values()) {
+        URL.revokeObjectURL(u);
+      }
+      cache.clear();
+    };
+  }, [fileId]);
+
+  // Obtém total de páginas via MuPDF/pdfinfo.
+  useEffect(() => {
+    let cancelled = false;
+    void invokeCommand<number | null>('pdf_page_count', { fileId })
+      .then((n) => {
+        if (!cancelled && n && n > 0) {
+          setTotalPages(n);
+          onLoadedPagesRef.current(n);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId]);
+
+  const fetchPage = async (targetPage: number): Promise<string> => {
+    const key = `${fileId}:${targetPage}:${dpi}`;
+    const existing = cacheRef.current.get(key);
+    if (existing) return existing;
+
+    const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>('render_pdf_page', {
+      fileId,
+      page: targetPage,
+      dpi,
+    });
+    const url = URL.createObjectURL(toPngBlob(raw));
+    cacheRef.current.set(key, url);
+    if (cacheRef.current.size > MAX_CACHE_PAGES) {
+      const oldestKey = cacheRef.current.keys().next().value;
+      if (oldestKey) {
+        const oldUrl = cacheRef.current.get(oldestKey);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+        cacheRef.current.delete(oldestKey);
+      }
+    }
+    return url;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const key = `${fileId}:${page}:${dpi}`;
+    const cached = cacheRef.current.get(key);
+    if (cached) {
+      setImgUrl(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    void fetchPage(page)
+      .then((url) => {
+        if (cancelled) return;
+        setImgUrl(url);
+        setLoading(false);
+        // Pré-carrega página seguinte e anterior silenciosamente (estilo SumatraPDF).
+        if (page < totalPages) void fetchPage(page + 1).catch(() => {});
+        if (page > 1) void fetchPage(page - 1).catch(() => {});
+      })
+      .catch(() => {
+        if (!cancelled) onFallbackRef.current();
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileId, page, dpi, totalPages]);
+
+  const imgFilter =
+    theme === 'dark'
+      ? 'invert(0.88) hue-rotate(180deg)'
+      : theme === 'amoled'
+        ? 'invert(0.96) hue-rotate(180deg)'
+        : theme === 'sepia'
+          ? 'sepia(0.28) brightness(0.98)'
+          : 'none';
+
+  return (
+    <div className="flex w-full flex-col items-center">
+      {loading && !imgUrl && (
+        <div className="py-16 text-center text-xs opacity-65">Renderizando página...</div>
+      )}
+      {imgUrl && (
+        <img
+          src={imgUrl}
+          alt={`Página ${page}`}
+          className="h-auto w-full rounded-lg shadow-lg transition-opacity duration-150"
+          style={{
+            maxWidth,
+            filter: imgFilter,
+            opacity: loading ? 0.7 : 1,
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function PdfJsFallbackReader({
+  data,
+  page,
+  maxWidth,
+  theme,
+  onLoadedPages,
+}: {
+  data: ArrayBuffer;
+  page: number;
+  maxWidth: number;
+  theme: ReaderTheme;
+  onLoadedPages: (numPages: number) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [rendering, setRendering] = useState(true);
   const onLoadedPagesRef = useRef(onLoadedPages);
   onLoadedPagesRef.current = onLoadedPages;
 
-  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [rendering, setRendering] = useState(true);
-
-  // Carrega o documento PDF a partir dos bytes em memória.
   useEffect(() => {
     let cancelled = false;
     setPdfDoc(null);
@@ -69,65 +273,57 @@ export default function PdfCanvasReader({
 
     return () => {
       cancelled = true;
-      setPdfDoc(null);
       void loadingTask.destroy().catch(() => {});
     };
   }, [data]);
 
-  // Renderiza a página atual no <canvas> com escala HiDPI e teto de área.
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
-    let loadedPage: pdfjsLib.PDFPageProxy | null = null;
+    let renderTask: RenderTask | null = null;
     setRendering(true);
+    setError(null);
 
-    const safePage = Math.max(1, Math.min(pdfDoc.numPages, currentPage));
+    const clampedPage = Math.max(1, Math.min(pdfDoc.numPages, page));
     void pdfDoc
-      .getPage(safePage)
-      .then((page) => {
-        if (cancelled || !canvasRef.current) {
-          page.cleanup();
-          return;
-        }
-        loadedPage = page;
-        const baseViewport = page.getViewport({ scale: 1 });
-        let targetScale = Math.max(0.5, Math.min(3.0, maxWidth / baseViewport.width));
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const area = baseViewport.width * targetScale * dpr * (baseViewport.height * targetScale * dpr);
-        if (area > MAX_CANVAS_PIXELS) {
-          targetScale *= Math.sqrt(MAX_CANVAS_PIXELS / area);
-        }
-        const viewport = page.getViewport({ scale: targetScale * dpr });
+      .getPage(clampedPage)
+      .then((pdfPage) => {
+        if (cancelled || !canvasRef.current) return;
+        const baseViewport = pdfPage.getViewport({ scale: 1 });
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const cssWidth = Math.max(300, Math.min(maxWidth, window.innerWidth - 64));
+        let scale = (cssWidth / Math.max(1, baseViewport.width)) * dpr;
 
+        const targetPixels = baseViewport.width * scale * baseViewport.height * scale;
+        if (targetPixels > MAX_CANVAS_PIXELS) {
+          scale *= Math.sqrt(MAX_CANVAS_PIXELS / targetPixels);
+        }
+
+        const viewport = pdfPage.getViewport({ scale });
         const canvas = canvasRef.current;
         canvas.width = Math.max(1, Math.floor(viewport.width));
         canvas.height = Math.max(1, Math.floor(viewport.height));
-        canvas.style.width = `${Math.max(1, Math.floor(viewport.width / dpr))}px`;
-        canvas.style.height = `${Math.max(1, Math.floor(viewport.height / dpr))}px`;
+        canvas.style.width = `${Math.round(viewport.width / dpr)}px`;
+        canvas.style.height = `${Math.round(viewport.height / dpr)}px`;
 
-        renderTask = page.render({ canvas, viewport });
+        renderTask = pdfPage.render({ canvas, viewport });
         return renderTask.promise.then(() => {
+          pdfPage.cleanup();
           if (!cancelled) setRendering(false);
         });
       })
       .catch((err: unknown) => {
-        if (!cancelled && (err as { name?: string })?.name !== 'RenderingCancelledException') {
-          setError('Falha ao renderizar esta página do PDF.');
-          setRendering(false);
-        }
+        if (cancelled) return;
+        if ((err as { name?: string })?.name === 'RenderingCancelledException') return;
+        setError('Falha ao renderizar esta página do PDF.');
+        setRendering(false);
       });
 
     return () => {
       cancelled = true;
-      if (renderTask) {
-        renderTask.cancel();
-      }
-      if (loadedPage) {
-        loadedPage.cleanup();
-      }
+      renderTask?.cancel();
     };
-  }, [pdfDoc, currentPage, maxWidth]);
+  }, [pdfDoc, page, maxWidth]);
 
   if (error) {
     return (
@@ -138,20 +334,22 @@ export default function PdfCanvasReader({
   }
 
   const canvasFilter =
-    theme === 'sepia'
-      ? 'sepia(0.28) contrast(0.95)'
-      : theme === 'dark' || theme === 'amoled'
-        ? 'invert(0.88) hue-rotate(180deg)'
-        : 'none';
+    theme === 'dark'
+      ? 'invert(0.88) hue-rotate(180deg)'
+      : theme === 'amoled'
+        ? 'invert(0.96) hue-rotate(180deg)'
+        : theme === 'sepia'
+          ? 'sepia(0.28) brightness(0.98)'
+          : 'none';
 
   return (
-    <div className="relative flex flex-col items-center">
+    <div className="flex w-full flex-col items-center">
       {rendering && (
-        <div className="mb-3 text-[11px] opacity-60">Renderizando página {currentPage}...</div>
+        <div className="mb-3 text-[11px] opacity-60">Renderizando página...</div>
       )}
       <canvas
         ref={canvasRef}
-        className="rounded-lg shadow-xl transition-opacity duration-150"
+        className="max-w-full rounded-lg shadow-lg transition-opacity duration-150"
         style={{
           filter: canvasFilter,
           opacity: rendering ? 0.65 : 1,
