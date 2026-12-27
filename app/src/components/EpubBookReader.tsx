@@ -171,10 +171,20 @@ function parseInitialChapter(initialCfi?: string | null): number | null {
   return Math.max(0, Number.parseInt(m[1], 10));
 }
 
+const GENERIC_PART_RE =
+  /^(?:part|parte|section|sec|split|index[_\s-]*split|chapter|chap|cap|text|page|ch|c|p|file|xhtml|doc)[_\s-]*\d+$/i;
+
 function humanChapterLabel(path: string, idx: number): string {
   const base = (path.split('/').pop() ?? path).replace(/\.(xhtml|html|htm|xml)$/i, '');
   const clean = base.replace(/[_-]+/g, ' ').trim();
-  return clean ? `${idx + 1}. ${clean}` : `Capítulo ${idx + 1}`;
+  if (!clean || GENERIC_PART_RE.test(clean)) {
+    return `Seção ${idx + 1}`;
+  }
+  return clean;
+}
+
+function isGenericChapterLabel(label: string): boolean {
+  return /^(?:Seção\s+\d+|Capítulo\s+\d+|\d+\.\s*)/i.test(label.trim()) || GENERIC_PART_RE.test(label.trim());
 }
 
 function lookupEntry(idx: ZipIndex | null, targetPath: string): ZipEntry | null {
@@ -306,6 +316,8 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const [colSize, setColSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [subPage, setSubPage] = useState(0);
   const [totalSubPages, setTotalSubPages] = useState(1);
+  const [skipTransition, setSkipTransition] = useState(true);
+  const [pageReady, setPageReady] = useState(false);
 
   const PAGE_GAP = 32;
 
@@ -441,9 +453,20 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         ALLOW_UNKNOWN_PROTOCOLS: false,
       });
 
+      // Se o rótulo veio de um nome genérico de arquivo (ex.: part0009), tenta extrair
+      // o título real do primeiro cabeçalho (h1/h2/h3) do capítulo.
+      let resolvedTitle = chap.label;
+      if (isGenericChapterLabel(resolvedTitle)) {
+        const heading = body.querySelector('h1, h2, h3');
+        const headingText = heading?.textContent?.replace(/\s+/g, ' ').trim();
+        if (headingText && headingText.length >= 2 && headingText.length <= 80) {
+          resolvedTitle = headingText;
+        }
+      }
+
       const result: LoadedChapter = {
         chapter: chap,
-        title: chap.label,
+        title: resolvedTitle,
         html: cleanHtml,
         approxBytes: cleanHtml.length * 2,
       };
@@ -619,9 +642,14 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
                   item.mediaType === 'text/html' ||
                   /\.(xhtml|html|htm)$/i.test(item.href);
                 if (!isHtml) continue;
+                const directToc = tocLabels.get(item.href.toLowerCase());
+                const prevLabel = chapList.length > 0 ? chapList[chapList.length - 1].label : null;
+                const fallbackLabel = humanChapterLabel(item.href, chapList.length);
                 const label =
-                  tocLabels.get(item.href.toLowerCase()) ??
-                  humanChapterLabel(item.href, chapList.length);
+                  directToc ??
+                  (isGenericChapterLabel(fallbackLabel) && prevLabel && !isGenericChapterLabel(prevLabel)
+                    ? prevLabel
+                    : fallbackLabel);
                 chapList.push({
                   index: chapList.length,
                   path: item.href,
@@ -922,6 +950,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       const w = Math.floor(el.clientWidth);
       const h = Math.floor(el.clientHeight);
       if (w > 0 && h > 0) {
+        setSkipTransition(true);
         setColSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
       }
     };
@@ -940,25 +969,32 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     if (layoutMode !== 'paged' || loading || loadingChapter || colSize.width <= 0 || colSize.height <= 0) {
       return;
     }
+    setPageReady(false);
     const raf = window.requestAnimationFrame(() => {
       const article = pagedArticleRef.current;
       if (!article) return;
       const stride = colSize.width + PAGE_GAP;
       const pages = Math.max(1, Math.round((article.scrollWidth + PAGE_GAP) / stride));
       setTotalSubPages(pages);
+      setSkipTransition(true);
       if (pendingLastPageRef.current) {
         pendingLastPageRef.current = false;
         setSubPage(Math.max(0, pages - 1));
       } else {
         setSubPage((prev) => Math.min(prev, Math.max(0, pages - 1)));
       }
+      window.requestAnimationFrame(() => {
+        setPageReady(true);
+      });
     });
     return () => window.cancelAnimationFrame(raf);
   }, [layoutMode, loading, loadingChapter, renderedChapters, colSize.width, colSize.height, fontSize, lineHeight, fontFamily]);
 
-  // Reseta subpágina ao trocar de capítulo no modo paginado.
+  // Reseta subpágina ao trocar de capítulo no modo paginado (sem animar da página errada).
   useEffect(() => {
     if (layoutMode !== 'paged') return;
+    setSkipTransition(true);
+    setPageReady(false);
     if (!pendingLastPageRef.current) {
       setSubPage(0);
     }
@@ -972,16 +1008,22 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       }
       if (delta > 0) {
         if (subPage < totalSubPages - 1) {
+          setSkipTransition(false);
           setSubPage((p) => Math.min(totalSubPages - 1, p + 1));
         } else if (targetChapterRef.current < chapters.length - 1) {
           pendingLastPageRef.current = false;
+          setSkipTransition(true);
+          setPageReady(false);
           goToChapter(targetChapterRef.current + 1);
         }
       } else if (delta < 0) {
         if (subPage > 0) {
+          setSkipTransition(false);
           setSubPage((p) => Math.max(0, p - 1));
         } else if (targetChapterRef.current > 0) {
           pendingLastPageRef.current = true;
+          setSkipTransition(true);
+          setPageReady(false);
           goToChapter(targetChapterRef.current - 1);
         }
       }
@@ -1069,10 +1111,12 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const lastLoadedIndex =
     renderedChapters[renderedChapters.length - 1]?.chapter.index ?? chapterIndex;
   const hasMore = lastLoadedIndex < chapters.length - 1;
+  const currentLoaded = renderedChapters.find((r) => r.chapter.index === chapterIndex);
+  const rawTocTitle = chapters[chapterIndex]?.label ?? '';
   const activeTitle =
-    chapters[chapterIndex]?.label ??
-    renderedChapters.find((r) => r.chapter.index === chapterIndex)?.title ??
-    `Capítulo ${chapterIndex + 1}`;
+    (currentLoaded?.title && !isGenericChapterLabel(currentLoaded.title)
+      ? currentLoaded.title
+      : rawTocTitle || currentLoaded?.title) ?? `Capítulo ${chapterIndex + 1}`;
 
   return (
     <div
@@ -1215,8 +1259,11 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
                     columnFill: 'auto',
                     boxSizing: 'border-box',
                     overflow: 'visible',
+                    opacity: pageReady ? 1 : 0,
                     transform: `translateX(-${subPage * stride}px)`,
-                    transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    transition: skipTransition
+                      ? 'none'
+                      : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
                     willChange: 'transform',
                   }}
                   dangerouslySetInnerHTML={{ __html: item.html }}
