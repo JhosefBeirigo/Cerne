@@ -28,6 +28,11 @@ import {
   type SyncState,
   type ThemeId,
 } from '../lib/cerneApi';
+import {
+  classifyDocIntoChild,
+  getStackGroups,
+  type StackPresetId,
+} from '../lib/sidebarStacks';
 
 export type NavFilter =
   | { kind: 'all' }
@@ -37,6 +42,7 @@ export type NavFilter =
   | { kind: 'trash' }
   | { kind: 'folders' }
   | { kind: 'format'; format: DocFormat }
+  | { kind: 'stack'; groupId: string; childId?: string }
   | { kind: 'folder'; folderId: string };
 
 interface SidebarProps {
@@ -56,6 +62,7 @@ interface SidebarProps {
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
   onOpenSettings: () => void;
+  stacksPreset: StackPresetId;
 }
 
 interface FolderTreeNode {
@@ -142,6 +149,7 @@ export function Sidebar({
   theme,
   onChangeTheme,
   onOpenSettings,
+  stacksPreset,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -329,34 +337,8 @@ export function Sidebar({
   };
 
   const vaultTree = buildFolderTree(vaultFolders, documents);
-
-  const typeStacks: { label: string; format: DocFormat; count: number }[] = [
-    {
-      label: 'Livros',
-      format: 'EPUB',
-      count: publicDocs.filter((d) => d.format === 'EPUB').length,
-    },
-    {
-      label: 'PDF',
-      format: 'PDF',
-      count: publicDocs.filter((d) => d.format === 'PDF').length,
-    },
-    {
-      label: 'Planilhas',
-      format: 'XLSX',
-      count: publicDocs.filter((d) => ['XLSX', 'ODS', 'XLS'].includes(d.format)).length,
-    },
-    {
-      label: 'Documentos',
-      format: 'DOCX',
-      count: publicDocs.filter((d) => ['DOCX', 'ODT', 'HTML'].includes(d.format)).length,
-    },
-    {
-      label: 'Notas',
-      format: 'MD',
-      count: publicDocs.filter((d) => ['MD', 'TXT'].includes(d.format)).length,
-    },
-  ];
+  const stackGroups = getStackGroups(stacksPreset);
+  const folderNameById = new Map(folders.map((f) => [f.id, f.name]));
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-surface-border bg-surface-panel">
@@ -466,22 +448,82 @@ export function Sidebar({
             Pilhas
           </button>
           {stacksSectionOpen && (
-            <div className="ml-2.5 space-y-0.5 border-l border-surface-border/70 pl-1.5">
-              {typeStacks.map((stack) => (
-                <button
-                  key={stack.label}
-                  onClick={() => onSelectFilter({ kind: 'format', format: stack.format })}
-                  className={navBtn(
-                    activeFilter.kind === 'format' && activeFilter.format === stack.format,
-                  )}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                    <span className="truncate">{stack.label}</span>
-                  </span>
-                  <span className="text-[11px] tabular-nums text-ink-muted">{stack.count}</span>
-                </button>
-              ))}
+            <div className="space-y-0.5 pl-1">
+              {stackGroups.map((group) => {
+                const hasChildren = group.children.length > 0;
+                const stackKey = `stack:${group.id}`;
+                const isExpanded = expandedKeys[stackKey] ?? true;
+                const groupDocs = publicDocs.filter((d) => group.formats.includes(d.format));
+                const groupActive =
+                  activeFilter.kind === 'stack' &&
+                  activeFilter.groupId === group.id &&
+                  !activeFilter.childId;
+
+                return (
+                  <div key={group.id}>
+                    <div className="flex items-center gap-0.5">
+                      {hasChildren ? (
+                        <button
+                          onClick={() => toggleNode(stackKey)}
+                          className="shrink-0 rounded p-0.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+                          aria-label={isExpanded ? `Recolher ${group.label}` : `Expandir ${group.label}`}
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="h-3 w-3" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3" />
+                          )}
+                        </button>
+                      ) : (
+                        <span className="w-4 shrink-0" />
+                      )}
+                      <button
+                        onClick={() => onSelectFilter({ kind: 'stack', groupId: group.id })}
+                        className={`${navBtn(groupActive)} min-w-0 flex-1 px-1.5`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-medium">{group.label}</span>
+                        </span>
+                        <span className="text-[11px] tabular-nums text-ink-muted">
+                          {groupDocs.length}
+                        </span>
+                      </button>
+                    </div>
+
+                    {hasChildren && isExpanded && (
+                      <div className="ml-4 mt-0.5 space-y-0.5 border-l border-surface-border/70 pl-1.5">
+                        {group.children.map((child) => {
+                          const childCount = groupDocs.filter(
+                            (d) => classifyDocIntoChild(d, group, folderNameById) === child.id,
+                          ).length;
+                          const childActive =
+                            activeFilter.kind === 'stack' &&
+                            activeFilter.groupId === group.id &&
+                            activeFilter.childId === child.id;
+                          return (
+                            <button
+                              key={child.id}
+                              onClick={() =>
+                                onSelectFilter({
+                                  kind: 'stack',
+                                  groupId: group.id,
+                                  childId: child.id,
+                                })
+                              }
+                              className={`${navBtn(childActive)} py-1 text-[12px]`}
+                            >
+                              <span className="truncate">{child.label}</span>
+                              <span className="text-[10px] tabular-nums text-ink-muted">
+                                {childCount}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

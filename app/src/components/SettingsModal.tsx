@@ -22,6 +22,7 @@ import {
 } from '../lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
+import { STACK_PRESET_OPTIONS, type StackPresetId } from '../lib/sidebarStacks';
 
 interface GDriveStatusDto {
   connected: boolean;
@@ -41,6 +42,8 @@ export interface AppSettings {
   ocrEnabled: boolean;
   uiFontFamily: string;
   uiFontSize: number;
+  stacksPreset: StackPresetId;
+  onboardingDone: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -53,6 +56,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   ocrEnabled: false,
   uiFontFamily: 'noto-sans',
   uiFontSize: 16,
+  stacksPreset: 'detailed',
+  onboardingDone: false,
 };
 
 type SettingsTab = 'appearance' | 'sync' | 'indexing' | 'vault' | 'about';
@@ -97,6 +102,7 @@ interface SettingsModalProps {
   onToggleVault: () => void;
   onOpenVaultSetup: () => void;
   onLibraryChanged?: () => void;
+  onOpenOnboarding?: () => void;
 }
 
 export function SettingsModal({
@@ -113,6 +119,7 @@ export function SettingsModal({
   onToggleVault,
   onOpenVaultSetup,
   onLibraryChanged,
+  onOpenOnboarding,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [driveStatus, setDriveStatus] = useState<GDriveStatusDto | null>(null);
@@ -513,6 +520,48 @@ export function SettingsModal({
                         </div>
                       </div>
                     ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2 border-t border-surface-border pt-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      Estrutura das Pilhas (barra lateral)
+                    </div>
+                    {onOpenOnboarding && (
+                      <button
+                        onClick={() => {
+                          onClose();
+                          onOpenOnboarding();
+                        }}
+                        className="text-[11px] font-medium text-accent hover:underline"
+                      >
+                        Refazer assistente inicial
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    {STACK_PRESET_OPTIONS.map((opt) => {
+                      const active = (settings.stacksPreset ?? 'detailed') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() =>
+                            onUpdateSettings({ ...settings, stacksPreset: opt.id })
+                          }
+                          className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                            active
+                              ? 'border-accent bg-accent-soft/60 text-accent'
+                              : 'border-surface-border bg-surface-bg text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold">{opt.label}</div>
+                          <div className="mt-0.5 line-clamp-2 text-[10px] opacity-80">
+                            {opt.description}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </>

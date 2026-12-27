@@ -1,0 +1,253 @@
+/** Assistente de configuração inicial (exibido na primeira vez que o usuário abre o Cerne). */
+
+import { Check, ChevronDown, Folder, Sparkles } from 'lucide-react';
+import { useState } from 'react';
+import { THEMES, type ThemeId } from '../lib/cerneApi';
+import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
+import {
+  STACK_PRESET_OPTIONS,
+  getStackGroups,
+  type StackPresetId,
+} from '../lib/sidebarStacks';
+
+interface OnboardingModalProps {
+  open: boolean;
+  theme: ThemeId;
+  uiFontFamily: string;
+  uiFontSize: number;
+  stacksPreset: StackPresetId;
+  onChangeTheme: (theme: ThemeId) => void;
+  onChangeTypography: (fontId: string, fontSize: number) => void;
+  onChangeStacksPreset: (preset: StackPresetId) => void;
+  onComplete: () => void;
+}
+
+export function OnboardingModal({
+  open,
+  theme,
+  uiFontFamily,
+  uiFontSize,
+  stacksPreset,
+  onChangeTheme,
+  onChangeTypography,
+  onChangeStacksPreset,
+  onComplete,
+}: OnboardingModalProps) {
+  const [step, setStep] = useState<0 | 1>(0);
+  if (!open) return null;
+
+  const currentFontId = normalizeReaderFontId(uiFontFamily);
+  const currentSize = Math.min(24, Math.max(12, Number.isFinite(uiFontSize) ? uiFontSize : 16));
+  const previewGroups = getStackGroups(stacksPreset);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-surface-border bg-surface-card shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-surface-border px-6 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-sm font-bold text-accent-ink">
+              C
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-ink-primary">Bem-vindo ao Cerne</h2>
+              <p className="text-[11px] text-ink-muted">
+                Passo {step + 1} de 2 · Você pode alterar tudo depois em Configurações
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onComplete}
+            className="rounded-lg px-2.5 py-1 text-xs text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+          >
+            Pular
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          {step === 0 ? (
+            <>
+              <div>
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  1. Escolha o tema
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {THEMES.map((t) => {
+                    const active = theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() => onChangeTheme(t.id)}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs transition ${
+                          active
+                            ? 'border-accent bg-accent-soft font-medium text-accent'
+                            : 'border-surface-border bg-surface-bg text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                            style={{ backgroundColor: t.swatch }}
+                          />
+                          <span className="truncate">{t.label}</span>
+                        </span>
+                        {active && <Check className="h-3 w-3 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 border-t border-surface-border pt-4 sm:grid-cols-2">
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    2. Fonte da interface
+                  </div>
+                  <select
+                    value={currentFontId}
+                    onChange={(e) => onChangeTypography(e.target.value, currentSize)}
+                    className="w-full rounded-lg border border-surface-border bg-surface-bg px-3 py-2 text-xs text-ink-primary outline-none"
+                  >
+                    {READER_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label} ({f.category})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    <span>3. Tamanho da interface</span>
+                    <span className="tabular-nums text-accent">{currentSize}px</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => onChangeTypography(currentFontId, currentSize - 1)}
+                      className="rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-surface-hover"
+                    >
+                      A-
+                    </button>
+                    <input
+                      type="range"
+                      min={12}
+                      max={24}
+                      step={1}
+                      value={currentSize}
+                      onChange={(e) => onChangeTypography(currentFontId, Number(e.target.value))}
+                      className="flex-1 accent-[var(--accent)]"
+                    />
+                    <button
+                      onClick={() => onChangeTypography(currentFontId, currentSize + 1)}
+                      className="rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:bg-surface-hover"
+                    >
+                      A+
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className="rounded-xl border border-surface-border bg-surface-bg p-3.5 text-ink-secondary"
+                style={{ fontFamily: getReaderFontCss(currentFontId) }}
+              >
+                <div className="text-[11px] font-semibold text-ink-primary">Prévia da interface</div>
+                <p className="mt-1 text-xs leading-relaxed">
+                  Sua biblioteca pessoal offline-first, com busca instantânea, Cofre cifrado e
+                  leitura confortável.
+                </p>
+              </div>
+            </>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                  Estrutura das Pilhas na barra lateral
+                </div>
+                {STACK_PRESET_OPTIONS.map((opt) => {
+                  const active = stacksPreset === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => onChangeStacksPreset(opt.id)}
+                      className={`flex w-full items-start justify-between gap-2 rounded-xl border p-3 text-left transition ${
+                        active
+                          ? 'border-accent bg-accent-soft/70 text-accent'
+                          : 'border-surface-border bg-surface-bg text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-semibold">{opt.label}</div>
+                        <div className="mt-0.5 text-[11px] leading-snug opacity-85">
+                          {opt.description}
+                        </div>
+                      </div>
+                      {active && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Prévia ao vivo da barra lateral */}
+              <div className="rounded-xl border border-surface-border bg-surface-panel p-3.5">
+                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
+                  <Sparkles className="h-3 w-3 text-accent" />
+                  Prévia das Pilhas
+                </div>
+                <div className="space-y-1 text-xs text-ink-secondary">
+                  {previewGroups.map((g) => (
+                    <div key={g.id}>
+                      <div className="flex items-center gap-1.5 font-medium text-ink-primary">
+                        {g.children.length > 0 ? (
+                          <ChevronDown className="h-3 w-3 text-ink-muted" />
+                        ) : (
+                          <span className="w-3" />
+                        )}
+                        <Folder className="h-3.5 w-3.5 opacity-75" />
+                        <span>{g.label}</span>
+                      </div>
+                      {g.children.length > 0 && (
+                        <div className="ml-4 mt-0.5 space-y-0.5 border-l border-surface-border/70 pl-2 text-[11px] text-ink-muted">
+                          {g.children.map((c) => (
+                            <div key={c.id}>{c.label}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between border-t border-surface-border bg-surface-panel/60 px-6 py-3.5">
+          <button
+            onClick={() => (step === 1 ? setStep(0) : onComplete())}
+            className="rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+          >
+            {step === 1 ? 'Voltar' : 'Configurar depois'}
+          </button>
+
+          {step === 0 ? (
+            <button
+              onClick={() => setStep(1)}
+              className="rounded-lg bg-accent px-4 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
+            >
+              Próximo
+            </button>
+          ) : (
+            <button
+              onClick={onComplete}
+              className="rounded-lg bg-accent px-4 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
+            >
+              Começar a usar
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

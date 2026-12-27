@@ -48,6 +48,8 @@ import { invokeCommand, isTauriRuntime, listenEvent } from './lib/tauriBridge';
 import { getReaderFontCss, normalizeReaderFontId } from './lib/readerFonts';
 import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
 import { setCachedCover } from './lib/coverCache';
+import { getStackGroups, matchesStackFilter } from './lib/sidebarStacks';
+import { OnboardingModal } from './components/OnboardingModal';
 
 type SortBy = 'recent' | 'title' | 'progress';
 
@@ -140,6 +142,16 @@ function parseSettings(raw: string | null): AppSettings {
             typeof parsed.uiFontSize === 'number' && Number.isFinite(parsed.uiFontSize)
               ? Math.min(24, Math.max(12, parsed.uiFontSize))
               : DEFAULT_SETTINGS.uiFontSize,
+          stacksPreset:
+            parsed.stacksPreset === 'minimal' ||
+            parsed.stacksPreset === 'reading' ||
+            parsed.stacksPreset === 'detailed'
+              ? parsed.stacksPreset
+              : DEFAULT_SETTINGS.stacksPreset,
+          onboardingDone:
+            typeof parsed.onboardingDone === 'boolean'
+              ? parsed.onboardingDone
+              : DEFAULT_SETTINGS.onboardingDone,
         };
       }
     }
@@ -191,6 +203,7 @@ export function App() {
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [autoOrgOpen, setAutoOrgOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [continueOpen, setContinueOpen] = useState(true);
   const [fileDropActive, setFileDropActive] = useState(false);
@@ -394,6 +407,13 @@ export function App() {
     }
   }, [theme, settingsHydrated]);
 
+  // Exibe o assistente de configuração inicial na primeira execução do aplicativo.
+  useEffect(() => {
+    if (settingsHydrated && !settings.onboardingDone) {
+      setOnboardingOpen(true);
+    }
+  }, [settingsHydrated, settings.onboardingDone]);
+
   // Aplica fonte e escala global da interface ao vivo (`rem` raiz + variável CSS `--font-ui`).
   useEffect(() => {
     const uiFontId = normalizeReaderFontId(settings.uiFontFamily ?? 'noto-sans');
@@ -468,6 +488,18 @@ export function App() {
         if (activeFilter.kind === 'favorites' && !doc.favorite) return false;
         if (activeFilter.kind === 'conflicts' && !doc.conflict) return false;
         if (activeFilter.kind === 'folder' && doc.folder !== activeFilter.folderId) return false;
+        if (
+          activeFilter.kind === 'stack' &&
+          !matchesStackFilter(
+            doc,
+            settings.stacksPreset ?? 'detailed',
+            folders,
+            activeFilter.groupId,
+            activeFilter.childId,
+          )
+        ) {
+          return false;
+        }
         if (activeFilter.kind === 'format') {
           if (doc.zone !== 'public') return false;
           if (activeFilter.format === 'XLSX') {
@@ -501,7 +533,17 @@ export function App() {
       return [...list].sort((a, b) => b.readingPercent - a.readingPercent);
     }
     return list;
-  }, [documents, activeFilter, formatFilter, sortBy, searchQuery, vaultUnlocked, ftsMatchIds]);
+  }, [
+    documents,
+    activeFilter,
+    formatFilter,
+    sortBy,
+    searchQuery,
+    vaultUnlocked,
+    ftsMatchIds,
+    folders,
+    settings.stacksPreset,
+  ]);
 
   const selectedDoc = useMemo(
     () => filteredDocuments.find((d) => d.id === selectedId) ?? null,
@@ -530,10 +572,19 @@ export function App() {
         return 'Lixeira (90 dias)';
       case 'format':
         return activeFilter.format;
+      case 'stack': {
+        const g = getStackGroups(settings.stacksPreset ?? 'detailed').find(
+          (item) => item.id === activeFilter.groupId,
+        );
+        if (!g) return 'Pilhas';
+        if (!activeFilter.childId) return g.label;
+        const c = g.children.find((item) => item.id === activeFilter.childId);
+        return c ? `${g.label} / ${c.label}` : g.label;
+      }
       case 'folder':
         return folders.find((f) => f.id === activeFilter.folderId)?.name ?? 'Pasta';
     }
-  }, [activeFilter, folders]);
+  }, [activeFilter, folders, settings.stacksPreset]);
 
   const hydrateVault = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -1579,6 +1630,7 @@ export function App() {
         theme={theme}
         onChangeTheme={setTheme}
         onOpenSettings={() => setSettingsOpen(true)}
+        stacksPreset={settings.stacksPreset ?? 'detailed'}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -1943,6 +1995,29 @@ export function App() {
         onResolve={handleResolveConflict}
       />
 
+      <OnboardingModal
+        open={onboardingOpen}
+        theme={theme}
+        uiFontFamily={settings.uiFontFamily ?? 'noto-sans'}
+        uiFontSize={settings.uiFontSize ?? 16}
+        stacksPreset={settings.stacksPreset ?? 'detailed'}
+        onChangeTheme={setTheme}
+        onChangeTypography={(fontId, fontSize) =>
+          setSettings((prev) => ({
+            ...prev,
+            uiFontFamily: fontId,
+            uiFontSize: Math.min(24, Math.max(12, fontSize)),
+          }))
+        }
+        onChangeStacksPreset={(preset) =>
+          setSettings((prev) => ({ ...prev, stacksPreset: preset }))
+        }
+        onComplete={() => {
+          setSettings((prev) => ({ ...prev, onboardingDone: true }));
+          setOnboardingOpen(false);
+        }}
+      />
+
       <CommandPalette
         open={paletteOpen}
         documents={documents.filter((d) => !d.deletedAt)}
@@ -1995,6 +2070,7 @@ export function App() {
           }
         }}
         onOpenVaultSetup={() => setVaultSetupOpen(true)}
+        onOpenOnboarding={() => setOnboardingOpen(true)}
         onLibraryChanged={() => {
           if (!isTauriRuntime()) return;
           void invokeCommand<BackendLibrarySnapshot>('list_library')
