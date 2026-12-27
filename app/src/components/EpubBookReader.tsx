@@ -5,6 +5,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 export interface EpubBookHandle {
   prev: () => void;
   next: () => void;
+  goToChapter: (index: number) => void;
   goToPercent: (percent: number) => void;
 }
 
@@ -56,7 +57,7 @@ const MAX_IMAGES_PER_CHAPTER = 24;
 const MAX_DATA_URI_LEN = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES = 12 * 1024 * 1024; // 12 MiB (teto por bytes, não só por contagem)
 const MAX_CACHE_ENTRIES = 24;
-const MAX_DOM_CHAPTERS = 6; // janela deslizante no modo scroll (evita crescimento ilimitado do DOM)
+const MAX_ZIP_ENTRIES = 10_000; // proteção contra ZIP com excesso de entradas
 
 async function readEntryStringBounded(entry: ZipEntry): Promise<string> {
   const hint = entry._data?.uncompressedSize;
@@ -251,6 +252,8 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const cacheBytesRef = useRef(0);
   const renderedChaptersRef = useRef<LoadedChapter[]>([]);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const activeChapterRef = useRef(0);
 
   const [chapters, setChapters] = useState<EpubChapter[]>([]);
   const [chapterIndex, setChapterIndex] = useState(0);
@@ -272,7 +275,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     }
     cache.set(loaded.chapter.index, loaded);
     cacheBytesRef.current += loaded.approxBytes;
-    while (cache.size > MAX_CACHE_ENTRIES || (cache.size > 2 && cacheBytesRef.current > MAX_CACHE_BYTES)) {
+    while (cache.size > MAX_CACHE_ENTRIES || (cache.size > 1 && cacheBytesRef.current > MAX_CACHE_BYTES)) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = cache.get(oldestKey);
@@ -441,9 +444,14 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         if (cancelled || renderTokenRef.current !== myToken) return;
 
         const files = loaded.files as unknown as Record<string, ZipEntry>;
+        const fileKeys = Object.keys(files);
+        if (fileKeys.length > MAX_ZIP_ENTRIES) {
+          throw new Error('EPUB excede o limite máximo de entradas suportadas');
+        }
         const byLower = new Map<string, ZipEntry>();
         const byTail = new Map<string, ZipEntry | null>();
-        for (const [k, v] of Object.entries(files)) {
+        for (const k of fileKeys) {
+          const v = files[k];
           if (v.dir) continue;
           const norm = k.replace(/\\/g, '/').toLowerCase();
           byLower.set(norm, v);
@@ -603,6 +611,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
         setChapters(chapList);
         setChapterIndex(startIdx);
+        activeChapterRef.current = startIdx;
         setRenderedChapters([firstLoaded]);
         reportProgress(startIdx, chapList.length);
         setLoading(false);
@@ -658,6 +667,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           .then((loaded) => {
             if (renderTokenRef.current !== myToken) return;
             setChapterIndex(clamped);
+            activeChapterRef.current = clamped;
             setRenderedChapters([loaded]);
             setLoadingChapter(false);
             reportProgress(clamped, chapters.length);
@@ -697,9 +707,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         if (renderTokenRef.current !== myToken) return;
         setRenderedChapters((prev) => {
           if (prev.some((p) => p.chapter.index === nextIdx)) return prev;
-          const next = [...prev, loaded];
-          // Janela deslizante: limita capítulos simultâneos no DOM para manter RAM baixa no WebKitGTK.
-          return next.length > MAX_DOM_CHAPTERS ? next.slice(next.length - MAX_DOM_CHAPTERS) : next;
+          // Mantém capítulos anteriores no DOM durante a rolagem para não causar pulo de scroll
+          // nem impedir o usuário de voltar rolando; a lista é limpa ao pular pelo sumário/slider.
+          return [...prev, loaded];
         });
       })
       .finally(() => {
@@ -735,11 +745,46 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     }
   }, [layoutMode, renderedChapters, chapterIndex]);
 
+  // Rastreia qual capítulo está realmente visível no modo rolagem e atualiza título/progresso/CFI.
+  useEffect(() => {
+    if (layoutMode !== 'scroll' || loading || loadingChapter || chapters.length === 0) return;
+    const root = rootRef.current;
+    if (!root || typeof IntersectionObserver === 'undefined') return;
+    const sections = Array.from(root.querySelectorAll<HTMLElement>('section[data-chap-idx]'));
+    if (sections.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestIdx: number | null = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const raw = entry.target.getAttribute('data-chap-idx');
+          if (raw === null) continue;
+          const idx = Number.parseInt(raw, 10);
+          if (Number.isFinite(idx) && entry.intersectionRatio >= bestRatio) {
+            bestRatio = entry.intersectionRatio;
+            bestIdx = idx;
+          }
+        }
+        if (bestIdx !== null && bestIdx !== activeChapterRef.current) {
+          activeChapterRef.current = bestIdx;
+          setChapterIndex(bestIdx);
+          reportProgress(bestIdx, chapters.length);
+        }
+      },
+      { threshold: [0.15, 0.45] },
+    );
+    for (const s of sections) observer.observe(s);
+    return () => observer.disconnect();
+  }, [layoutMode, loading, loadingChapter, renderedChapters.length, chapters.length, reportProgress]);
+
   useImperativeHandle(
     ref,
     () => ({
       prev: () => goToChapter(chapterIndex - 1),
       next: () => goToChapter(chapterIndex + 1),
+      goToChapter: (index: number) => goToChapter(index),
       goToPercent: (percent: number) => {
         if (chapters.length === 0) return;
         const target = Math.round(
@@ -762,9 +807,22 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         e.preventDefault();
         if (!href) return;
         if (href.startsWith('#')) {
-          const anchorId = href.slice(1);
+          const rawId = href.slice(1);
+          let anchorId = rawId;
+          try {
+            anchorId = decodeURIComponent(rawId);
+          } catch {
+            // mantém rawId
+          }
           if (anchorId) {
-            const targetEl = document.getElementById(anchorId);
+            const scope = e.currentTarget;
+            const escaped =
+              typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                ? CSS.escape(anchorId)
+                : anchorId.replace(/"/g, '\\"');
+            const targetEl =
+              scope.querySelector<HTMLElement>(`[id="${escaped}"], [name="${escaped}"]`) ??
+              document.getElementById(anchorId);
             targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
           return;
@@ -803,7 +861,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     `Capítulo ${chapterIndex + 1}`;
 
   return (
-    <div className="mx-auto w-full" style={{ maxWidth }}>
+    <div ref={rootRef} className="mx-auto w-full" style={{ maxWidth }}>
       {/* Barra compacta do capítulo + sumário */}
       <div className="mb-6 flex items-center justify-between gap-2 border-b border-current/10 pb-2 text-xs opacity-85">
         <button
@@ -860,7 +918,11 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       ) : (
         <div className="space-y-12">
           {renderedChapters.map((item, pos) => (
-            <section key={item.chapter.index} className="cerne-slide-up">
+            <section
+              key={item.chapter.index}
+              data-chap-idx={item.chapter.index}
+              className="cerne-slide-up"
+            >
               {pos > 0 && (
                 <div className="mb-6 flex items-center gap-3 text-[11px] uppercase tracking-wider opacity-45">
                   <div className="h-px flex-1 bg-current/20" />

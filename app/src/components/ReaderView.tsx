@@ -295,6 +295,9 @@ export function ReaderView({
     () => !(document.format === 'EPUB' && isTauriRuntime() && document.zone === 'public'),
   );
   const cfiTimerRef = useRef<number | null>(null);
+  const pendingCfiRef = useRef<{ docId: string; cfi: string } | null>(null);
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
 
   useEffect(() => {
     setInitialCfi(undefined);
@@ -322,6 +325,14 @@ export function ReaderView({
         window.clearTimeout(cfiTimerRef.current);
         cfiTimerRef.current = null;
       }
+      if (pendingCfiRef.current && isTauriRuntime()) {
+        const pending = pendingCfiRef.current;
+        pendingCfiRef.current = null;
+        void invokeCommand('set_setting', {
+          key: `reader.cfi.${pending.docId}`,
+          value: pending.cfi,
+        }).catch(() => {});
+      }
     };
   }, [document.id, document.format, document.zone]);
 
@@ -331,12 +342,17 @@ export function ReaderView({
       setEpubTotalPages(total);
       onUpdateProgress(document.id, percent, page, total);
       if (cfi && isTauriRuntime() && document.zone === 'public') {
+        pendingCfiRef.current = { docId: document.id, cfi };
         if (cfiTimerRef.current !== null) window.clearTimeout(cfiTimerRef.current);
         cfiTimerRef.current = window.setTimeout(() => {
-          void invokeCommand('set_setting', {
-            key: `reader.cfi.${document.id}`,
-            value: cfi,
-          }).catch(() => {});
+          const pending = pendingCfiRef.current;
+          pendingCfiRef.current = null;
+          if (pending) {
+            void invokeCommand('set_setting', {
+              key: `reader.cfi.${pending.docId}`,
+              value: pending.cfi,
+            }).catch(() => {});
+          }
           cfiTimerRef.current = null;
         }, 400);
       }
@@ -345,11 +361,12 @@ export function ReaderView({
   );
 
   const handleToggleChrome = useCallback(() => {
-    setSettingsOpen((open) => {
-      if (open) return false;
-      setChromeVisible((v) => !v);
-      return false;
-    });
+    // Evita side-effect dentro de state updater (seguro no React 18 StrictMode).
+    if (settingsOpenRef.current) {
+      setSettingsOpen(false);
+      return;
+    }
+    setChromeVisible((v) => !v);
   }, []);
 
   // Auto-save local para notas Markdown/TXT (só dispara quando draft diverge do conteúdo salvo).
@@ -383,8 +400,11 @@ export function ReaderView({
           onClose();
         }
       } else if (e.key === 'ArrowRight' && !isEditable) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
+        if (window.getSelection()?.toString()) return;
         if (document.format === 'EPUB' && binaryData && epubRef.current) {
           epubRef.current.next();
           return;
@@ -393,8 +413,11 @@ export function ReaderView({
         setCurrentPage(clamped);
         onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
       } else if (e.key === 'ArrowLeft' && !isEditable) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        const el = e.target as HTMLElement | null;
+        const tag = el?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
+        if (window.getSelection()?.toString()) return;
         if (document.format === 'EPUB' && binaryData && epubRef.current) {
           epubRef.current.prev();
           return;
@@ -412,7 +435,6 @@ export function ReaderView({
     fullContent,
     binaryData,
     document.format,
-    document.excerpt,
     document.id,
     settingsOpen,
     isEditable,
@@ -448,9 +470,7 @@ export function ReaderView({
   const goToPage = (next: number) => {
     const clamped = Math.max(1, Math.min(totalPages, next));
     if (document.format === 'EPUB' && binaryData && epubRef.current) {
-      if (totalPages <= 1) return;
-      const pct = Math.round(((clamped - 1) / (totalPages - 1)) * 100);
-      epubRef.current.goToPercent(pct);
+      epubRef.current.goToChapter(clamped - 1);
       return;
     }
     setCurrentPage(clamped);
