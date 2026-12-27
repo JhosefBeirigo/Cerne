@@ -2,9 +2,12 @@ import {
   AlertTriangle,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   CloudOff,
   Folder,
+  FolderOpen,
   FolderPlus,
   Lock,
   Palette,
@@ -54,6 +57,73 @@ interface SidebarProps {
   onOpenSettings: () => void;
 }
 
+interface FolderTreeNode {
+  key: string;
+  label: string;
+  folder?: FolderItem;
+  children: FolderTreeNode[];
+  directCount: number;
+  totalCount: number;
+}
+
+function buildFolderTree(
+  zoneFolders: FolderItem[],
+  documents: LibraryDocument[],
+): FolderTreeNode[] {
+  const roots: FolderTreeNode[] = [];
+  const nodeMap = new Map<string, FolderTreeNode>();
+
+  const sorted = [...zoneFolders].sort((a, b) =>
+    a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }),
+  );
+
+  for (const folder of sorted) {
+    const directCount = documents.filter((d) => d.folder === folder.id && !d.deletedAt).length;
+    const parts = folder.name
+      .split('/')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    const segments = parts.length > 0 ? parts : [folder.name];
+
+    let parentList = roots;
+    let pathKey = '';
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      pathKey = pathKey ? `${pathKey}/${seg}` : seg;
+      const normKey = pathKey.toLowerCase();
+      let node = nodeMap.get(normKey);
+      if (!node) {
+        node = {
+          key: normKey,
+          label: seg,
+          children: [],
+          directCount: 0,
+          totalCount: 0,
+        };
+        nodeMap.set(normKey, node);
+        parentList.push(node);
+      }
+      if (i === segments.length - 1) {
+        node.folder = folder;
+        node.directCount += directCount;
+      }
+      parentList = node.children;
+    }
+  }
+
+  const computeTotals = (nodes: FolderTreeNode[]): number => {
+    let sum = 0;
+    for (const n of nodes) {
+      const childSum = computeTotals(n.children);
+      n.totalCount = n.directCount + childSum;
+      sum += n.totalCount;
+    }
+    return sum;
+  };
+  computeTotals(roots);
+  return roots;
+}
+
 export function Sidebar({
   folders,
   documents,
@@ -76,6 +146,12 @@ export function Sidebar({
   const [editingName, setEditingName] = useState('');
   const [themeOpen, setThemeOpen] = useState(false);
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [foldersSectionOpen, setFoldersSectionOpen] = useState(true);
+
+  const toggleNode = (key: string) => {
+    setExpandedKeys((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
+  };
 
   const publicDocs = documents.filter((d) => d.zone === 'public' && !d.deletedAt);
   const trashedCount = documents.filter(
@@ -106,98 +182,153 @@ export function Sidebar({
     setEditingId(null);
   };
 
-  const renderFolderRow = (folder: FolderItem, isVault: boolean) => {
-    const count = documents.filter((d) => d.folder === folder.id && !d.deletedAt).length;
-    if (editingId === folder.id) {
-      return (
-        <div key={folder.id} className="flex items-center gap-1 px-1 py-0.5">
-          <input
-            autoFocus
-            value={editingName}
-            onChange={(e) => setEditingName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') commitRename(folder.id);
-              if (e.key === 'Escape') setEditingId(null);
-            }}
-            className="min-w-0 flex-1 rounded border border-accent bg-surface-bg px-2 py-1 text-xs text-ink-primary outline-none"
-          />
-          <button
-            onClick={() => commitRename(folder.id)}
-            className="rounded p-1 text-accent hover:bg-accent-soft"
-          >
-            <Check className="h-3 w-3" />
-          </button>
-          <button
-            onClick={() => setEditingId(null)}
-            className="rounded p-1 text-ink-muted hover:bg-surface-hover"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      );
-    }
+  const renderFolderTree = (nodes: FolderTreeNode[], isVault: boolean, depth = 0) => {
+    return nodes.map((node) => {
+      const hasChildren = node.children.length > 0;
+      const isExpanded = expandedKeys[node.key] ?? true;
+      const folder = node.folder;
+      const isSelectedNode =
+        folder !== undefined && isSelected({ kind: 'folder', folderId: folder.id });
 
-    const isDragOver = dragOverFolderId === folder.id;
-    return (
-      <div
-        key={folder.id}
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('application/x-cerne-doc')) {
-            e.preventDefault();
-            setDragOverFolderId(folder.id);
-          }
-        }}
-        onDragLeave={() => {
-          if (dragOverFolderId === folder.id) setDragOverFolderId(null);
-        }}
-        onDrop={(e) => {
-          const docId = e.dataTransfer.getData('application/x-cerne-doc');
-          setDragOverFolderId(null);
-          if (docId) {
-            e.preventDefault();
-            onDropDocumentOnFolder(docId, folder.id);
-          }
-        }}
-        className={`group flex items-center gap-0.5 rounded-lg transition ${
-          isDragOver ? 'ring-2 ring-accent bg-accent-soft/50' : ''
-        }`}
-      >
-        <button
-          className={`${navBtn(isSelected({ kind: 'folder', folderId: folder.id }))} min-w-0 flex-1`}
-          onClick={() => onSelectFilter({ kind: 'folder', folderId: folder.id })}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Folder className={`h-3.5 w-3.5 shrink-0 ${isVault ? 'text-vault' : 'opacity-70'}`} />
-            <span className="truncate">{folder.name}</span>
-          </span>
-          <span className="text-[11px] text-ink-muted group-hover:hidden">{count}</span>
-        </button>
-        <div className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex">
-          <button
-            onClick={() => {
-              setEditingId(folder.id);
-              setEditingName(folder.name);
-            }}
-            className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
-            title="Renomear"
-          >
-            <Pencil className="h-3 w-3" />
-          </button>
-          <button
-            onClick={() => {
-              if (window.confirm(`Excluir a pasta "${folder.name}"?`)) {
-                onDeleteFolder(folder.id);
+      if (folder && editingId === folder.id) {
+        return (
+          <div key={folder.id} className="flex items-center gap-1 px-1 py-0.5">
+            <input
+              autoFocus
+              value={editingName}
+              onChange={(e) => setEditingName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitRename(folder.id);
+                if (e.key === 'Escape') setEditingId(null);
+              }}
+              className="min-w-0 flex-1 rounded border border-accent bg-surface-bg px-2 py-1 text-xs text-ink-primary outline-none"
+            />
+            <button
+              onClick={() => commitRename(folder.id)}
+              className="rounded p-1 text-accent hover:bg-accent-soft"
+            >
+              <Check className="h-3 w-3" />
+            </button>
+            <button
+              onClick={() => setEditingId(null)}
+              className="rounded p-1 text-ink-muted hover:bg-surface-hover"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        );
+      }
+
+      const isDragOver = folder !== undefined && dragOverFolderId === folder.id;
+      const rowKey = folder?.id ?? `group-${node.key}`;
+
+      return (
+        <div key={rowKey}>
+          <div
+            onDragOver={(e) => {
+              if (folder && e.dataTransfer.types.includes('application/x-cerne-doc')) {
+                e.preventDefault();
+                setDragOverFolderId(folder.id);
               }
             }}
-            className="rounded p-1 text-ink-muted hover:bg-warn-soft hover:text-warn"
-            title="Excluir"
+            onDragLeave={() => {
+              if (folder && dragOverFolderId === folder.id) setDragOverFolderId(null);
+            }}
+            onDrop={(e) => {
+              if (!folder) return;
+              const docId = e.dataTransfer.getData('application/x-cerne-doc');
+              setDragOverFolderId(null);
+              if (docId) {
+                e.preventDefault();
+                onDropDocumentOnFolder(docId, folder.id);
+              }
+            }}
+            className={`group flex items-center gap-0.5 rounded-lg transition ${
+              isDragOver ? 'bg-accent-soft/50 ring-2 ring-accent' : ''
+            }`}
           >
-            <Trash2 className="h-3 w-3" />
-          </button>
+            {hasChildren ? (
+              <button
+                onClick={() => toggleNode(node.key)}
+                className="shrink-0 rounded p-0.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+                aria-label={isExpanded ? 'Recolher subpastas' : 'Expandir subpastas'}
+              >
+                {isExpanded ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+              </button>
+            ) : (
+              <span className="w-4 shrink-0" />
+            )}
+
+            <button
+              className={`${navBtn(isSelectedNode)} min-w-0 flex-1 px-1.5`}
+              onClick={() => {
+                if (folder) {
+                  onSelectFilter({ kind: 'folder', folderId: folder.id });
+                } else if (hasChildren) {
+                  toggleNode(node.key);
+                }
+              }}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isExpanded && hasChildren ? (
+                  <FolderOpen
+                    className={`h-3.5 w-3.5 shrink-0 ${isVault ? 'text-vault' : 'opacity-80'}`}
+                  />
+                ) : (
+                  <Folder
+                    className={`h-3.5 w-3.5 shrink-0 ${isVault ? 'text-vault' : 'opacity-70'}`}
+                  />
+                )}
+                <span className="truncate">{node.label}</span>
+              </span>
+              <span className="text-[11px] tabular-nums text-ink-muted group-hover:hidden">
+                {node.totalCount}
+              </span>
+            </button>
+
+            {folder && (
+              <div className="hidden shrink-0 items-center group-focus-within:flex group-hover:flex">
+                <button
+                  onClick={() => {
+                    setEditingId(folder.id);
+                    setEditingName(folder.name);
+                  }}
+                  className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
+                  title="Renomear"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  onClick={() => {
+                    if (window.confirm(`Excluir a pasta "${folder.name}"?`)) {
+                      onDeleteFolder(folder.id);
+                    }
+                  }}
+                  className="rounded p-1 text-ink-muted hover:bg-warn-soft hover:text-warn"
+                  title="Excluir"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {hasChildren && isExpanded && (
+            <div className="ml-3 mt-0.5 space-y-0.5 border-l border-surface-border/70 pl-1.5">
+              {renderFolderTree(node.children, isVault, depth + 1)}
+            </div>
+          )}
         </div>
-      </div>
-    );
+      );
+    });
   };
+
+  const publicTree = buildFolderTree(publicFolders, documents);
+  const vaultTree = buildFolderTree(vaultFolders, documents);
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-surface-border bg-surface-panel">
@@ -227,7 +358,7 @@ export function Sidebar({
           </button>
           {vaultUnlocked && (
             <div className="space-y-0.5 pl-1 pt-0.5">
-              {vaultFolders.map((folder) => renderFolderRow(folder, true))}
+              {renderFolderTree(vaultTree, true)}
               <button
                 onClick={() => onCreateFolder('vault')}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-[11px] text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
@@ -293,19 +424,29 @@ export function Sidebar({
           </button>
         </section>
 
-        {/* Pastas */}
+        {/* Pastas (árvore hierárquica) */}
         <section className="space-y-0.5">
-          <div className="flex items-center justify-between px-2.5 pb-1">
-            <span className="text-[11px] font-medium text-ink-muted">Pastas</span>
+          <div className="flex items-center justify-between px-1.5 pb-1">
+            <button
+              onClick={() => setFoldersSectionOpen((o) => !o)}
+              className="flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium text-ink-muted transition hover:text-ink-primary"
+            >
+              {foldersSectionOpen ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronRight className="h-3 w-3" />
+              )}
+              Pastas
+            </button>
             <button
               onClick={() => onCreateFolder('public')}
               className="rounded p-0.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
-              title="Nova pasta"
+              title="Nova pasta (use / para subpasta, ex.: Boletos/2026)"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
           </div>
-          {publicFolders.map((folder) => renderFolderRow(folder, false))}
+          {foldersSectionOpen && renderFolderTree(publicTree, false)}
         </section>
       </div>
 
