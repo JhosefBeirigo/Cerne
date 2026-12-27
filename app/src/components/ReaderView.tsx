@@ -1268,15 +1268,14 @@ export function ReaderView({
       <div
         ref={scrollContainerRef}
         className={`flex-1 ${
-          document.format === 'EPUB' && prefs.layoutMode === 'paged'
-            ? 'flex flex-col overflow-hidden px-4 py-2 sm:py-4'
+          document.format === 'EPUB'
+            ? 'flex min-h-0 flex-col overflow-hidden'
             : document.format === 'PDF'
               ? 'overflow-y-auto px-1 py-2 sm:px-6 sm:py-6'
               : 'overflow-y-auto px-4 py-4 sm:py-10'
         }`}
         style={
-          document.format === 'PDF' ||
-          (document.format === 'EPUB' && prefs.layoutMode === 'paged')
+          document.format === 'PDF' || document.format === 'EPUB'
             ? undefined
             : {
                 paddingLeft: `min(${prefs.marginX}px, 5vw)`,
@@ -1295,12 +1294,12 @@ export function ReaderView({
       >
         <div
           className={`mx-auto w-full transition-all ${
-            document.format === 'EPUB' && prefs.layoutMode === 'paged'
+            document.format === 'EPUB'
               ? 'flex min-h-0 flex-1 flex-col'
               : ''
           }`}
           style={{
-            maxWidth: prefs.maxWidth,
+            maxWidth: document.format === 'EPUB' ? '100%' : prefs.maxWidth,
             fontFamily: getReaderFontCss(prefs.fontFamily),
             fontSize: prefs.fontSize,
             lineHeight: prefs.lineHeight,
