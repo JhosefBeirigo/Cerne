@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Cloud, FileText, Lock } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
-import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
+import { getCachedCover, invalidateCachedCover, loadCoverLazy } from '../lib/coverCache';
 
 interface DocumentListProps {
   documents: LibraryDocument[];
@@ -9,6 +9,7 @@ interface DocumentListProps {
   onSelect: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, doc: LibraryDocument) => void;
   viewMode: 'list' | 'grid';
+  resetKey?: string;
 }
 
 const COVER_ACCENT: Record<LibraryDocument['format'], string> = {
@@ -89,7 +90,10 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
           src={effectiveCover}
           alt={`Capa de ${doc.title}`}
           loading="lazy"
-          onError={() => setBrokenImg(true)}
+          onError={() => {
+            invalidateCachedCover(doc.id);
+            setBrokenImg(true);
+          }}
           className="cerne-fade-in h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
         />
         {doc.zone === 'vault' && (
@@ -140,14 +144,15 @@ export function DocumentList({
   onSelect,
   onContextMenu,
   viewMode,
+  resetKey,
 }: DocumentListProps) {
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Reseta a janela visível quando o conjunto de documentos muda significativamente (ex.: novo filtro).
+  // Reseta a janela visível ao trocar filtro, pasta, busca ou ordenação.
   useEffect(() => {
-    setVisibleCount((cur) => Math.max(INITIAL_VISIBLE, Math.min(cur, documents.length || INITIAL_VISIBLE)));
-  }, [documents.length]);
+    setVisibleCount(INITIAL_VISIBLE);
+  }, [resetKey]);
 
   useEffect(() => {
     if (visibleCount >= documents.length) return;
@@ -163,7 +168,7 @@ export function DocumentList({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visibleCount, documents.length]);
+  }, [visibleCount, documents.length, viewMode]);
 
   if (documents.length === 0) {
     return (

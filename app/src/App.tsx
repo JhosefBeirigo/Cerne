@@ -1019,14 +1019,17 @@ export function App() {
               void (created.format === 'PDF' ? extractPdfCover(buf) : extractEpubCover(buf))
                 .then((coverUrl) => {
                   if (!coverUrl) return;
-                  setCachedCover(created.id, coverUrl);
-                  setDocuments((prev) =>
-                    prev.map((d) => (d.id === created.id ? { ...d, hasCover: true } : d)),
-                  );
                   void invokeCommand('save_cover', {
                     fileId: created.id,
                     coverDataUrl: coverUrl,
-                  }).catch(() => {});
+                  })
+                    .then(() => {
+                      setCachedCover(created.id, coverUrl);
+                      setDocuments((prev) =>
+                        prev.map((d) => (d.id === created.id ? { ...d, hasCover: true } : d)),
+                      );
+                    })
+                    .catch(() => {});
                 })
                 .catch(() => {});
             }
@@ -2013,6 +2016,7 @@ export function App() {
             onSelect={setSelectedId}
             onContextMenu={(e, doc) => setContextMenu({ x: e.clientX, y: e.clientY, doc })}
             viewMode={viewMode}
+            resetKey={`${JSON.stringify(activeFilter)}|${formatFilter}|${sortBy}|${searchQuery}`}
           />
         </div>
         )}

@@ -9,8 +9,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useRef, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
+import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
 
 interface DetailPanelProps {
   document: LibraryDocument;
@@ -34,6 +35,32 @@ export function DetailPanel({
   onRestore,
 }: DetailPanelProps) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const [lazyCover, setLazyCover] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (document.coverUrl) {
+      setLazyCover(document.coverUrl);
+      return;
+    }
+    if (!document.hasCover) {
+      setLazyCover(null);
+      return;
+    }
+    const hit = getCachedCover(document.id);
+    if (hit !== undefined) {
+      setLazyCover(hit);
+      return;
+    }
+    let cancelled = false;
+    void loadCoverLazy(document.id).then((url) => {
+      if (!cancelled) setLazyCover(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [document.id, document.coverUrl, document.hasCover]);
+
+  const effectiveCover = document.coverUrl ?? lazyCover;
 
   const handleCoverFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -69,12 +96,12 @@ export function DetailPanel({
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {document.coverUrl && (
+        {effectiveCover && (
           <div className="mx-auto aspect-[2/3] w-32 overflow-hidden rounded-lg border border-surface-border shadow-sm">
             <img
-              src={document.coverUrl}
+              src={effectiveCover}
               alt={`Capa de ${document.title}`}
-              className="h-full w-full object-cover"
+              className="cerne-fade-in h-full w-full object-cover"
             />
           </div>
         )}
@@ -113,7 +140,7 @@ export function DetailPanel({
             <ImagePlus className="h-3.5 w-3.5" />
             Definir capa
           </button>
-          {document.coverUrl && (
+          {(effectiveCover || document.hasCover) && (
             <button
               onClick={() => onUpdateCover(document.id, '')}
               className="rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-muted transition hover:bg-warn-soft hover:text-warn"
