@@ -50,6 +50,7 @@ import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
 import { setCachedCover } from './lib/coverCache';
 import { getStackGroups, matchesStackFilter } from './lib/sidebarStacks';
 import { OnboardingModal } from './components/OnboardingModal';
+import { HelpModal } from './components/HelpModal';
 
 type SortBy = 'recent' | 'title' | 'progress';
 
@@ -204,6 +205,7 @@ export function App() {
   const [autoOrgOpen, setAutoOrgOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [continueOpen, setContinueOpen] = useState(true);
   const [fileDropActive, setFileDropActive] = useState(false);
@@ -427,6 +429,11 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        setHelpOpen((o) => !o);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         if (readerDocId || vaultModalOpen || vaultSetupOpen) return;
         e.preventDefault();
@@ -1697,6 +1704,7 @@ export function App() {
         theme={theme}
         onChangeTheme={setTheme}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
         stacksPreset={settings.stacksPreset ?? 'detailed'}
       />
 
@@ -2067,6 +2075,8 @@ export function App() {
         onClose={() => setConflictDocId(null)}
         onResolve={handleResolveConflict}
       />
+
+      <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <OnboardingModal
         open={onboardingOpen}

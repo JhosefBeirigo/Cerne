@@ -9,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  HelpCircle,
   Lock,
   Palette,
   Pencil,
@@ -62,6 +63,7 @@ interface SidebarProps {
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
   onOpenSettings: () => void;
+  onOpenHelp: () => void;
   stacksPreset: StackPresetId;
 }
 
@@ -149,6 +151,7 @@ export function Sidebar({
   theme,
   onChangeTheme,
   onOpenSettings,
+  onOpenHelp,
   stacksPreset,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -599,6 +602,14 @@ export function Sidebar({
           </button>
 
           <div className="flex items-center gap-0.5">
+            <button
+              onClick={onOpenHelp}
+              className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+              title="Ajuda, atalhos e Google Drive (F1)"
+              aria-label="Abrir ajuda"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
             <button
               onClick={() => setThemeOpen((o) => !o)}
               className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
