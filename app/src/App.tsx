@@ -18,6 +18,11 @@ import { DetailPanel } from './components/DetailPanel';
 import { DocumentList } from './components/DocumentList';
 import { NewNoteModal } from './components/NewNoteModal';
 import { ReaderView } from './components/ReaderView';
+import {
+  DEFAULT_SETTINGS,
+  SettingsModal,
+  type AppSettings,
+} from './components/SettingsModal';
 import { Sidebar, type NavFilter } from './components/Sidebar';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { DEFAULT_AUTO_RULES, type AutoRule, type MoveSuggestion } from './lib/autoOrganize';
@@ -52,19 +57,31 @@ function formatFromFilename(name: string): DocFormat {
   return 'TXT';
 }
 
+function loadSavedSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem('cerne-settings');
+    if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SETTINGS;
+}
+
 export function App() {
+  const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
   const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
   const [documents, setDocuments] = useState<LibraryDocument[]>(INITIAL_DOCUMENTS);
   const [activeFilter, setActiveFilter] = useState<NavFilter>({ kind: 'all' });
   const [formatFilter, setFormatFilter] = useState<DocFormat | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('grid');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => loadSavedSettings().defaultView);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [newNoteOpen, setNewNoteOpen] = useState(false);
   const [autoOrgOpen, setAutoOrgOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [continueOpen, setContinueOpen] = useState(true);
   const [fileDropActive, setFileDropActive] = useState(false);
@@ -81,6 +98,14 @@ export function App() {
   const [syncState, setSyncState] = useState<SyncState>('offline');
   const [theme, setTheme] = useState<ThemeId>(loadSavedTheme);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('cerne-settings', JSON.stringify(settings));
+    } catch {
+      // ignore
+    }
+  }, [settings]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -392,7 +417,10 @@ export function App() {
 
   const defaultNoteFolder = activeFilter.kind === 'folder' ? activeFilter.folderId : 'notas';
   const showContinueShelf =
-    activeFilter.kind === 'all' && !searchQuery.trim() && continueReadingDocs.length > 0;
+    settings.showContinueShelf &&
+    activeFilter.kind === 'all' &&
+    !searchQuery.trim() &&
+    continueReadingDocs.length > 0;
 
   return (
     <div
@@ -440,6 +468,7 @@ export function App() {
         onToggleSync={handleToggleSync}
         theme={theme}
         onChangeTheme={setTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
@@ -663,7 +692,32 @@ export function App() {
           }
         }}
         onToggleView={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
+        onOpenSettings={() => setSettingsOpen(true)}
         onChangeTheme={setTheme}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        theme={theme}
+        settings={settings}
+        syncState={syncState}
+        vaultUnlocked={vaultUnlocked}
+        onClose={() => setSettingsOpen(false)}
+        onChangeTheme={setTheme}
+        onUpdateSettings={(next) => {
+          if (next.defaultView !== settings.defaultView) {
+            setViewMode(next.defaultView);
+          }
+          setSettings(next);
+        }}
+        onToggleSync={handleToggleSync}
+        onToggleVault={() => {
+          if (vaultUnlocked) {
+            handleLockVault();
+          } else {
+            setVaultModalOpen(true);
+          }
+        }}
       />
 
       <VaultUnlockModal

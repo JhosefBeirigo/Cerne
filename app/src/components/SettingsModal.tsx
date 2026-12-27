@@ -1,0 +1,416 @@
+import {
+  Check,
+  Cloud,
+  Database,
+  Info,
+  LayoutGrid,
+  List,
+  Lock,
+  Palette,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { useState } from 'react';
+import {
+  ALL_FORMATS,
+  THEMES,
+  type DocFormat,
+  type SyncState,
+  type ThemeId,
+} from '../lib/cerneApi';
+
+export interface AppSettings {
+  defaultView: 'grid' | 'list';
+  showContinueShelf: boolean;
+  syncReadingProgress: boolean;
+  syncIntervalMinutes: number;
+  maxIndexMb: number;
+  indexedFormats: DocFormat[];
+  ocrEnabled: boolean;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  defaultView: 'grid',
+  showContinueShelf: true,
+  syncReadingProgress: true,
+  syncIntervalMinutes: 15,
+  maxIndexMb: 2,
+  indexedFormats: ['PDF', 'EPUB', 'DOCX', 'MD', 'TXT'],
+  ocrEnabled: false,
+};
+
+type SettingsTab = 'appearance' | 'sync' | 'indexing' | 'vault' | 'about';
+
+interface SettingsModalProps {
+  open: boolean;
+  theme: ThemeId;
+  settings: AppSettings;
+  syncState: SyncState;
+  vaultUnlocked: boolean;
+  onClose: () => void;
+  onChangeTheme: (theme: ThemeId) => void;
+  onUpdateSettings: (next: AppSettings) => void;
+  onToggleSync: () => void;
+  onToggleVault: () => void;
+}
+
+export function SettingsModal({
+  open,
+  theme,
+  settings,
+  syncState,
+  vaultUnlocked,
+  onClose,
+  onChangeTheme,
+  onUpdateSettings,
+  onToggleSync,
+  onToggleVault,
+}: SettingsModalProps) {
+  const [tab, setTab] = useState<SettingsTab>('appearance');
+
+  if (!open) return null;
+
+  const toggleFormat = (fmt: DocFormat) => {
+    const exists = settings.indexedFormats.includes(fmt);
+    const next = exists
+      ? settings.indexedFormats.filter((f) => f !== fmt)
+      : [...settings.indexedFormats, fmt];
+    onUpdateSettings({ ...settings, indexedFormats: next });
+  };
+
+  const tabs: { id: SettingsTab; label: string; icon: typeof Palette }[] = [
+    { id: 'appearance', label: 'Aparência', icon: Palette },
+    { id: 'sync', label: 'Sincronização', icon: Cloud },
+    { id: 'indexing', label: 'Indexação', icon: Database },
+    { id: 'vault', label: 'Cofre E2EE', icon: ShieldCheck },
+    { id: 'about', label: 'Sobre', icon: Info },
+  ];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex h-[520px] max-h-[88vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-surface-border bg-surface-card shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Sidebar interna das abas */}
+        <nav className="flex w-44 shrink-0 flex-col border-r border-surface-border bg-surface-panel p-3">
+          <div className="px-2 pb-3 text-xs font-semibold text-ink-primary">Configurações</div>
+          <div className="space-y-0.5">
+            {tabs.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                    active
+                      ? 'bg-accent-soft font-medium text-accent'
+                      : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Conteúdo */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex items-center justify-between border-b border-surface-border px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-ink-primary">
+              {tabs.find((t) => t.id === tab)?.label}
+            </h2>
+            <button
+              onClick={onClose}
+              className="rounded-md p-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+              aria-label="Fechar configurações"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
+            {tab === 'appearance' && (
+              <>
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Tema do aplicativo
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {THEMES.map((t) => {
+                      const active = theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          onClick={() => onChangeTheme(t.id)}
+                          className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left transition ${
+                            active
+                              ? 'border-accent bg-accent-soft/50 font-medium text-accent'
+                              : 'border-surface-border bg-surface-bg text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span
+                              className="h-3 w-3 rounded-full border border-black/15"
+                              style={{ backgroundColor: t.swatch }}
+                            />
+                            {t.label}
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-surface-border pt-4">
+                  <div>
+                    <div className="font-medium text-ink-primary">Visualização padrão</div>
+                    <div className="text-[11px] text-ink-muted">
+                      Grade com capas ou lista compacta
+                    </div>
+                  </div>
+                  <div className="flex rounded-lg border border-surface-border bg-surface-bg p-0.5">
+                    <button
+                      onClick={() => onUpdateSettings({ ...settings, defaultView: 'grid' })}
+                      className={`flex items-center gap-1 rounded px-2.5 py-1 ${
+                        settings.defaultView === 'grid'
+                          ? 'bg-surface-card text-ink-primary shadow-sm'
+                          : 'text-ink-muted'
+                      }`}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" /> Grade
+                    </button>
+                    <button
+                      onClick={() => onUpdateSettings({ ...settings, defaultView: 'list' })}
+                      className={`flex items-center gap-1 rounded px-2.5 py-1 ${
+                        settings.defaultView === 'list'
+                          ? 'bg-surface-card text-ink-primary shadow-sm'
+                          : 'text-ink-muted'
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" /> Lista
+                    </button>
+                  </div>
+                </div>
+
+                <ToggleRow
+                  title='Estante "Continuar lendo"'
+                  description="Mostrar atalhos dos livros em andamento no topo da Biblioteca."
+                  checked={settings.showContinueShelf}
+                  onChange={(v) => onUpdateSettings({ ...settings, showContinueShelf: v })}
+                />
+              </>
+            )}
+
+            {tab === 'sync' && (
+              <>
+                <div className="flex items-center justify-between rounded-xl border border-surface-border bg-surface-bg p-4">
+                  <div>
+                    <div className="font-medium text-ink-primary">Google Drive (BYOC)</div>
+                    <div className="mt-0.5 text-[11px] text-ink-muted">
+                      Escopo mínimo <code>drive.file</code> · sem servidor central.
+                    </div>
+                  </div>
+                  <button
+                    onClick={onToggleSync}
+                    className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
+                    {syncState === 'offline' ? 'Conectar / Sync' : syncState === 'syncing' ? 'Sincronizando...' : 'Em dia'}
+                  </button>
+                </div>
+
+                <ToggleRow
+                  title="Sincronizar páginas e progresso"
+                  description="Mantém a última página lida sincronizada entre Linux e Android (ReadingV1)."
+                  checked={settings.syncReadingProgress}
+                  onChange={(v) => onUpdateSettings({ ...settings, syncReadingProgress: v })}
+                />
+
+                <div className="flex items-center justify-between border-t border-surface-border pt-4">
+                  <div>
+                    <div className="font-medium text-ink-primary">Intervalo automático</div>
+                    <div className="text-[11px] text-ink-muted">Frequência de checagem em segundo plano</div>
+                  </div>
+                  <select
+                    value={settings.syncIntervalMinutes}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        ...settings,
+                        syncIntervalMinutes: Number(e.target.value),
+                      })
+                    }
+                    className="rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none"
+                  >
+                    <option value={5}>5 minutos</option>
+                    <option value={15}>15 minutos</option>
+                    <option value={30}>30 minutos</option>
+                    <option value={60}>1 hora</option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            {tab === 'indexing' && (
+              <>
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Formatos indexados no FTS5 (Zona Pública)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {ALL_FORMATS.map((fmt) => {
+                      const active = settings.indexedFormats.includes(fmt);
+                      return (
+                        <button
+                          key={fmt}
+                          onClick={() => toggleFormat(fmt)}
+                          className={`rounded-lg border px-3 py-1.5 font-medium transition ${
+                            active
+                              ? 'border-accent bg-accent-soft text-accent'
+                              : 'border-surface-border bg-surface-bg text-ink-muted hover:text-ink-primary'
+                          }`}
+                        >
+                          {fmt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-surface-border pt-4">
+                  <div>
+                    <div className="font-medium text-ink-primary">Limite de texto por arquivo</div>
+                    <div className="text-[11px] text-ink-muted">
+                      Protege o tamanho do banco local (`library.db`)
+                    </div>
+                  </div>
+                  <select
+                    value={settings.maxIndexMb}
+                    onChange={(e) =>
+                      onUpdateSettings({ ...settings, maxIndexMb: Number(e.target.value) })
+                    }
+                    className="rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none"
+                  >
+                    <option value={2}>2 MB (padrão)</option>
+                    <option value={4}>4 MB</option>
+                    <option value={8}>8 MB</option>
+                    <option value={16}>16 MB (máx.)</option>
+                  </select>
+                </div>
+
+                <ToggleRow
+                  title="OCR para PDFs escaneados (futuro)"
+                  description="Tesseract OCR opcional — desligado por padrão (Fase 5)."
+                  checked={settings.ocrEnabled}
+                  onChange={(v) => onUpdateSettings({ ...settings, ocrEnabled: v })}
+                />
+              </>
+            )}
+
+            {tab === 'vault' && (
+              <>
+                <div className="flex items-center justify-between rounded-xl border border-vault/30 bg-vault-soft/50 p-4">
+                  <div className="flex items-center gap-3">
+                    <Lock className="h-5 w-5 text-vault" />
+                    <div>
+                      <div className="font-semibold text-ink-primary">
+                        Cofre {vaultUnlocked ? 'destrancado' : 'trancado'}
+                      </div>
+                      <div className="text-[11px] text-ink-secondary">
+                        Argon2id (64 MiB · t=3 · p=1) + XChaCha20-Poly1305 STREAM + Padmé
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      onToggleVault();
+                      onClose();
+                    }}
+                    className="rounded-lg bg-vault px-3 py-1.5 font-medium text-white hover:opacity-90"
+                  >
+                    {vaultUnlocked ? 'Trancar' : 'Destrancar'}
+                  </button>
+                </div>
+
+                <div className="space-y-2 text-[11px] leading-relaxed text-ink-secondary">
+                  <p>
+                    • Nenhum nome, caminho, hash ou conteúdo do Cofre é gravado em{' '}
+                    <code>library.db</code> nem indexado no FTS5 público.
+                  </p>
+                  <p>
+                    • A <strong>Auto-organização</strong> nunca lê ou move arquivos do Cofre.
+                  </p>
+                  <p>
+                    • Sem a senha-mestra ou a <strong>Recovery Key</strong> (11×5 Crockford Base32),
+                    não há como recuperar os dados cifrados.
+                  </p>
+                </div>
+              </>
+            )}
+
+            {tab === 'about' && (
+              <div className="space-y-3 text-ink-secondary">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-base font-bold text-accent-ink">
+                    C
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-ink-primary">Cerne v0.1.0</div>
+                    <div className="text-[11px] text-ink-muted">
+                      Biblioteca pessoal offline-first · Linux &amp; Android
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed">
+                  Núcleo em Rust (7 crates: <code>core-domain</code>, <code>storage-db</code>,{' '}
+                  <code>vault-crypto</code>, <code>sync-engine</code>,{' '}
+                  <code>extractor-runtime</code>, <code>epub-sanitize</code>,{' '}
+                  <code>extractors</code>), shell desktop Tauri v2 e interface React + TypeScript +
+                  Tailwind.
+                </p>
+                <div className="rounded-lg border border-surface-border bg-surface-bg p-3 text-[11px]">
+                  Licença proposta: <strong>AGPL-3.0-or-later</strong>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ToggleRow({
+  title,
+  description,
+  checked,
+  onChange,
+}: {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-surface-border pt-4">
+      <div>
+        <div className="font-medium text-ink-primary">{title}</div>
+        <div className="text-[11px] text-ink-muted">{description}</div>
+      </div>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 accent-accent"
+      />
+    </label>
+  );
+}

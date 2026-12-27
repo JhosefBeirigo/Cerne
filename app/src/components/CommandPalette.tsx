@@ -4,6 +4,7 @@ import {
   Lock,
   Palette,
   Search,
+  Settings,
   Sparkles,
   Unlock,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ interface CommandPaletteProps {
   onOpenAutoOrg: () => void;
   onToggleVault: () => void;
   onToggleView: () => void;
+  onOpenSettings: () => void;
   onChangeTheme: (theme: ThemeId) => void;
 }
 
@@ -42,6 +44,7 @@ export function CommandPalette({
   onOpenAutoOrg,
   onToggleVault,
   onToggleView,
+  onOpenSettings,
   onChangeTheme,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
@@ -92,6 +95,14 @@ export function CommandPalette({
         icon: LayoutGrid,
         run: onToggleView,
       },
+      {
+        id: 'act-settings',
+        label: 'Configurações',
+        hint: 'Aparência / Sync / Cofre',
+        group: 'Ações',
+        icon: Settings,
+        run: onOpenSettings,
+      },
     ];
 
     const themeItems: PaletteItem[] = THEMES.map((t) => ({
@@ -133,6 +144,7 @@ export function CommandPalette({
     onOpenAutoOrg,
     onToggleVault,
     onToggleView,
+    onOpenSettings,
     onChangeTheme,
   ]);
 

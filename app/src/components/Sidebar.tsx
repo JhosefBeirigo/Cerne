@@ -10,6 +10,7 @@ import {
   Palette,
   Pencil,
   RefreshCw,
+  Settings,
   Star,
   Trash2,
   Unlock,
@@ -49,6 +50,7 @@ interface SidebarProps {
   onToggleSync: () => void;
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
+  onOpenSettings: () => void;
 }
 
 export function Sidebar({
@@ -67,6 +69,7 @@ export function Sidebar({
   onToggleSync,
   theme,
   onChangeTheme,
+  onOpenSettings,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -345,14 +348,24 @@ export function Sidebar({
             )}
           </button>
 
-          <button
-            onClick={() => setThemeOpen((o) => !o)}
-            className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
-            title="Tema"
-            aria-label="Escolher tema"
-          >
-            <Palette className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              onClick={() => setThemeOpen((o) => !o)}
+              className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+              title="Tema"
+              aria-label="Escolher tema"
+            >
+              <Palette className="h-4 w-4" />
+            </button>
+            <button
+              onClick={onOpenSettings}
+              className="rounded-md p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+              title="Configurações"
+              aria-label="Abrir configurações"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
     </aside>
