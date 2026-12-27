@@ -14,23 +14,74 @@ export interface AutoRule {
 }
 
 export const DEFAULT_AUTO_RULES: AutoRule[] = [
-  { id: 'rule-epub', enabled: true, field: 'format', value: 'EPUB', targetFolderId: 'livros' },
-  { id: 'rule-md', enabled: true, field: 'format', value: 'MD', targetFolderId: 'notas' },
-  { id: 'rule-txt', enabled: true, field: 'format', value: 'TXT', targetFolderId: 'notas' },
+  // Regras específicas primeiro (evita que boleto.pdf caia na pasta genérica "Documentos PDF")
   {
-    id: 'rule-artigo',
+    id: 'rule-boleto',
     enabled: true,
-    field: 'title',
-    value: 'resumo',
-    targetFolderId: 'artigos',
+    field: 'content',
+    value: 'boleto, linha digitavel, codigo de barras, vencimento, beneficiario, nosso numero',
+    targetFolderId: 'boletos',
+    targetFolderName: 'Boletos',
   },
   {
     id: 'rule-nfe',
     enabled: true,
     field: 'content',
-    value: 'nota fiscal, danfe, cnpj, recibo',
+    value: 'nota fiscal, danfe, nf-e, nfe, cnpj, recibo, chave de acesso',
     targetFolderId: 'notas-fiscais',
     targetFolderName: 'Notas Fiscais',
+  },
+  {
+    id: 'rule-relatorio',
+    enabled: true,
+    field: 'content',
+    value: 'relatorio, analise, indicadores, resultados, balanco',
+    targetFolderId: 'relatorios',
+    targetFolderName: 'Relatórios',
+  },
+  {
+    id: 'rule-resumo',
+    enabled: true,
+    field: 'content',
+    value: 'resumo, sintese, fichamento, anotacoes',
+    targetFolderId: 'resumos',
+    targetFolderName: 'Resumos',
+  },
+  // Regras por extensão / formato
+  {
+    id: 'rule-xlsx',
+    enabled: true,
+    field: 'format',
+    value: 'XLSX',
+    targetFolderId: 'planilhas',
+    targetFolderName: 'Planilhas',
+  },
+  {
+    id: 'rule-ods',
+    enabled: true,
+    field: 'format',
+    value: 'ODS',
+    targetFolderId: 'planilhas',
+    targetFolderName: 'Planilhas',
+  },
+  {
+    id: 'rule-xls',
+    enabled: true,
+    field: 'format',
+    value: 'XLS',
+    targetFolderId: 'planilhas',
+    targetFolderName: 'Planilhas',
+  },
+  { id: 'rule-epub', enabled: true, field: 'format', value: 'EPUB', targetFolderId: 'livros' },
+  { id: 'rule-md', enabled: true, field: 'format', value: 'MD', targetFolderId: 'notas' },
+  { id: 'rule-txt', enabled: true, field: 'format', value: 'TXT', targetFolderId: 'notas' },
+  {
+    id: 'rule-pdf',
+    enabled: true,
+    field: 'format',
+    value: 'PDF',
+    targetFolderId: 'docs-pdf',
+    targetFolderName: 'Documentos PDF',
   },
 ];
 
@@ -99,7 +150,8 @@ export function suggestByRules(
         reason = `Formato ${rule.value}`;
       } else {
         const keywords = splitKeywords(rule.value);
-        const haystack = rule.field === 'title' ? normTitle : normContent;
+        const haystack =
+          rule.field === 'title' ? normTitle : `${normTitle} ${normContent}`;
         const hit = keywords.find((kw) => haystack.includes(kw));
         if (hit) {
           matched = true;

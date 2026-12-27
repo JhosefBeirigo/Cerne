@@ -198,6 +198,11 @@ export function App() {
     imported: number;
     skipped: number;
   } | null>(null);
+  const [coverProgress, setCoverProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const coverCancelRef = useRef(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -1166,6 +1171,62 @@ export function App() {
     setUndoSnapshot(null);
   }, [undoSnapshot]);
 
+  const handleExtractMissingCovers = useCallback(async () => {
+    if (!isTauriRuntime() || coverProgress !== null) return;
+    const targets = documentsRef.current.filter(
+      (d) =>
+        d.zone === 'public' &&
+        !d.deletedAt &&
+        !d.coverUrl &&
+        (d.format === 'PDF' || d.format === 'EPUB'),
+    );
+    if (targets.length === 0) {
+      showToast('Todos os PDFs e EPUBs já possuem capa!');
+      return;
+    }
+    coverCancelRef.current = false;
+    setCoverProgress({ current: 0, total: targets.length });
+    let generated = 0;
+    for (let i = 0; i < targets.length; i++) {
+      if (coverCancelRef.current) break;
+      const doc = targets[i];
+      setCoverProgress({ current: i + 1, total: targets.length });
+      try {
+        const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>(
+          'read_document_bytes',
+          { fileId: doc.id },
+        );
+        const buf =
+          raw instanceof ArrayBuffer
+            ? raw
+            : raw instanceof Uint8Array
+              ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
+              : new Uint8Array(raw).buffer;
+        const coverUrl =
+          doc.format === 'PDF' ? await extractPdfCover(buf) : await extractEpubCover(buf);
+        if (coverUrl && !coverCancelRef.current) {
+          setDocuments((prev) =>
+            prev.map((d) => (d.id === doc.id ? { ...d, coverUrl } : d)),
+          );
+          await invokeCommand('save_cover', { fileId: doc.id, coverDataUrl: coverUrl }).catch(
+            () => {},
+          );
+          generated++;
+        }
+      } catch {
+        // segue para o próximo arquivo sem travar a fila
+      }
+      // Cede o event loop para manter a interface fluida enquanto trabalha em segundo plano.
+      await new Promise((r) => window.setTimeout(r, 120));
+    }
+    setCoverProgress(null);
+    showToast(
+      coverCancelRef.current
+        ? `Extração pausada · ${generated} capas salvas`
+        : `${generated} capa(s) extraída(s) automaticamente!`,
+    );
+  }, [coverProgress, showToast]);
+
   const handleApplyMoves = (moves: MoveSuggestion[]) => {
     const prevSnap = { folders, documents };
     setUndoSnapshot(prevSnap);
@@ -1515,6 +1576,17 @@ export function App() {
             >
               <FilePlus2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Nota</span>
+            </button>
+            <button
+              onClick={() => void handleExtractMissingCovers()}
+              disabled={coverProgress !== null}
+              className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
+              title="Buscar capas de PDFs e EPUBs automaticamente em segundo plano"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">
+                {coverProgress ? `Capas ${coverProgress.current}/${coverProgress.total}` : 'Capas'}
+              </span>
             </button>
             <button
               onClick={() => setAutoOrgOpen(true)}
@@ -1932,6 +2004,36 @@ export function App() {
         onUndo={handleUndoOrganize}
         onClose={() => setAutoOrgOpen(false)}
       />
+
+      {coverProgress && (
+        <div className="fixed bottom-4 left-6 z-40 flex w-72 flex-col gap-1.5 rounded-xl border border-surface-border bg-surface-card p-3 text-xs shadow-xl">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-ink-primary">
+              Buscando capas em 2º plano…
+            </span>
+            <button
+              onClick={() => {
+                coverCancelRef.current = true;
+              }}
+              className="text-[11px] font-medium text-warn hover:underline"
+            >
+              Parar
+            </button>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-panel">
+            <div
+              className="h-full rounded-full bg-accent transition-all duration-150"
+              style={{
+                width: `${Math.round((coverProgress.current / Math.max(1, coverProgress.total)) * 100)}%`,
+              }}
+            />
+          </div>
+          <div className="text-[10px] tabular-nums text-ink-muted">
+            {coverProgress.current} / {coverProgress.total} (
+            {Math.round((coverProgress.current / Math.max(1, coverProgress.total)) * 100)}%)
+          </div>
+        </div>
+      )}
 
       {importProgress && (
         <div className="fixed bottom-16 right-6 z-50 w-80 rounded-xl border border-surface-border bg-surface-card p-4 shadow-2xl">
