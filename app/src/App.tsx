@@ -56,8 +56,12 @@ interface BackendLibrarySnapshot {
     format: DocFormat;
     size_bytes: number;
     reading_percent: number;
+    current_page?: number | null;
+    total_pages?: number | null;
     downloaded: boolean;
     excerpt: string;
+    cover_url?: string | null;
+    deleted_at?: string | null;
   }[];
 }
 
@@ -222,13 +226,25 @@ export function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const [snap, vStatus, savedTheme, savedSettings] = await Promise.all([
+        const [snap, vStatus, savedTheme, savedSettings, savedFavs] = await Promise.all([
           invokeCommand<BackendLibrarySnapshot>('list_library'),
           invokeCommand<{ has_header: boolean; unlocked: boolean }>('vault_status'),
           invokeCommand<string | null>('get_setting', { key: 'ui.theme' }).catch(() => null),
           invokeCommand<string | null>('get_setting', { key: 'ui.settings' }).catch(() => null),
+          invokeCommand<string | null>('get_setting', { key: 'ui.favorites' }).catch(() => null),
         ]);
         if (cancelled) return;
+        let favIds = new Set<string>();
+        if (savedFavs) {
+          try {
+            const parsed = JSON.parse(savedFavs);
+            if (Array.isArray(parsed)) {
+              favIds = new Set(parsed.filter((x): x is string => typeof x === 'string'));
+            }
+          } catch {
+            // ignore
+          }
+        }
         setFolders(snap.folders);
         setDocuments(
           snap.documents.map((d) => ({
@@ -241,8 +257,13 @@ export function App() {
             sizeBytes: d.size_bytes,
             updatedAt: 'Local',
             readingPercent: Math.round(d.reading_percent),
+            currentPage: d.current_page ?? undefined,
+            totalPages: d.total_pages ?? undefined,
             downloaded: d.downloaded,
+            favorite: favIds.has(d.id),
             excerpt: d.excerpt,
+            coverUrl: d.cover_url ?? undefined,
+            deletedAt: d.deleted_at ?? undefined,
           })),
         );
         setHasVaultHeader(vStatus.has_header);
@@ -758,7 +779,61 @@ export function App() {
       return;
     }
 
-    const imported: LibraryDocument[] = Array.from(fileList).map((file, idx) => {
+    const filesArr = Array.from(fileList);
+    if (isTauriRuntime() && targetFolder.zone === 'public') {
+      void (async () => {
+        const added: LibraryDocument[] = [];
+        let failed = 0;
+        for (const file of filesArr) {
+          if (file.size > 64 * 1024 * 1024) {
+            failed++;
+            continue;
+          }
+          try {
+            const buf = await file.arrayBuffer();
+            const created = await invokeCommand<BackendLibrarySnapshot['documents'][number]>(
+              'import_file',
+              {
+                filename: file.name,
+                bytes: Array.from(new Uint8Array(buf)),
+                folderId: targetFolder.id,
+              },
+            );
+            added.push({
+              id: created.id,
+              zone: created.zone,
+              title: created.title,
+              logicalPath: created.logical_path,
+              folder: created.folder,
+              format: created.format,
+              sizeBytes: created.size_bytes,
+              updatedAt: 'Agora',
+              readingPercent: 0,
+              downloaded: true,
+              excerpt: created.excerpt,
+            });
+          } catch {
+            failed++;
+          }
+        }
+        if (added.length > 0) {
+          setDocuments((prev) => [...added, ...prev]);
+          setSelectedId(added[0].id);
+        }
+        if (failed > 0) {
+          showToast(`${added.length} importado(s); ${failed} falharam`);
+        } else if (added.length > 0) {
+          showToast(
+            added.length === 1
+              ? `"${added[0].title}" importado e indexado`
+              : `${added.length} arquivos importados e indexados`,
+          );
+        }
+      })();
+      return;
+    }
+
+    const imported: LibraryDocument[] = filesArr.map((file, idx) => {
       const format = formatFromFilename(file.name);
       const title = file.name.replace(/\.[^.]+$/, '');
       return {
@@ -913,23 +988,61 @@ export function App() {
   };
 
   const handleToggleFavorite = (id: string) => {
-    setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, favorite: !d.favorite } : d)));
+    const target = documents.find((d) => d.id === id);
+    if (!target) return;
+    const nextDocs = documents.map((d) => (d.id === id ? { ...d, favorite: !d.favorite } : d));
+    setDocuments(nextDocs);
+    if (isTauriRuntime() && target.zone === 'public') {
+      const favIds = nextDocs.filter((d) => d.zone === 'public' && d.favorite).map((d) => d.id);
+      void invokeCommand('set_setting', {
+        key: 'ui.favorites',
+        value: JSON.stringify(favIds),
+      }).catch(() => showToast('Não foi possível salvar favorito'));
+    }
   };
 
   const handleUpdateCover = (id: string, coverUrl: string) => {
-    setDocuments((prev) =>
-      prev.map((d) => (d.id === id ? { ...d, coverUrl: coverUrl || undefined } : d)),
-    );
-    showToast(coverUrl ? 'Capa atualizada' : 'Capa removida');
+    const doc = documents.find((d) => d.id === id);
+    const applyCover = () => {
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, coverUrl: coverUrl || undefined } : d)),
+      );
+      showToast(coverUrl ? 'Capa atualizada' : 'Capa removida');
+    };
+    if (isTauriRuntime() && doc?.zone === 'public') {
+      void invokeCommand('save_cover', { fileId: id, coverDataUrl: coverUrl })
+        .then(applyCover)
+        .catch(() => showToast('Não foi possível salvar a capa'));
+      return;
+    }
+    applyCover();
   };
 
+  const progressTimerRef = useRef<number | null>(null);
   const handleUpdateProgress = useCallback(
     (id: string, percent: number, page: number, totalPages: number) => {
+      let isPublic = false;
       setDocuments((prev) =>
-        prev.map((d) =>
-          d.id === id ? { ...d, readingPercent: percent, currentPage: page, totalPages } : d,
-        ),
+        prev.map((d) => {
+          if (d.id !== id) return d;
+          isPublic = d.zone === 'public';
+          return { ...d, readingPercent: percent, currentPage: page, totalPages };
+        }),
       );
+      if (isTauriRuntime() && isPublic) {
+        if (progressTimerRef.current !== null) {
+          window.clearTimeout(progressTimerRef.current);
+        }
+        progressTimerRef.current = window.setTimeout(() => {
+          void invokeCommand('update_reading_progress', {
+            fileId: id,
+            percent,
+            page,
+            totalPages,
+          }).catch(() => {});
+          progressTimerRef.current = null;
+        }, 350);
+      }
     },
     [],
   );

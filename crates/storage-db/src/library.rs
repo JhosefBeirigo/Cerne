@@ -26,8 +26,11 @@ pub struct FileRecord {
     pub size_bytes: i64,
     pub local_mtime_ms: Option<i64>,
     pub is_downloaded: bool,
+    pub is_deleted: bool,
+    pub deleted_at_ms: Option<i64>,
     pub sync_status: String,
     pub reading_percent: f64,
+    pub reading_position_ref: Option<String>,
 }
 
 pub struct NewLocalFile<'a> {
@@ -301,17 +304,53 @@ impl StorageDb {
     }
 
     pub fn list_active_files(&self) -> Result<Vec<FileRecord>, StorageError> {
+        self.list_files_by_deleted(false)
+    }
+
+    pub fn list_trashed_files(&self) -> Result<Vec<FileRecord>, StorageError> {
+        self.list_files_by_deleted(true)
+    }
+
+    pub fn has_active_file(&self, file_id: &str) -> Result<bool, StorageError> {
+        validate_entity_id(file_id)?;
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT seq FROM files WHERE id = ?1 AND is_deleted = 0;",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn has_active_path(&self, relative_path: &str) -> Result<bool, StorageError> {
+        validate_logical_path(relative_path)?;
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT seq FROM files WHERE relative_path = ?1 AND is_deleted = 0;",
+                params![relative_path],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    fn list_files_by_deleted(&self, deleted: bool) -> Result<Vec<FileRecord>, StorageError> {
+        let flag = i64::from(deleted);
         let mut stmt = self.conn.prepare(
             "SELECT f.seq, f.id, f.parent_folder_id, f.relative_path, f.filename,
                     f.extension, f.mime_type, f.size_bytes, f.local_mtime_ms,
-                    f.is_downloaded, f.sync_status, COALESCE(rp.percent, 0.0)
+                    f.is_downloaded, f.is_deleted, f.deleted_at_ms, f.sync_status,
+                    COALESCE(rp.percent, 0.0), rp.position_ref
                FROM files f
                LEFT JOIN reading_progress rp ON rp.file_id = f.id
-              WHERE f.is_deleted = 0
+              WHERE f.is_deleted = ?1
               ORDER BY COALESCE(f.local_mtime_ms, 0) DESC, f.seq DESC;",
         )?;
         let rows = stmt
-            .query_map([], |r| {
+            .query_map(params![flag], |r| {
                 Ok(FileRecord {
                     seq: r.get(0)?,
                     id: r.get(1)?,
@@ -323,12 +362,104 @@ impl StorageDb {
                     size_bytes: r.get(7)?,
                     local_mtime_ms: r.get(8)?,
                     is_downloaded: r.get::<_, i64>(9)? != 0,
-                    sync_status: r.get(10)?,
-                    reading_percent: r.get(11)?,
+                    is_deleted: r.get::<_, i64>(10)? != 0,
+                    deleted_at_ms: r.get(11)?,
+                    sync_status: r.get(12)?,
+                    reading_percent: r.get(13)?,
+                    reading_position_ref: r.get(14)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// Atualiza apenas o texto extraído em `files_fts_body` (usado após extração assíncrona no worker isolado).
+    pub fn update_file_extracted_body(
+        &mut self,
+        file_id: &str,
+        body_text: &str,
+    ) -> Result<bool, StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let max_bytes = Self::read_max_text_bytes(&tx)?.min(MAX_HARD_TEXT_BYTES);
+        if body_text.len() > max_bytes {
+            return Err(StorageError::TextTooLarge {
+                len: body_text.len(),
+                max: max_bytes,
+            });
+        }
+        let seq: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM files WHERE id = ?1 AND is_deleted = 0;",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(seq) = seq else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
+        let cleaned = clean_fts_text(body_text);
+        tx.execute(
+            "INSERT INTO files_fts_body (rowid, extracted_text) VALUES (?1, ?2);",
+            params![seq, cleaned],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Salva ou atualiza o progresso de leitura (`reading_progress`) de um arquivo ativo.
+    pub fn upsert_reading_progress(
+        &mut self,
+        file_id: &str,
+        percent: f64,
+        position_ref: &str,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err(StorageError::InvalidArgument(
+                "percentual de leitura deve estar entre 0 e 100",
+            ));
+        }
+        if position_ref.is_empty()
+            || position_ref.len() > 1024
+            || position_ref.chars().any(|c| c.is_control())
+        {
+            return Err(StorageError::InvalidArgument("position_ref inválido"));
+        }
+        if now_ms < 0 {
+            return Err(StorageError::InvalidArgument("now_ms negativo"));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM files WHERE id = ?1 AND is_deleted = 0;",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO reading_progress (file_id, position_ref, percent, updated_at_ms, device_id)
+             VALUES (?1, ?2, ?3, ?4, 'local')
+             ON CONFLICT(file_id) DO UPDATE
+               SET position_ref = excluded.position_ref,
+                   percent = excluded.percent,
+                   updated_at_ms = excluded.updated_at_ms,
+                   device_id = excluded.device_id;",
+            params![file_id, position_ref, percent, now_ms],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn insert_local_file(&mut self, file: &NewLocalFile<'_>) -> Result<i64, StorageError> {
@@ -773,9 +904,29 @@ mod tests {
                 .any(|f| f.id == "doc-1" && f.relative_path == "Notas/casmurro.md")
         );
 
+        // Progresso de leitura e atualização assíncrona do corpo FTS5.
+        assert!(
+            db.upsert_reading_progress("doc-1", 42.5, "page:10/24", 25)
+                .unwrap()
+        );
+        assert!(
+            db.list_active_files()
+                .unwrap()
+                .iter()
+                .any(|f| f.id == "doc-1"
+                    && (f.reading_percent - 42.5).abs() < 0.01
+                    && f.reading_position_ref.as_deref() == Some("page:10/24"))
+        );
+        assert!(
+            db.update_file_extracted_body("doc-2", "guia rust avancado")
+                .unwrap()
+        );
+        assert_eq!(db.search_body_literal("avancado", 10).unwrap().len(), 1);
+
         // soft_delete_file retorna false para ID inexistente, true para existente, e restore/purge funcionam.
         assert!(!db.soft_delete_file("nao-existe", 50).unwrap());
         assert!(db.soft_delete_file("doc-2", 50).unwrap());
+        assert_eq!(db.list_trashed_files().unwrap().len(), 1);
         assert!(db.restore_file("doc-2").unwrap());
         assert!(db.purge_file("doc-2").unwrap());
         assert!(!db.purge_file("doc-2").unwrap());

@@ -7,6 +7,8 @@
 //! Nota arquitetural: `src-tauri` NÃO depende de `extractors` nem `epub-sanitize`
 //! (gate `cargo tree` da Seção 9.4).
 
+mod worker_client;
+
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,8 @@ use vault_crypto::{
 use zeroize::Zeroizing;
 
 const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
+const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
+const MAX_COVER_DATA_URL_BYTES: usize = 6 * 1024 * 1024; // 6 MiB base64 (~4.5 MiB imagem)
 const MAX_PASSWORD_BYTES: usize = 1024;
 const MIN_PASSWORD_CHARS: usize = 10;
 
@@ -69,8 +73,12 @@ pub struct DocumentDto {
     pub format: String,
     pub size_bytes: i64,
     pub reading_percent: f64,
+    pub current_page: Option<u32>,
+    pub total_pages: Option<u32>,
     pub downloaded: bool,
     pub excerpt: String,
+    pub cover_url: Option<String>,
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +129,78 @@ fn safe_local_file_path(data_dir: &Path, file_id: &str) -> Result<PathBuf, Strin
         return Err("caminho de arquivo fora do diretório de dados".to_string());
     }
     Ok(candidate)
+}
+
+fn safe_cover_file_path(data_dir: &Path, file_id: &str) -> Result<PathBuf, String> {
+    validate_entity_id(file_id).map_err(|_| "identificador de arquivo inválido".to_string())?;
+    let covers_dir = data_dir.join("covers");
+    let candidate = covers_dir.join(format!("{file_id}.cover"));
+    if candidate.parent() != Some(covers_dir.as_path()) {
+        return Err("caminho de capa fora do diretório de dados".to_string());
+    }
+    Ok(candidate)
+}
+
+fn open_readonly_safe(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    opts.open(path)
+}
+
+fn is_valid_cover_data_url(url: &str) -> bool {
+    if url.len() > MAX_COVER_DATA_URL_BYTES {
+        return false;
+    }
+    // Verifica prefixo + assinatura mágica base64 (PNG=iVBORw0K, JPEG=/9j/, WebP=UklGR).
+    if let Some(b64) = url.strip_prefix("data:image/png;base64,") {
+        return b64.starts_with("iVBORw0K");
+    }
+    if let Some(b64) = url.strip_prefix("data:image/jpeg;base64,") {
+        return b64.starts_with("/9j/");
+    }
+    if let Some(b64) = url.strip_prefix("data:image/webp;base64,") {
+        return b64.starts_with("UklGR");
+    }
+    false
+}
+
+fn read_cover_data_url(data_dir: &Path, file_id: &str) -> Option<String> {
+    let path = safe_cover_file_path(data_dir, file_id).ok()?;
+    let file = open_readonly_safe(&path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_COVER_DATA_URL_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_COVER_DATA_URL_BYTES {
+        return None;
+    }
+    String::from_utf8(buf)
+        .ok()
+        .filter(|s| is_valid_cover_data_url(s))
+}
+
+fn parse_page_position(pos_ref: Option<&str>) -> (Option<u32>, Option<u32>) {
+    let Some(raw) = pos_ref else {
+        return (None, None);
+    };
+    let Some(rest) = raw.strip_prefix("page:") else {
+        return (None, None);
+    };
+    let Some((cur, tot)) = rest.split_once('/') else {
+        return (None, None);
+    };
+    match (cur.parse::<u32>().ok(), tot.parse::<u32>().ok()) {
+        (Some(c), Some(t)) if c >= 1 && t >= 1 && c <= t => (Some(c), Some(t)),
+        _ => (None, None),
+    }
 }
 
 fn default_data_dir() -> Result<PathBuf, String> {
@@ -267,16 +347,12 @@ fn read_note_excerpt(data_dir: &Path, file_id: &str) -> String {
     let Ok(path) = safe_local_file_path(data_dir, file_id) else {
         return String::new();
     };
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let Ok(file) = opts.open(&path) else {
+    let Ok(file) = open_readonly_safe(&path) else {
         return String::new();
     };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return String::new();
+    }
     let mut buf = Vec::with_capacity(512);
     if file.take(512).read_to_end(&mut buf).is_err() {
         return String::new();
@@ -370,7 +446,7 @@ fn harden_linux_process() {}
 
 #[tauri::command]
 fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
-    let (folders, files) = {
+    let (folders, mut files) = {
         let db = state
             .db
             .lock()
@@ -378,10 +454,14 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
         let folders = db
             .list_user_folders()
             .map_err(|_| "falha ao listar pastas".to_string())?;
-        let files = db
+        let mut active = db
             .list_active_files()
             .map_err(|_| "falha ao listar arquivos".to_string())?;
-        (folders, files)
+        let trashed = db
+            .list_trashed_files()
+            .map_err(|_| "falha ao listar lixeira".to_string())?;
+        active.extend(trashed);
+        (folders, active)
     };
     let folder_dtos = folders
         .into_iter()
@@ -392,13 +472,16 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
         })
         .collect();
     let doc_dtos = files
-        .into_iter()
+        .drain(..)
         .map(|f| {
             let excerpt = if matches!(f.extension.to_ascii_lowercase().as_str(), "md" | "txt") {
                 read_note_excerpt(&state.data_dir, &f.id)
             } else {
                 String::new()
             };
+            let (current_page, total_pages) =
+                parse_page_position(f.reading_position_ref.as_deref());
+            let cover_url = read_cover_data_url(&state.data_dir, &f.id);
             DocumentDto {
                 id: f.id,
                 zone: "public",
@@ -408,8 +491,16 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
                 format: ext_to_format(&f.extension),
                 size_bytes: f.size_bytes,
                 reading_percent: f.reading_percent,
+                current_page,
+                total_pages,
                 downloaded: f.is_downloaded,
                 excerpt,
+                cover_url,
+                deleted_at: if f.is_deleted {
+                    Some("Lixeira".to_string())
+                } else {
+                    None
+                },
             }
         })
         .collect();
@@ -567,9 +658,259 @@ fn create_note(
         format: "MD".to_string(),
         size_bytes,
         reading_percent: 0.0,
+        current_page: None,
+        total_pages: None,
         downloaded: true,
         excerpt: content.chars().take(160).collect(),
+        cover_url: None,
+        deleted_at: None,
     })
+}
+
+/// Importa um arquivo local (PDF, EPUB, DOCX, MD, TXT) para a Zona Pública, persiste em disco/SQLite
+/// e extrai texto para o FTS5 usando o processo isolado `cerne-indexer-worker`.
+#[tauri::command]
+async fn import_file(
+    state: State<'_, AppState>,
+    filename: String,
+    bytes: Vec<u8>,
+    folder_id: String,
+) -> Result<DocumentDto, String> {
+    validate_entity_id(&folder_id).map_err(|_| "pasta selecionada inválida".to_string())?;
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err("arquivo excede o limite de 64 MiB".to_string());
+    }
+    let clean_name = normalize_logical_path_nfc(filename.trim());
+    if clean_name.is_empty()
+        || clean_name == "."
+        || clean_name == ".."
+        || clean_name.contains('/')
+        || clean_name.contains('\\')
+    {
+        return Err("nome de arquivo inválido".to_string());
+    }
+    let ext = clean_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        ext.as_str(),
+        "pdf" | "epub" | "docx" | "md" | "txt" | "html" | "xhtml" | "htm"
+    ) {
+        return Err("formato de arquivo não suportado".to_string());
+    }
+    let size_bytes = i64::try_from(bytes.len()).map_err(|_| "tamanho inválido".to_string())?;
+
+    let (folder, relative_path) = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        let folder = db
+            .list_user_folders()
+            .map_err(|_| "falha ao listar pastas".to_string())?
+            .into_iter()
+            .find(|f| f.id == folder_id)
+            .ok_or_else(|| "pasta selecionada não encontrada".to_string())?;
+        let relative_path = format!("{}/{clean_name}", folder.logical_path);
+        validate_logical_path(&relative_path).map_err(|_| "caminho lógico inválido".to_string())?;
+        if db
+            .has_active_path(&relative_path)
+            .map_err(|_| "falha ao validar duplicidade".to_string())?
+        {
+            return Err("já existe um arquivo com esse nome nesta pasta".to_string());
+        }
+        (folder, relative_path)
+    };
+
+    let id = format!("doc-{}", random_hex_id(16)?);
+    let digest = sha256_hex(&bytes);
+    let target_file = safe_local_file_path(&state.data_dir, &id)?;
+    write_private_file_atomic(&target_file, &bytes)?;
+
+    let inline_body = if matches!(ext.as_str(), "md" | "txt") && bytes.len() <= MAX_NOTE_BYTES {
+        std::str::from_utf8(&bytes).ok().map(ToString::to_string)
+    } else {
+        None
+    };
+
+    let insert_res = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.insert_local_file(&NewLocalFile {
+            id: &id,
+            parent_folder_id: Some(&folder.id),
+            relative_path: &relative_path,
+            filename: &clean_name,
+            extension: &ext,
+            mime_type: ext_to_mime(&ext),
+            size_bytes,
+            sha256: &digest,
+            now_ms: now_ms(),
+            body_text: inline_body.as_deref(),
+        })
+    };
+    if insert_res.is_err() {
+        let _ = fs::remove_file(&target_file);
+        return Err("não foi possível registrar o arquivo importado".to_string());
+    }
+
+    // Extração isolada fora do processo principal para EPUB/HTML (e texto se exceder inline).
+    let worker_fmt = match ext.as_str() {
+        "epub" => Some("epub"),
+        "html" | "xhtml" | "htm" => Some("html"),
+        "md" | "txt" if inline_body.is_none() => Some("plain"),
+        _ => None,
+    };
+    let mut excerpt = inline_body
+        .as_deref()
+        .map(|s| s.chars().take(160).collect::<String>())
+        .unwrap_or_default();
+
+    if let Some(fmt_str) = worker_fmt {
+        let path_clone = target_file.clone();
+        if let Ok(Ok(extracted)) = tauri::async_runtime::spawn_blocking(move || {
+            worker_client::extract_file_isolated(&path_clone, fmt_str, MAX_NOTE_BYTES)
+        })
+        .await
+        {
+            if !extracted.is_empty() {
+                excerpt = extracted.chars().take(160).collect();
+                if let Ok(mut db) = state.db.lock() {
+                    let _ = db.update_file_extracted_body(&id, &extracted);
+                }
+            }
+        }
+    }
+
+    Ok(DocumentDto {
+        id,
+        zone: "public",
+        title: display_title_from_filename(&clean_name),
+        logical_path: relative_path,
+        folder: folder.id,
+        format: ext_to_format(&ext),
+        size_bytes,
+        reading_percent: 0.0,
+        current_page: None,
+        total_pages: None,
+        downloaded: true,
+        excerpt,
+        cover_url: None,
+        deleted_at: None,
+    })
+}
+
+/// Lê os bytes brutos de um arquivo ativo da Zona Pública em `spawn_blocking` usando IPC binário nativo.
+#[tauri::command]
+async fn read_document_bytes(
+    state: State<'_, AppState>,
+    file_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let target_file = safe_local_file_path(&state.data_dir, &file_id)?;
+    let exists = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.has_active_file(&file_id)
+            .map_err(|_| "falha ao consultar documento".to_string())?
+    };
+    if !exists {
+        return Err("documento não encontrado".to_string());
+    }
+    let buf = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let file = open_readonly_safe(&target_file)
+            .map_err(|_| "não foi possível abrir o arquivo local".to_string())?;
+        let meta = file
+            .metadata()
+            .map_err(|_| "falha ao ler metadados do arquivo".to_string())?;
+        if !meta.is_file() {
+            return Err("arquivo local inválido".to_string());
+        }
+        if meta.len() > MAX_IMPORT_BYTES as u64 {
+            return Err("arquivo excede o limite de leitura".to_string());
+        }
+        let mut buf = Vec::new();
+        file.take(MAX_IMPORT_BYTES as u64 + 1)
+            .read_to_end(&mut buf)
+            .map_err(|_| "falha ao ler bytes do arquivo".to_string())?;
+        if buf.len() > MAX_IMPORT_BYTES {
+            return Err("arquivo excede o limite de leitura".to_string());
+        }
+        Ok(buf)
+    })
+    .await
+    .map_err(|_| "falha na tarefa de leitura do arquivo".to_string())??;
+    Ok(tauri::ipc::Response::new(buf))
+}
+
+#[tauri::command]
+fn update_reading_progress(
+    state: State<'_, AppState>,
+    file_id: String,
+    percent: f64,
+    page: u32,
+    total_pages: u32,
+) -> Result<(), String> {
+    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
+    if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+        return Err("percentual de leitura inválido".to_string());
+    }
+    if page == 0 || total_pages == 0 || page > total_pages {
+        return Err("intervalo de página inválido".to_string());
+    }
+    let pos_ref = format!("page:{page}/{total_pages}");
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| "erro de lock no banco".to_string())?;
+    let ok = db
+        .upsert_reading_progress(&file_id, percent, &pos_ref, now_ms())
+        .map_err(|_| "não foi possível salvar o progresso de leitura".to_string())?;
+    if !ok {
+        return Err("documento não encontrado".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_cover(
+    state: State<'_, AppState>,
+    file_id: String,
+    cover_data_url: String,
+) -> Result<(), String> {
+    let cover_path = safe_cover_file_path(&state.data_dir, &file_id)?;
+    let exists = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.has_active_file(&file_id)
+            .map_err(|_| "falha ao consultar documento".to_string())?
+    };
+    if !exists {
+        return Err("documento não encontrado".to_string());
+    }
+    if cover_data_url.is_empty() {
+        return tauri::async_runtime::spawn_blocking(move || match fs::remove_file(&cover_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err("falha ao remover capa local".to_string()),
+        })
+        .await
+        .map_err(|_| "falha na tarefa de remoção de capa".to_string())?;
+    }
+    if !is_valid_cover_data_url(&cover_data_url) {
+        return Err("capa inválida ou excede 6 MiB (use PNG, JPEG ou WebP)".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        write_private_file_atomic(&cover_path, cover_data_url.as_bytes())
+    })
+    .await
+    .map_err(|_| "falha na tarefa de gravação de capa".to_string())?
 }
 
 #[tauri::command]
@@ -729,6 +1070,9 @@ fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), St
         return Err("documento não encontrado".to_string());
     }
     let _ = fs::remove_file(&target_file);
+    if let Ok(cover_path) = safe_cover_file_path(&state.data_dir, &file_id) {
+        let _ = fs::remove_file(&cover_path);
+    }
     Ok(())
 }
 
@@ -1056,8 +1400,12 @@ pub fn run() {
             rename_folder,
             delete_folder,
             create_note,
+            import_file,
             read_note_content,
+            read_document_bytes,
             update_note,
+            update_reading_progress,
+            save_cover,
             rename_document,
             move_document,
             trash_document,
