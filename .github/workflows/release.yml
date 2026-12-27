@@ -52,7 +52,7 @@ jobs:
           CERNE_GDRIVE_CLIENT_ID: ${{ secrets.CERNE_GDRIVE_CLIENT_ID }}
           CERNE_GDRIVE_CLIENT_SECRET: ${{ secrets.CERNE_GDRIVE_CLIENT_SECRET }}
         run: |
-          cargo build --release -p cerne-indexer-worker
+          cargo build --release -p indexer-worker
           ./app/node_modules/.bin/tauri build --bundles appimage
 
       - name: Empacotar tarball (Arch PKGBUILD), AppImage e SHA-256
@@ -106,7 +106,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Configurar Android SDK e NDK
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@1.85.0
         with:
           targets: aarch64-linux-android

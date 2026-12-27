@@ -1820,12 +1820,6 @@ export function App() {
   return (
     <div
       className="relative flex h-[100dvh] w-full overflow-hidden bg-surface-bg text-ink-primary"
-      style={{
-        paddingTop: 'env(safe-area-inset-top)',
-        paddingBottom: 'env(safe-area-inset-bottom)',
-        paddingLeft: 'env(safe-area-inset-left)',
-        paddingRight: 'env(safe-area-inset-right)',
-      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
