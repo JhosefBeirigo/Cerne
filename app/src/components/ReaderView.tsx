@@ -836,7 +836,7 @@ export function ReaderView({
               value={currentPage}
               onChange={(e) => goToPage(Number(e.target.value))}
               className="flex-1 accent-accent"
-              aria-label="Página atual"
+              aria-label={document.format === 'EPUB' ? 'Capítulo atual' : 'Página atual'}
             />
             <span className="w-28 shrink-0 text-right tabular-nums">
               {document.format === 'EPUB' ? 'cap.' : 'pág.'} {currentPage}/{totalPages} ({progressPct}%)
