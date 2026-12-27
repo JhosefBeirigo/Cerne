@@ -148,6 +148,19 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                 </section>
 
                 <section className="rounded-xl border border-surface-border bg-surface-bg p-3 text-[11px]">
+                  <strong className="text-ink-primary">Testar no navegador da rede local:</strong>{' '}
+                  para abrir a interface em celulares ou outros PCs na mesma rede Wi-Fi/LAN, rode
+                  em <code>app/</code>:
+                  <code className="mt-1.5 block rounded bg-surface-panel px-2 py-1 font-mono text-ink-primary">
+                    npm run dev:lan
+                  </code>
+                  <span className="mt-1 block text-ink-muted">
+                    E acesse <code>http://&lt;IP-da-maquina&gt;:5173</code> (no modo navegador,
+                    dados ficam em <code>localStorage</code> sem acesso ao SQLite/Cofre nativo).
+                  </span>
+                </section>
+
+                <section className="rounded-xl border border-surface-border bg-surface-bg p-3 text-[11px]">
                   <strong className="text-ink-primary">Dica (PDF ultra-rápido no Arch Linux):</strong>{' '}
                   o Cerne usa automaticamente o motor C do SumatraPDF (<strong>MuPDF</strong>) se
                   estiver instalado, com fallback para Poppler (<code>pdftoppm</code>). Para ativar
