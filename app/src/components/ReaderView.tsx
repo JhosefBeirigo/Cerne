@@ -8,6 +8,7 @@ import {
   Eye,
   Keyboard,
   Lock,
+  RotateCw,
   ScrollText,
   Settings2,
   X,
@@ -284,6 +285,7 @@ export function ReaderView({
   const [binaryLoading, setBinaryLoading] = useState(false);
   const [binaryError, setBinaryError] = useState<string | null>(null);
   const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+  const [pdfRotation, setPdfRotation] = useState<number>(0);
   const [epubTotalPages, setEpubTotalPages] = useState<number | null>(null);
   const [savedLabel, setSavedLabel] = useState<'Salvo' | 'Salvando...'>('Salvo');
   const epubRef = useRef<EpubBookHandle>(null);
@@ -368,6 +370,7 @@ export function ReaderView({
     setBinaryLoading(false);
     setBinaryError(null);
     setPdfPageCount(null);
+    setPdfRotation(0);
     setEpubTotalPages(null);
     setCurrentPage(initialPage);
     setMode('read');
@@ -1022,6 +1025,15 @@ export function ReaderView({
                 >
                   +
                 </button>
+                <button
+                  onClick={() => setPdfRotation((r) => (r + 90) % 360)}
+                  className="border-l px-2 py-1 text-xs transition hover:opacity-80"
+                  style={{ borderColor: t.border }}
+                  title={`Girar página (${pdfRotation}°)`}
+                  aria-label="Girar página"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                </button>
               </>
             ) : (
               <>
@@ -1429,6 +1441,7 @@ export function ReaderView({
                 zone={document.zone}
                 currentPage={currentPage}
                 maxWidth={prefs.maxWidth}
+                rotation={pdfRotation}
                 theme={prefs.theme}
                 layoutMode={prefs.layoutMode}
                 onLoadedPages={handleLoadedPdfPages}

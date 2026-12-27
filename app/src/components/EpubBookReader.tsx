@@ -1,4 +1,4 @@
-import { List, X } from 'lucide-react';
+import { List, Search, X } from 'lucide-react';
 import {
   forwardRef,
   useCallback,
@@ -157,6 +157,13 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const [pageInfo, setPageInfo] = useState<string>('');
   const [pctText, setPctText] = useState<string>('0%');
   const [clock, setClock] = useState<string>(() => formatClock());
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<
+    { cfi: string; excerpt: string; label?: string }[]
+  >([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchDone, setSearchDone] = useState(false);
+  const searchRunRef = useRef(0);
 
   useEffect(() => {
     const id = window.setInterval(() => setClock(formatClock()), 30_000);
@@ -174,6 +181,69 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     const view = viewRef.current;
     if (!view) return;
     Promise.resolve(view.next?.()).catch(() => {});
+  }, []);
+
+  const handleClearSearch = useCallback(() => {
+    searchRunRef.current += 1;
+    setSearchQuery('');
+    setSearchResults([]);
+    setSearchBusy(false);
+    setSearchDone(false);
+    viewRef.current?.clearSearch?.();
+  }, []);
+
+  const handleRunSearch = useCallback(async () => {
+    const view = viewRef.current;
+    const q = searchQuery.trim();
+    if (!view || !view.search || q.length < 2) return;
+    const runId = ++searchRunRef.current;
+    setSearchBusy(true);
+    setSearchDone(false);
+    setSearchResults([]);
+    const hits: { cfi: string; excerpt: string; label?: string }[] = [];
+    try {
+      for await (const res of view.search({ query: q })) {
+        if (searchRunRef.current !== runId) return;
+        if (res === 'done') break;
+        if (typeof res === 'object' && res !== null && 'subitems' in res && Array.isArray(res.subitems)) {
+          const sectionLabel = typeof res.label === 'string' ? res.label : undefined;
+          for (const sub of res.subitems) {
+            const rawExcerpt = sub.excerpt as
+              | string
+              | { pre?: string; match?: string; post?: string }
+              | undefined;
+            const excerpt =
+              typeof rawExcerpt === 'string'
+                ? rawExcerpt
+                : `${rawExcerpt?.pre ?? ''}${rawExcerpt?.match ?? ''}${rawExcerpt?.post ?? ''}`;
+            hits.push({
+              cfi: sub.cfi,
+              excerpt: excerpt.replace(/\s+/g, ' ').trim(),
+              label: sectionLabel,
+            });
+            if (hits.length >= 50) break;
+          }
+          setSearchResults([...hits]);
+          if (hits.length >= 50) break;
+        }
+      }
+      if (searchRunRef.current === runId) {
+        setSearchDone(true);
+      }
+    } catch {
+      // ignore search errors
+    } finally {
+      if (searchRunRef.current === runId) {
+        setSearchBusy(false);
+      }
+    }
+  }, [searchQuery]);
+
+  const handleJumpSearchResult = useCallback((cfi: string) => {
+    const view = viewRef.current;
+    setTocOpen(false);
+    if (!view) return;
+    Promise.resolve(view.goTo(cfi)).catch(() => {});
   }, []);
 
   const handleSelectTocItem = useCallback((item: FlatTocItem) => {
@@ -226,6 +296,11 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     setActiveSection(0);
     setPageInfo('');
     setPctText('0%');
+    searchRunRef.current += 1;
+    setSearchQuery('');
+    setSearchResults([]);
+    setSearchBusy(false);
+    setSearchDone(false);
 
     let view: FoliateViewElement | null = null;
 
@@ -545,27 +620,89 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-2 text-xs">
-              {toc.map((item, i) => {
-                const isActive =
-                  (item.href && activeHref === item.href) ||
-                  (typeof item.sectionIndex === 'number' && item.sectionIndex === activeSection);
-                return (
+            <form
+              className="flex shrink-0 items-center gap-1.5 border-b border-current/10 px-3 py-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRunSearch();
+              }}
+            >
+              <div className="relative flex flex-1 items-center">
+                <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 opacity-50" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar neste livro..."
+                  className="w-full rounded-lg border border-current/15 bg-transparent py-1.5 pl-7 pr-7 text-xs outline-none focus:border-current/40"
+                />
+                {(searchQuery || searchResults.length > 0 || searchDone) && (
                   <button
-                    key={`${item.href ?? item.sectionIndex}-${i}`}
                     type="button"
-                    onClick={() => handleSelectTocItem(item)}
-                    className={`block w-full truncate rounded-lg py-2.5 pr-3 text-left transition ${
-                      isActive
-                        ? 'bg-current/12 font-semibold'
-                        : 'opacity-80 hover:bg-current/6 hover:opacity-100'
-                    }`}
-                    style={{ paddingLeft: `${12 + Math.min(item.depth, 4) * 14}px` }}
+                    onClick={handleClearSearch}
+                    className="absolute right-1.5 rounded p-0.5 opacity-60 hover:opacity-100"
+                    aria-label="Limpar busca"
                   >
-                    {item.label}
+                    <X className="h-3 w-3" />
                   </button>
-                );
-              })}
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={searchBusy || searchQuery.trim().length < 2}
+                className="shrink-0 rounded-lg border border-current/20 px-2.5 py-1.5 text-[11px] font-medium transition hover:bg-current/10 disabled:opacity-40"
+              >
+                {searchBusy ? '...' : 'Ir'}
+              </button>
+            </form>
+            <div className="flex-1 overflow-y-auto p-2 text-xs">
+              {searchQuery.trim().length >= 2 && (searchBusy || searchDone || searchResults.length > 0) ? (
+                <div className="space-y-1">
+                  <div className="px-2 pb-1 text-[10px] uppercase tracking-wider opacity-60">
+                    {searchBusy
+                      ? `Buscando... (${searchResults.length})`
+                      : searchResults.length === 0
+                        ? 'Nenhum resultado encontrado'
+                        : `${searchResults.length}${searchResults.length >= 50 ? '+' : ''} ocorrência(s)`}
+                  </div>
+                  {searchResults.map((hit, i) => (
+                    <button
+                      key={`${hit.cfi}-${i}`}
+                      type="button"
+                      onClick={() => handleJumpSearchResult(hit.cfi)}
+                      className="block w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-current/8"
+                    >
+                      {hit.label && (
+                        <div className="truncate text-[10px] font-semibold opacity-70">
+                          {hit.label}
+                        </div>
+                      )}
+                      <div className="line-clamp-2 text-[11px] opacity-90">{hit.excerpt}</div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                toc.map((item, i) => {
+                  const isActive =
+                    (item.href && activeHref === item.href) ||
+                    (typeof item.sectionIndex === 'number' && item.sectionIndex === activeSection);
+                  return (
+                    <button
+                      key={`${item.href ?? item.sectionIndex}-${i}`}
+                      type="button"
+                      onClick={() => handleSelectTocItem(item)}
+                      className={`block w-full truncate rounded-lg py-2.5 pr-3 text-left transition ${
+                        isActive
+                          ? 'bg-current/12 font-semibold'
+                          : 'opacity-80 hover:bg-current/6 hover:opacity-100'
+                      }`}
+                      style={{ paddingLeft: `${12 + Math.min(item.depth, 4) * 14}px` }}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })
+              )}
             </div>
           </aside>
         </div>

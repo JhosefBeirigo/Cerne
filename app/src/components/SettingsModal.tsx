@@ -133,6 +133,12 @@ export function SettingsModal({
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
   const [dupMsg, setDupMsg] = useState<string | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{
+    status: 'up-to-date' | 'available' | 'error';
+    message: string;
+    url?: string;
+  } | null>(null);
   const currentUiFontId = normalizeReaderFontId(settings.uiFontFamily ?? 'noto-sans');
   const currentUiFontSize = Math.min(
     24,
@@ -283,6 +289,53 @@ export function SettingsModal({
       ? settings.indexedFormats.filter((f) => f !== fmt)
       : [...settings.indexedFormats, fmt];
     onUpdateSettings({ ...settings, indexedFormats: next });
+  };
+
+  const handleCheckUpdates = async () => {
+    const CURRENT_VERSION = 'v0.1.0';
+    setUpdateBusy(true);
+    setUpdateInfo(null);
+    try {
+      const resp = await fetch(
+        'https://api.github.com/repos/JhosefBeirigo/Cerne/releases/latest',
+        { headers: { Accept: 'application/vnd.github+json' } },
+      );
+      if (resp.status === 404) {
+        setUpdateInfo({
+          status: 'up-to-date',
+          message: `Você está na versão ${CURRENT_VERSION}. Nenhuma release publicada ainda.`,
+        });
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as { tag_name?: string; html_url?: string };
+      const latest = (data.tag_name ?? '').trim();
+      const url =
+        typeof data.html_url === 'string' && data.html_url.startsWith('https://github.com/')
+          ? data.html_url
+          : 'https://github.com/JhosefBeirigo/Cerne/releases';
+      if (latest && latest !== CURRENT_VERSION) {
+        setUpdateInfo({
+          status: 'available',
+          message: `Nova versão disponível: ${latest} (atual: ${CURRENT_VERSION}).`,
+          url,
+        });
+      } else {
+        setUpdateInfo({
+          status: 'up-to-date',
+          message: `Você já está na versão mais recente (${CURRENT_VERSION}).`,
+        });
+      }
+    } catch {
+      setUpdateInfo({
+        status: 'error',
+        message: 'Não foi possível verificar atualizações agora (verifique sua conexão).',
+      });
+    } finally {
+      setUpdateBusy(false);
+    }
   };
 
   const handleScanDuplicates = async () => {
@@ -1020,6 +1073,49 @@ export function SettingsModal({
                   (Argon2id + XChaCha20-Poly1305), shell Tauri v2 e interface
                   React + TypeScript + Tailwind.
                 </p>
+
+                <div className="space-y-2 rounded-xl border border-surface-border bg-surface-bg p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-ink-primary">Atualizações</div>
+                      <div className="text-[11px] text-ink-muted">
+                        Consulta as releases oficiais no GitHub
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckUpdates()}
+                      disabled={updateBusy}
+                      className="flex shrink-0 items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-[11px] font-medium text-ink-primary transition hover:bg-surface-hover disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${updateBusy ? 'animate-spin' : ''}`} />
+                      {updateBusy ? 'Verificando...' : 'Verificar atualizações'}
+                    </button>
+                  </div>
+                  {updateInfo && (
+                    <div
+                      className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                        updateInfo.status === 'available'
+                          ? 'bg-accent-soft text-accent'
+                          : updateInfo.status === 'error'
+                            ? 'bg-warn-soft text-warn'
+                            : 'bg-surface-panel text-ink-secondary'
+                      }`}
+                    >
+                      <div>{updateInfo.message}</div>
+                      {updateInfo.url && (
+                        <a
+                          href={updateInfo.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mt-1 inline-block font-semibold underline"
+                        >
+                          Baixar release no GitHub →
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

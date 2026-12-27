@@ -19,6 +19,7 @@ interface PdfCanvasReaderProps {
   zone?: 'public' | 'vault';
   currentPage: number;
   maxWidth: number;
+  rotation?: number;
   theme: ReaderTheme;
   layoutMode?: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
@@ -49,6 +50,7 @@ export default function PdfCanvasReader({
   zone,
   currentPage: page,
   maxWidth,
+  rotation = 0,
   theme,
   layoutMode = 'paged',
   onLoadedPages,
@@ -58,21 +60,28 @@ export default function PdfCanvasReader({
   const useNative = Boolean(isTauriRuntime() && fileId && zone === 'public');
   const [nativeFailed, setNativeFailed] = useState(false);
 
+  const rotateStyle =
+    rotation % 360 !== 0
+      ? { transform: `rotate(${rotation}deg)`, transformOrigin: 'center center' }
+      : undefined;
+
   if (useNative && !nativeFailed && fileId) {
     return (
-      <NativeMuPdfReader
-        fileId={fileId}
-        page={page}
-        maxWidth={maxWidth}
-        theme={theme}
-        layoutMode={layoutMode}
-        onLoadedPages={onLoadedPages}
-        onVisiblePageChange={onVisiblePageChange}
-        onFallback={() => {
-          setNativeFailed(true);
-          onFallbackRequestBytes?.();
-        }}
-      />
+      <div style={rotateStyle} className="transition-transform duration-200">
+        <NativeMuPdfReader
+          fileId={fileId}
+          page={page}
+          maxWidth={maxWidth}
+          theme={theme}
+          layoutMode={layoutMode}
+          onLoadedPages={onLoadedPages}
+          onVisiblePageChange={onVisiblePageChange}
+          onFallback={() => {
+            setNativeFailed(true);
+            onFallbackRequestBytes?.();
+          }}
+        />
+      </div>
     );
   }
 
@@ -83,15 +92,17 @@ export default function PdfCanvasReader({
   }
 
   return (
-    <PdfJsFallbackReader
-      data={data}
-      page={page}
-      maxWidth={maxWidth}
-      theme={theme}
-      layoutMode={layoutMode}
-      onLoadedPages={onLoadedPages}
-      onVisiblePageChange={onVisiblePageChange}
-    />
+    <div style={rotateStyle} className="transition-transform duration-200">
+      <PdfJsFallbackReader
+        data={data}
+        page={page}
+        maxWidth={maxWidth}
+        theme={theme}
+        layoutMode={layoutMode}
+        onLoadedPages={onLoadedPages}
+        onVisiblePageChange={onVisiblePageChange}
+      />
+    </div>
   );
 }
 

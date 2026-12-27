@@ -36,6 +36,19 @@ declare module 'foliate-js/view.js' {
     next: () => Promise<void> | void;
     goTo: (target: string | number | { fraction: number }) => Promise<void> | void;
     goToFraction: (fraction: number) => Promise<void> | void;
+    search?: (opts: {
+      query: string;
+      wholeWords?: boolean;
+      matchCase?: boolean;
+      matchDiacritics?: boolean;
+    }) => AsyncGenerator<
+      | string
+      | number
+      | { progress?: number; cfi?: string; excerpt?: string; label?: string; subitems?: Array<{ cfi: string; excerpt?: string }> },
+      void,
+      unknown
+    >;
+    clearSearch?: () => void;
   }
 
   export const View: { new (): FoliateViewElement };

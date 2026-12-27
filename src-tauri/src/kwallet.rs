@@ -42,7 +42,13 @@ impl KeyringBackend {
         match self {
             Self::KWallet => "KWallet (nativo)",
             Self::SecretService => "Secret Service (D-Bus)",
-            Self::Unavailable => "Indisponível (instale kwallet ou secret-service)",
+            Self::Unavailable => {
+                if cfg!(target_os = "android") {
+                    "Android Keystore (AES-256-GCM)"
+                } else {
+                    "Indisponível (instale kwallet ou secret-service)"
+                }
+            }
         }
     }
 
