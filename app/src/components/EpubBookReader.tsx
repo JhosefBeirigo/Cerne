@@ -287,6 +287,10 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const renderedChaptersRef = useRef<LoadedChapter[]>([]);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const pageViewportRef = useRef<HTMLDivElement>(null);
+  const pagedArticleRef = useRef<HTMLElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingLastPageRef = useRef(false);
   const activeChapterRef = useRef(0);
   const targetChapterRef = useRef(0);
 
@@ -299,6 +303,11 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const [loadingChapter, setLoadingChapter] = useState(false);
   const [chapterError, setChapterError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [colSize, setColSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const [subPage, setSubPage] = useState(0);
+  const [totalSubPages, setTotalSubPages] = useState(1);
+
+  const PAGE_GAP = 32;
 
   renderedChaptersRef.current = renderedChapters;
 
@@ -904,21 +913,101 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [tocOpen]);
 
+  // Mede o viewport exato do modo paginado (estilo KOReader/Kindle) com ResizeObserver.
+  useEffect(() => {
+    if (layoutMode !== 'paged' || loading) return;
+    const el = pageViewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.floor(el.clientWidth);
+      const h = Math.floor(el.clientHeight);
+      if (w > 0 && h > 0) {
+        setColSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [layoutMode, loading, loadingChapter]);
+
+  // Recalcula o total exato de páginas (colunas) do capítulo atual sempre que texto, fonte ou tela mudam.
+  useEffect(() => {
+    if (layoutMode !== 'paged' || loading || loadingChapter || colSize.width <= 0 || colSize.height <= 0) {
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const article = pagedArticleRef.current;
+      if (!article) return;
+      const stride = colSize.width + PAGE_GAP;
+      const pages = Math.max(1, Math.round((article.scrollWidth + PAGE_GAP) / stride));
+      setTotalSubPages(pages);
+      if (pendingLastPageRef.current) {
+        pendingLastPageRef.current = false;
+        setSubPage(Math.max(0, pages - 1));
+      } else {
+        setSubPage((prev) => Math.min(prev, Math.max(0, pages - 1)));
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [layoutMode, loading, loadingChapter, renderedChapters, colSize.width, colSize.height, fontSize, lineHeight, fontFamily]);
+
+  // Reseta subpágina ao trocar de capítulo no modo paginado.
+  useEffect(() => {
+    if (layoutMode !== 'paged') return;
+    if (!pendingLastPageRef.current) {
+      setSubPage(0);
+    }
+  }, [layoutMode, chapterIndex]);
+
+  const flipSubPage = useCallback(
+    (delta: number) => {
+      if (layoutMode !== 'paged') {
+        goToChapter(targetChapterRef.current + delta);
+        return;
+      }
+      if (delta > 0) {
+        if (subPage < totalSubPages - 1) {
+          setSubPage((p) => Math.min(totalSubPages - 1, p + 1));
+        } else if (targetChapterRef.current < chapters.length - 1) {
+          pendingLastPageRef.current = false;
+          goToChapter(targetChapterRef.current + 1);
+        }
+      } else if (delta < 0) {
+        if (subPage > 0) {
+          setSubPage((p) => Math.max(0, p - 1));
+        } else if (targetChapterRef.current > 0) {
+          pendingLastPageRef.current = true;
+          goToChapter(targetChapterRef.current - 1);
+        }
+      }
+    },
+    [layoutMode, subPage, totalSubPages, chapters.length, goToChapter],
+  );
+
   useImperativeHandle(
     ref,
     () => ({
-      prev: () => goToChapter(targetChapterRef.current - 1),
-      next: () => goToChapter(targetChapterRef.current + 1),
-      goToChapter: (index: number) => goToChapter(index),
+      prev: () => flipSubPage(-1),
+      next: () => flipSubPage(1),
+      goToChapter: (index: number) => {
+        pendingLastPageRef.current = false;
+        goToChapter(index);
+      },
       goToPercent: (percent: number) => {
         if (chapters.length === 0) return;
+        pendingLastPageRef.current = false;
         const target = Math.round(
           (Math.min(100, Math.max(0, percent)) / 100) * (chapters.length - 1),
         );
         goToChapter(target);
       },
     }),
-    [chapters.length, goToChapter],
+    [chapters.length, goToChapter, flipSubPage],
   );
 
   // Intercepta cliques em `<a href>` (internos trocam de capítulo; externos são bloqueados com segurança).
@@ -986,9 +1075,17 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     `Capítulo ${chapterIndex + 1}`;
 
   return (
-    <div ref={rootRef} className="mx-auto w-full" style={{ maxWidth }}>
+    <div
+      ref={rootRef}
+      className={`mx-auto w-full ${layoutMode === 'paged' ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : ''}`}
+      style={{ maxWidth }}
+    >
       {/* Barra compacta do capítulo + sumário */}
-      <div className="mb-6 flex items-center justify-between gap-2 border-b border-current/10 pb-2 text-xs opacity-85">
+      <div
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-current/10 pb-2 text-xs opacity-85 ${
+          layoutMode === 'paged' ? 'mb-2' : 'mb-6'
+        }`}
+      >
         <button
           type="button"
           aria-expanded={tocOpen}
@@ -1057,6 +1154,77 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
       {loadingChapter ? (
         <div className="py-16 text-center text-xs opacity-60">Carregando capítulo...</div>
+      ) : layoutMode === 'paged' ? (
+        (() => {
+          const item = renderedChapters[renderedChapters.length - 1];
+          const stride = colSize.width + PAGE_GAP;
+          return (
+            <div
+              ref={pageViewportRef}
+              className="relative min-h-0 flex-1 select-none overflow-hidden"
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                if (t) touchStartRef.current = { x: t.clientX, y: t.clientY };
+              }}
+              onTouchEnd={(e) => {
+                const start = touchStartRef.current;
+                touchStartRef.current = null;
+                const t = e.changedTouches[0];
+                if (!start || !t) return;
+                const dx = t.clientX - start.x;
+                const dy = t.clientY - start.y;
+                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                  e.stopPropagation();
+                  flipSubPage(dx < 0 ? 1 : -1);
+                }
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                const target = e.target as HTMLElement | null;
+                const anchor = target?.closest?.('a');
+                if (anchor && item) {
+                  handleArticleClick(e, item.chapter.path);
+                  return;
+                }
+                if (window.getSelection()?.toString()) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+                if (relX < 0.28) {
+                  flipSubPage(-1);
+                } else if (relX > 0.72) {
+                  flipSubPage(1);
+                } else {
+                  onToggleChrome();
+                }
+              }}
+            >
+              {item && colSize.width > 0 && colSize.height > 0 && (
+                <article
+                  ref={pagedArticleRef}
+                  lang={bookLang}
+                  className="cerne-epub-body select-text break-words"
+                  style={{
+                    color: textColor,
+                    fontFamily,
+                    fontSize,
+                    lineHeight,
+                    width: colSize.width,
+                    height: colSize.height,
+                    columnWidth: `${colSize.width}px`,
+                    columnGap: `${PAGE_GAP}px`,
+                    columnFill: 'auto',
+                    boxSizing: 'border-box',
+                    overflow: 'visible',
+                    transform: `translateX(-${subPage * stride}px)`,
+                    transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    willChange: 'transform',
+                  }}
+                  dangerouslySetInnerHTML={{ __html: item.html }}
+                />
+              )}
+            </div>
+          );
+        })()
       ) : (
         <div className="space-y-12">
           {renderedChapters.map((item, pos) => (
@@ -1111,29 +1279,32 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             )}
           </div>
         ) : (
-          <div className="mt-10 flex items-center justify-between border-t border-current/10 pt-4 text-xs">
+          <div className="mt-2 flex shrink-0 items-center justify-between border-t border-current/10 pt-2 text-[11px]">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                goToChapter(chapterIndex - 1);
+                flipSubPage(-1);
               }}
-              disabled={chapterIndex <= 0}
-              className="flex items-center gap-1 rounded-lg border border-current/20 px-3 py-1.5 transition hover:bg-current/10 disabled:opacity-30"
+              disabled={chapterIndex <= 0 && subPage <= 0}
+              className="flex items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1 transition hover:bg-current/10 disabled:opacity-30"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
-              Capítulo anterior
+              Anterior
             </button>
+            <span className="tabular-nums opacity-70">
+              pág. {subPage + 1}/{totalSubPages}
+            </span>
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                goToChapter(chapterIndex + 1);
+                flipSubPage(1);
               }}
-              disabled={chapterIndex >= chapters.length - 1}
-              className="flex items-center gap-1 rounded-lg border border-current/20 px-3 py-1.5 transition hover:bg-current/10 disabled:opacity-30"
+              disabled={chapterIndex >= chapters.length - 1 && subPage >= totalSubPages - 1}
+              className="flex items-center gap-1 rounded-lg border border-current/20 px-2.5 py-1 transition hover:bg-current/10 disabled:opacity-30"
             >
-              Próximo capítulo
+              Próxima
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>

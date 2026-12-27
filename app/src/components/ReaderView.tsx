@@ -1267,11 +1267,16 @@ export function ReaderView({
       {/* Área principal de leitura / edição (clique no centro alterna modo foco total) */}
       <div
         ref={scrollContainerRef}
-        className={`flex-1 overflow-y-auto ${
-          document.format === 'PDF' ? 'px-1 py-2 sm:px-6 sm:py-6' : 'px-4 py-4 sm:py-10'
+        className={`flex-1 ${
+          document.format === 'EPUB' && prefs.layoutMode === 'paged'
+            ? 'flex flex-col overflow-hidden px-4 py-2 sm:py-4'
+            : document.format === 'PDF'
+              ? 'overflow-y-auto px-1 py-2 sm:px-6 sm:py-6'
+              : 'overflow-y-auto px-4 py-4 sm:py-10'
         }`}
         style={
-          document.format === 'PDF'
+          document.format === 'PDF' ||
+          (document.format === 'EPUB' && prefs.layoutMode === 'paged')
             ? undefined
             : {
                 paddingLeft: `min(${prefs.marginX}px, 5vw)`,
@@ -1289,7 +1294,11 @@ export function ReaderView({
         }}
       >
         <div
-          className="mx-auto w-full transition-all"
+          className={`mx-auto w-full transition-all ${
+            document.format === 'EPUB' && prefs.layoutMode === 'paged'
+              ? 'flex min-h-0 flex-1 flex-col'
+              : ''
+          }`}
           style={{
             maxWidth: prefs.maxWidth,
             fontFamily: getReaderFontCss(prefs.fontFamily),
