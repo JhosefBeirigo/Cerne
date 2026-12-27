@@ -852,26 +852,23 @@ export function ReaderView({
       __cernePageFlip?: (dir: 'up' | 'down') => void;
     };
     const flipPage = (dir: 'up' | 'down') => {
+      if (document.format === 'EPUB') {
+        if (dir === 'up') epubRef.current?.prev();
+        else epubRef.current?.next();
+        return;
+      }
       if (dir === 'up') {
-        if (document.format === 'EPUB' && epubRef.current) {
-          epubRef.current.prev();
-        } else {
-          setCurrentPage((p) => {
-            const next = Math.max(1, p - 1);
-            onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
-            return next;
-          });
-        }
+        setCurrentPage((p) => {
+          const next = Math.max(1, p - 1);
+          onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
+          return next;
+        });
       } else if (dir === 'down') {
-        if (document.format === 'EPUB' && epubRef.current) {
-          epubRef.current.next();
-        } else {
-          setCurrentPage((p) => {
-            const next = Math.min(totalPages, p + 1);
-            onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
-            return next;
-          });
-        }
+        setCurrentPage((p) => {
+          const next = Math.min(totalPages, p + 1);
+          onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
+          return next;
+        });
       }
     };
     win.__cerneReaderActive = true;
@@ -899,9 +896,9 @@ export function ReaderView({
         backgroundColor: t.bg,
         color: t.text,
         paddingTop: 'var(--cerne-cutout-top, env(safe-area-inset-top))',
-        paddingBottom: 'env(safe-area-inset-bottom)',
-        paddingLeft: 'env(safe-area-inset-left)',
-        paddingRight: 'env(safe-area-inset-right)',
+        paddingBottom: 'var(--cerne-cutout-bottom, env(safe-area-inset-bottom))',
+        paddingLeft: 'var(--cerne-cutout-left, env(safe-area-inset-left))',
+        paddingRight: 'var(--cerne-cutout-right, env(safe-area-inset-right))',
       }}
     >
       {/* Barra superior (overlay flutuante no EPUB estilo Moon+ Reader; barra fina Sumatra no PDF) */}
@@ -914,8 +911,10 @@ export function ReaderView({
         style={{
           backgroundColor: t.panel,
           borderColor: t.border,
-          paddingTop: isEpub ? 'var(--cerne-cutout-top, 0px)' : undefined,
-          minHeight: isEpub ? 'calc(2.75rem + var(--cerne-cutout-top, 0px))' : '2.75rem',
+          paddingTop: isEpub ? 'var(--cerne-cutout-top, env(safe-area-inset-top))' : undefined,
+          minHeight: isEpub
+            ? 'calc(2.75rem + var(--cerne-cutout-top, env(safe-area-inset-top)))'
+            : '2.75rem',
         }}
       >
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">

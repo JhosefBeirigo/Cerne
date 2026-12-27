@@ -164,17 +164,14 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const handlePrev = useCallback(() => {
     const view = viewRef.current;
     if (!view) return;
-    const dist =
-      layoutModeRef.current === 'scroll' ? Math.max(200, window.innerHeight * 0.85) : undefined;
-    void (view.prev as (d?: number) => Promise<void> | void)?.(dist);
+    // Passa undefined para o foliate-js usar o tamanho real do #container em ambos os modos.
+    Promise.resolve(view.prev?.()).catch(() => {});
   }, []);
 
   const handleNext = useCallback(() => {
     const view = viewRef.current;
     if (!view) return;
-    const dist =
-      layoutModeRef.current === 'scroll' ? Math.max(200, window.innerHeight * 0.85) : undefined;
-    void (view.next as (d?: number) => Promise<void> | void)?.(dist);
+    Promise.resolve(view.next?.()).catch(() => {});
   }, []);
 
   const handleSelectTocItem = useCallback((item: FlatTocItem) => {
