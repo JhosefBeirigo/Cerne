@@ -2511,45 +2511,44 @@ async fn vault_delete_entry(app: tauri::AppHandle, entry_id: String) -> Result<(
 pub fn run() {
     harden_linux_process();
 
-    let data_dir = match default_data_dir() {
-        Ok(d) => d,
-        Err(err) => {
-            eprintln!("cerne: {err}");
-            std::process::exit(1);
-        }
-    };
-    if let Err(err) = ensure_private_dir(&data_dir) {
-        eprintln!("cerne: {err}");
-        std::process::exit(1);
-    }
-    let mut db = match StorageDb::open(data_dir.join("library.db")) {
-        Ok(db) => db,
-        Err(err) => {
-            eprintln!("cerne: falha ao abrir library.db: {err}");
-            std::process::exit(1);
-        }
-    };
-    if !db.is_read_only_future_schema() {
-        if let Err(err) = ensure_default_folders(&mut db) {
-            eprintln!("cerne: falha ao preparar pastas iniciais: {err}");
-            std::process::exit(1);
-        }
-    }
-
-    let app_state = AppState {
-        data_dir,
-        db: Mutex::new(db),
-        vault: Mutex::new(VaultSlot {
-            epoch: 0,
-            session: None,
-        }),
-        vault_setup_lock: Mutex::new(()),
-        gdrive_epoch: Mutex::new(0),
-        gdrive_sync_active: std::sync::atomic::AtomicBool::new(false),
-    };
-
     if let Err(err) = tauri::Builder::default()
-        .manage(app_state)
+        .setup(|app| {
+            let data_dir = if cfg!(target_os = "android") {
+                app.path()
+                    .app_data_dir()
+                    .map_err(|e| format!("falha ao obter diretório Android: {e}"))?
+            } else {
+                default_data_dir().or_else(|_| {
+                    app.path()
+                        .app_data_dir()
+                        .map_err(|e| format!("falha ao obter diretório de dados: {e}"))
+                })?
+            };
+            fs::create_dir_all(&data_dir).map_err(|e| format!("falha ao criar data_dir: {e}"))?;
+            #[cfg(not(target_os = "android"))]
+            {
+                ensure_private_dir(&data_dir)?;
+            }
+            let mut db = StorageDb::open(data_dir.join("library.db"))
+                .map_err(|e| format!("falha ao abrir library.db: {e}"))?;
+            if !db.is_read_only_future_schema() {
+                ensure_default_folders(&mut db)
+                    .map_err(|e| format!("falha ao preparar pastas iniciais: {e}"))?;
+            }
+            let app_state = AppState {
+                data_dir,
+                db: Mutex::new(db),
+                vault: Mutex::new(VaultSlot {
+                    epoch: 0,
+                    session: None,
+                }),
+                vault_setup_lock: Mutex::new(()),
+                gdrive_epoch: Mutex::new(0),
+                gdrive_sync_active: std::sync::atomic::AtomicBool::new(false),
+            };
+            app.manage(app_state);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_library,
             search_library,
