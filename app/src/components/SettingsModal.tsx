@@ -38,6 +38,8 @@ export interface AppSettings {
   maxIndexMb: number;
   indexedFormats: DocFormat[];
   ocrEnabled: boolean;
+  uiFontFamily: string;
+  uiFontSize: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -48,6 +50,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxIndexMb: 2,
   indexedFormats: ['PDF', 'EPUB', 'DOCX', 'MD', 'TXT'],
   ocrEnabled: false,
+  uiFontFamily: 'noto-sans',
+  uiFontSize: 16,
 };
 
 type SettingsTab = 'appearance' | 'sync' | 'indexing' | 'vault' | 'about';
@@ -87,64 +91,19 @@ export function SettingsModal({
   const [clientSecretInput, setClientSecretInput] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
-  const [readerFontId, setReaderFontId] = useState('noto-serif');
-  const [readerFontSize, setReaderFontSize] = useState(18);
-  const [readerPrefsRaw, setReaderPrefsRaw] = useState<Record<string, unknown>>({});
+  const currentUiFontId = normalizeReaderFontId(settings.uiFontFamily ?? 'noto-sans');
+  const currentUiFontSize = Math.min(
+    24,
+    Math.max(12, Number.isFinite(settings.uiFontSize) ? settings.uiFontSize : 16),
+  );
 
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    const applyRaw = (raw: string | null) => {
-      if (cancelled || !raw) return;
-      try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (parsed && typeof parsed === 'object') {
-          setReaderPrefsRaw(parsed);
-          setReaderFontId(normalizeReaderFontId(parsed.fontFamily));
-          if (typeof parsed.fontSize === 'number' && Number.isFinite(parsed.fontSize)) {
-            setReaderFontSize(Math.min(40, Math.max(12, parsed.fontSize)));
-          }
-        }
-      } catch {
-        // ignore
-      }
-    };
-    if (isTauriRuntime()) {
-      void invokeCommand<string | null>('get_setting', { key: 'reader.prefs' })
-        .then(applyRaw)
-        .catch(() => {});
-    } else {
-      try {
-        applyRaw(localStorage.getItem('cerne-reader-prefs'));
-      } catch {
-        // ignore
-      }
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
-
-  const updateReaderTypography = (nextFontId: string, nextFontSize: number) => {
-    const clamped = Math.min(40, Math.max(12, nextFontSize));
-    setReaderFontId(nextFontId);
-    setReaderFontSize(clamped);
-    const merged = {
-      ...readerPrefsRaw,
-      fontFamily: nextFontId,
-      fontSize: clamped,
-    };
-    setReaderPrefsRaw(merged);
-    const serialized = JSON.stringify(merged);
-    if (isTauriRuntime()) {
-      void invokeCommand('set_setting', { key: 'reader.prefs', value: serialized }).catch(() => {});
-    } else {
-      try {
-        localStorage.setItem('cerne-reader-prefs', serialized);
-      } catch {
-        // ignore
-      }
-    }
+  const updateUiTypography = (nextFontId: string, nextFontSize: number) => {
+    const clamped = Math.min(24, Math.max(12, nextFontSize));
+    onUpdateSettings({
+      ...settings,
+      uiFontFamily: nextFontId,
+      uiFontSize: clamped,
+    });
   };
 
   useEffect(() => {
@@ -384,27 +343,27 @@ export function SettingsModal({
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                        Fonte e tamanho de leitura
+                        Fonte e tamanho da interface
                       </div>
                       <div className="text-[11px] text-ink-muted">
-                        Aplicado ao leitor de livros (EPUB) e notas (MD/TXT)
+                        Altera o texto de todo o aplicativo ao vivo
                       </div>
                     </div>
                     <div className="flex items-center overflow-hidden rounded-lg border border-surface-border bg-surface-bg">
                       <button
-                        onClick={() => updateReaderTypography(readerFontId, readerFontSize - 2)}
+                        onClick={() => updateUiTypography(currentUiFontId, currentUiFontSize - 1)}
                         className="px-2.5 py-1 text-xs font-medium text-ink-primary transition hover:bg-surface-hover"
-                        aria-label="Diminuir fonte de leitura"
+                        aria-label="Diminuir fonte da interface"
                       >
                         A-
                       </button>
                       <span className="border-x border-surface-border px-2 py-1 text-[11px] tabular-nums text-ink-secondary">
-                        {readerFontSize}px
+                        {currentUiFontSize}px
                       </span>
                       <button
-                        onClick={() => updateReaderTypography(readerFontId, readerFontSize + 2)}
+                        onClick={() => updateUiTypography(currentUiFontId, currentUiFontSize + 1)}
                         className="px-2.5 py-1 text-xs font-semibold text-ink-primary transition hover:bg-surface-hover"
-                        aria-label="Aumentar fonte de leitura"
+                        aria-label="Aumentar fonte da interface"
                       >
                         A+
                       </button>
@@ -414,22 +373,21 @@ export function SettingsModal({
                   <input
                     type="range"
                     min={12}
-                    max={40}
+                    max={24}
                     step={1}
-                    value={readerFontSize}
-                    onChange={(e) => updateReaderTypography(readerFontId, Number(e.target.value))}
+                    value={currentUiFontSize}
+                    onChange={(e) => updateUiTypography(currentUiFontId, Number(e.target.value))}
                     className="w-full accent-accent"
                   />
 
                   <div
                     className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2 text-ink-primary"
                     style={{
-                      fontFamily: getReaderFontCss(readerFontId),
-                      fontSize: Math.min(28, readerFontSize),
+                      fontFamily: getReaderFontCss(currentUiFontId),
                       lineHeight: 1.45,
                     }}
                   >
-                    A leitura offline é confortável com tipografia serifada.
+                    Prévia da interface — Cerne Biblioteca Offline
                   </div>
 
                   <div className="space-y-2.5">
@@ -446,11 +404,11 @@ export function SettingsModal({
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           {READER_FONTS.filter((f) => f.category === cat).map((font) => {
-                            const active = readerFontId === font.id;
+                            const active = currentUiFontId === font.id;
                             return (
                               <button
                                 key={font.id}
-                                onClick={() => updateReaderTypography(font.id, readerFontSize)}
+                                onClick={() => updateUiTypography(font.id, currentUiFontSize)}
                                 className={`flex items-center justify-between truncate rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
                                   active
                                     ? 'border-accent bg-accent-soft/50 font-semibold text-accent'

@@ -42,6 +42,7 @@ import {
   type Zone,
 } from './lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from './lib/tauriBridge';
+import { getReaderFontCss, normalizeReaderFontId } from './lib/readerFonts';
 import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
 
 type SortBy = 'recent' | 'title' | 'progress';
@@ -129,6 +130,11 @@ function parseSettings(raw: string | null): AppSettings {
             typeof parsed.ocrEnabled === 'boolean'
               ? parsed.ocrEnabled
               : DEFAULT_SETTINGS.ocrEnabled,
+          uiFontFamily: normalizeReaderFontId(parsed.uiFontFamily ?? DEFAULT_SETTINGS.uiFontFamily),
+          uiFontSize:
+            typeof parsed.uiFontSize === 'number' && Number.isFinite(parsed.uiFontSize)
+              ? Math.min(24, Math.max(12, parsed.uiFontSize))
+              : DEFAULT_SETTINGS.uiFontSize,
         };
       }
     }
@@ -345,6 +351,17 @@ export function App() {
       // ignore
     }
   }, [theme, settingsHydrated]);
+
+  // Aplica fonte e escala global da interface ao vivo (`rem` raiz + variável CSS `--font-ui`).
+  useEffect(() => {
+    const uiFontId = normalizeReaderFontId(settings.uiFontFamily ?? 'noto-sans');
+    const uiSize = Math.min(
+      24,
+      Math.max(12, Number.isFinite(settings.uiFontSize) ? settings.uiFontSize : 16),
+    );
+    document.documentElement.style.fontSize = `${uiSize}px`;
+    document.documentElement.style.setProperty('--font-ui', getReaderFontCss(uiFontId));
+  }, [settings.uiFontFamily, settings.uiFontSize]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
