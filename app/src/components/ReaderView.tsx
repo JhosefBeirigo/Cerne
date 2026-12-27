@@ -845,9 +845,45 @@ export function ReaderView({
     onUpdateProgress(document.id, pct, clamped, totalPages);
   };
 
+  // Registra o leitor como ativo para os botões de Volume +/- no Android trocarem páginas.
+  useEffect(() => {
+    const win = window as unknown as { __cerneReaderActive?: boolean };
+    win.__cerneReaderActive = true;
+    const onVolumeKey = (ev: Event) => {
+      const dir = (ev as CustomEvent<'up' | 'down'>).detail;
+      if (dir === 'up') {
+        if (document.format === 'EPUB' && epubRef.current) {
+          epubRef.current.prev();
+        } else {
+          setCurrentPage((p) => {
+            const next = Math.max(1, p - 1);
+            onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
+            return next;
+          });
+        }
+      } else if (dir === 'down') {
+        if (document.format === 'EPUB' && epubRef.current) {
+          epubRef.current.next();
+        } else {
+          setCurrentPage((p) => {
+            const next = Math.min(totalPages, p + 1);
+            onUpdateProgress(document.id, Math.round((next / totalPages) * 100), next, totalPages);
+            return next;
+          });
+        }
+      }
+    };
+    window.addEventListener('cerne-volume-key', onVolumeKey);
+    return () => {
+      win.__cerneReaderActive = false;
+      window.removeEventListener('cerne-volume-key', onVolumeKey);
+    };
+  }, [document.format, document.id, totalPages, onUpdateProgress]);
+
   const t = READER_THEME_STYLES[prefs.theme];
   const visibleText = pages[(currentPage - 1) % pages.length];
   const progressPct = Math.round((currentPage / totalPages) * 100);
+  const isEpub = document.format === 'EPUB';
 
   return (
     <div
@@ -861,9 +897,11 @@ export function ReaderView({
         paddingRight: 'env(safe-area-inset-right)',
       }}
     >
-      {/* Barra superior (oculta no modo foco total) */}
+      {/* Barra superior (overlay flutuante no EPUB estilo Moon+ Reader; barra fina Sumatra no PDF) */}
       <header
-        className={`flex h-12 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-all duration-200 sm:h-14 sm:gap-3 sm:px-4 ${
+        className={`${
+          isEpub ? 'absolute inset-x-0 top-0 z-30 shadow-lg backdrop-blur-md' : 'relative'
+        } flex h-11 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-all duration-200 sm:h-12 sm:gap-3 sm:px-4 ${
           chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0'
         }`}
         style={{ backgroundColor: t.panel, borderColor: t.border }}
@@ -1404,7 +1442,9 @@ export function ReaderView({
       {/* Barra inferior de progresso (oculta no modo foco total ou edição) */}
       {!isEditable && (
         <footer
-          className={`flex h-12 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs transition-all duration-200 sm:gap-4 sm:px-6 ${
+          className={`${
+            isEpub ? 'absolute inset-x-0 bottom-0 z-30 shadow-lg backdrop-blur-md' : 'relative'
+          } flex h-11 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs transition-all duration-200 sm:h-12 sm:gap-4 sm:px-6 ${
             chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'
           }`}
           style={{ backgroundColor: t.panel, borderColor: t.border, color: t.muted }}

@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, List } from 'lucide-react';
+import { List, X } from 'lucide-react';
 import {
   forwardRef,
   useCallback,
@@ -38,7 +38,8 @@ export interface EpubBookReaderProps {
 
 interface FlatTocItem {
   label: string;
-  href: string;
+  href?: string;
+  sectionIndex?: number;
   depth: number;
 }
 
@@ -84,8 +85,8 @@ function buildStyles(opts: {
       text-align: justify;
       hyphens: auto;
       -webkit-hyphens: auto;
-      margin-top: 0.45em;
-      margin-bottom: 0.45em;
+      margin-top: 0.42em;
+      margin-bottom: 0.42em;
     }
     a, a:link, a:visited {
       color: inherit;
@@ -100,10 +101,17 @@ function buildStyles(opts: {
   `;
 }
 
+function formatClock(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
 /**
- * Leitor de EPUB (e MOBI/AZW3/FB2/CBZ) powered by **foliate-js** (MIT) —
- * o mesmo motor usado pelo Foliate e pelo Readest.
- * Paginação real por colunas, rolagem contínua, TOC aninhado, CFI e gestos nativos.
+ * Leitor de EPUB inspirado no **Moon+ Reader / Cool Reader** sobre o motor **`foliate-js`** (MIT):
+ * - Tela cheia sem barras que empurram o texto
+ * - Rodapé minimalista sempre legível (`Capítulo | pág. X/Y | HH:MM · %`)
+ * - Troca de página instantânea por: toque esquerda/direita (35%), swipe curto (18px) e Volume +/-
+ * - Gaveta de sumário em tela cheia (`fixed inset-0 z-[70]`) que nunca é cortada
  */
 const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function EpubBookReader(
   {
@@ -143,7 +151,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const [tocOpen, setTocOpen] = useState(false);
   const [activeLabel, setActiveLabel] = useState<string>('');
   const [activeHref, setActiveHref] = useState<string>('');
-  const [locText, setLocText] = useState<string>('');
+  const [activeSection, setActiveSection] = useState<number>(0);
+  const [pageInfo, setPageInfo] = useState<string>('');
+  const [pctText, setPctText] = useState<string>('0%');
+  const [clock, setClock] = useState<string>(() => formatClock());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setClock(formatClock()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const handlePrev = useCallback(() => {
     void viewRef.current?.prev?.();
@@ -153,9 +169,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     void viewRef.current?.next?.();
   }, []);
 
-  const handleGoToHref = useCallback((href: string) => {
+  const handleSelectTocItem = useCallback((item: FlatTocItem) => {
+    const view = viewRef.current;
     setTocOpen(false);
-    void viewRef.current?.goTo?.(href);
+    if (!view) return;
+    if (item.href) {
+      Promise.resolve(view.goTo(item.href)).catch(() => {
+        if (typeof item.sectionIndex === 'number') {
+          void view.goTo(item.sectionIndex);
+        }
+      });
+    } else if (typeof item.sectionIndex === 'number') {
+      void view.goTo(item.sectionIndex);
+    }
   }, []);
 
   useImperativeHandle(
@@ -190,7 +216,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     setTocOpen(false);
     setActiveLabel('');
     setActiveHref('');
-    setLocText('');
+    setActiveSection(0);
+    setPageInfo('');
+    setPctText('0%');
 
     let view: FoliateViewElement | null = null;
 
@@ -208,7 +236,6 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         host.appendChild(view);
         viewRef.current = view;
 
-        // Listeners do foliate-js
         const onRelocate = (ev: Event) => {
           const detail = (ev as CustomEvent<FoliateRelocateDetail>).detail;
           if (!detail) return;
@@ -217,25 +244,28 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               ? detail.fraction
               : 0;
           const pct = Math.min(100, Math.max(0, Math.round(fraction * 100)));
-          const secCurrent = (detail.section?.current ?? 0) + 1;
+          const secIdx = detail.section?.current ?? 0;
           const secTotal = Math.max(1, detail.section?.total ?? 1);
           const locCurrent = detail.location?.current;
           const locTotal = detail.location?.total;
 
+          setActiveSection(secIdx);
+          setPctText(`${pct}%`);
+
           if (detail.tocItem?.label) {
             setActiveLabel(detail.tocItem.label.replace(/\s+/g, ' ').trim());
             setActiveHref(detail.tocItem.href ?? '');
-          } else if (secTotal > 0) {
-            setActiveLabel(`Seção ${secCurrent}`);
+          } else {
+            setActiveLabel(`Capítulo ${secIdx + 1}`);
           }
 
           if (typeof locCurrent === 'number' && typeof locTotal === 'number' && locTotal > 0) {
-            setLocText(`${locCurrent + 1}/${locTotal} · ${pct}%`);
+            setPageInfo(`${locCurrent + 1} / ${locTotal}`);
           } else {
-            setLocText(`${pct}%`);
+            setPageInfo(`${secIdx + 1} / ${secTotal}`);
           }
 
-          onProgressRef.current(pct, secCurrent, secTotal, detail.cfi);
+          onProgressRef.current(pct, secIdx + 1, secTotal, detail.cfi);
         };
 
         const onLoad = (ev: Event) => {
@@ -243,12 +273,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           const doc = detail?.doc;
           if (!doc) return;
 
-          let touchStart: { x: number; y: number } | null = null;
+          // Swipe super responsivo estilo Moon+ Reader (limiar curto de 18px).
+          let touchStart: { x: number; y: number; t: number } | null = null;
+          let swiped = false;
           doc.addEventListener(
             'touchstart',
             (te) => {
               const t = te.touches[0];
-              if (t) touchStart = { x: t.clientX, y: t.clientY };
+              swiped = false;
+              if (t) touchStart = { x: t.clientX, y: t.clientY, t: Date.now() };
             },
             { passive: true },
           );
@@ -261,7 +294,11 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               if (!start || !t || layoutModeRef.current !== 'paged') return;
               const dx = t.clientX - start.x;
               const dy = t.clientY - start.y;
-              if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              const dt = Math.max(1, Date.now() - start.t);
+              const isQuickFlick = Math.abs(dx) > 16 && Math.abs(dx) / dt > 0.15;
+              const isShortSwipe = Math.abs(dx) > 22 && Math.abs(dx) > Math.abs(dy) * 1.1;
+              if (isQuickFlick || isShortSwipe) {
+                swiped = true;
                 if (dx < 0) void view?.next?.();
                 else void view?.prev?.();
               }
@@ -269,7 +306,12 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             { passive: true },
           );
 
+          // Zonas de toque Moon+ Reader: esquerda 35% (voltar), centro 30% (menu), direita 35% (avançar).
           doc.addEventListener('click', (ce) => {
+            if (swiped) {
+              swiped = false;
+              return;
+            }
             const target = ce.target as HTMLElement | null;
             if (target?.closest?.('a')) return;
             const sel = doc.getSelection?.()?.toString();
@@ -281,9 +323,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             }
             const width = doc.defaultView?.innerWidth || window.innerWidth || 1;
             const relX = ce.clientX / width;
-            if (relX < 0.28) {
+            if (relX < 0.35) {
               void view?.prev?.();
-            } else if (relX > 0.72) {
+            } else if (relX > 0.65) {
               void view?.next?.();
             } else {
               onToggleChromeRef.current();
@@ -291,7 +333,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           });
 
           doc.addEventListener('keydown', (ke) => {
-            if (ke.key === 'ArrowRight' || ke.key === 'PageDown') {
+            if (ke.key === 'ArrowRight' || ke.key === 'PageDown' || ke.key === ' ') {
               ke.preventDefault();
               void view?.next?.();
             } else if (ke.key === 'ArrowLeft' || ke.key === 'PageUp') {
@@ -312,21 +354,28 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           return;
         }
 
-        // Aplica modo (paginado vs rolagem), margens e estilos antes de exibir.
         const renderer = view.renderer;
         if (renderer) {
           renderer.setAttribute(
             'flow',
             layoutModeRef.current === 'scroll' ? 'scrolled' : 'paginated',
           );
-          renderer.setAttribute('gap', '5%');
-          renderer.setAttribute('margin', '20px');
+          renderer.setAttribute('gap', '4%');
+          renderer.setAttribute('margin', '16px');
           renderer.setAttribute('max-inline-size', `${Math.max(480, maxWidth)}px`);
           renderer.setAttribute('max-column-count', '1');
           renderer.setStyles?.(buildStyles(stylesRef.current));
         }
 
-        const flatToc = flattenToc(view.book?.toc);
+        let flatToc = flattenToc(view.book?.toc);
+        // Fallback: se o EPUB não trouxer TOC válido, lista as seções do livro para nunca travar troca de capítulo.
+        if (flatToc.length === 0 && view.book?.sections && view.book.sections.length > 0) {
+          flatToc = view.book.sections.map((_, idx) => ({
+            label: `Capítulo ${idx + 1}`,
+            sectionIndex: idx,
+            depth: 0,
+          }));
+        }
         setToc(flatToc);
 
         const savedCfi = initialCfiRef.current;
@@ -349,7 +398,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       } catch (err) {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : 'erro desconhecido';
-          setError(`Não foi possível abrir este livro com o foliate-js (${msg}).`);
+          setError(`Não foi possível abrir este livro (${msg}).`);
           setLoading(false);
         }
       }
@@ -369,7 +418,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     };
   }, [data]);
 
-  // Atualiza fluxo (paginado vs rolagem) ao vivo.
+  // Atualiza modo (paginado vs rolagem) ao vivo.
   useEffect(() => {
     const renderer = viewRef.current?.renderer;
     if (!renderer) return;
@@ -387,7 +436,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     );
   }, [bgColor, textColor, fontFamily, fontSize, lineHeight, maxWidth]);
 
-  // Fecha o sumário ao pressionar Escape.
+  // Fecha a gaveta de sumário com Escape.
   useEffect(() => {
     if (!tocOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -403,8 +452,10 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
   if (error) {
     return (
-      <div className="rounded-xl border border-warn/30 bg-warn-soft p-6 text-center text-xs text-warn">
-        {error}
+      <div className="p-6">
+        <div className="rounded-xl border border-warn/30 bg-warn-soft p-6 text-center text-xs text-warn">
+          {error}
+        </div>
       </div>
     );
   }
@@ -414,85 +465,87 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       className="relative flex h-full min-h-0 w-full flex-col overflow-hidden"
       style={{ backgroundColor: bgColor, color: textColor }}
     >
-      {/* Barra compacta do capítulo atual + botão de sumário */}
-      <div
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-current/10 px-3 py-1.5 text-xs opacity-85"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          aria-expanded={tocOpen}
-          onClick={() => setTocOpen((o) => !o)}
-          className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 transition hover:bg-current/10"
-          title="Abrir sumário do livro"
-        >
-          <List className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{activeLabel || 'Sumário'}</span>
-        </button>
-        {locText && <span className="shrink-0 text-[11px] tabular-nums opacity-75">{locText}</span>}
-      </div>
-
-      {/* Sumário aninhado real do livro */}
-      {tocOpen && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="cerne-pop absolute left-2 right-2 top-10 z-30 max-h-[65vh] overflow-y-auto rounded-xl border border-current/15 p-2 text-xs shadow-2xl sm:left-4 sm:right-auto sm:w-80"
-          style={{ backgroundColor: bgColor, color: textColor }}
-        >
-          {toc.length === 0 ? (
-            <div className="px-2.5 py-2 opacity-60">Este livro não possui sumário embutido.</div>
-          ) : (
-            toc.map((item, i) => (
-              <button
-                key={`${item.href}-${i}`}
-                type="button"
-                onClick={() => handleGoToHref(item.href)}
-                className={`block w-full truncate rounded-lg py-1.5 pr-2.5 text-left transition ${
-                  activeHref && activeHref === item.href
-                    ? 'bg-current/10 font-semibold'
-                    : 'opacity-80 hover:bg-current/5 hover:opacity-100'
-                }`}
-                style={{ paddingLeft: `${10 + Math.min(item.depth, 4) * 14}px` }}
-              >
-                {item.label}
-              </button>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* Área do motor foliate-js */}
+      {/* Área cheia de leitura (motor foliate-js) */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {loading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center text-xs opacity-65">
-            Abrindo livro com foliate-js...
+            Abrindo livro…
           </div>
         )}
         <div ref={hostRef} className="h-full w-full" />
       </div>
 
-      {/* Controles discretos no modo paginado */}
-      {layoutMode === 'paged' && !loading && (
-        <div
-          className="flex shrink-0 items-center justify-between border-t border-current/10 px-3 py-1 text-[11px] opacity-80 sm:hidden"
-          onClick={(e) => e.stopPropagation()}
+      {/* Linha de status minimalista estilo Moon+ Reader / Cool Reader */}
+      <div
+        className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-current/10 px-3 text-[11px] opacity-75"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          onClick={() => setTocOpen(true)}
+          className="flex min-w-0 max-w-[52%] items-center gap-1.5 rounded px-1 py-0.5 text-left transition hover:bg-current/10 hover:opacity-100"
+          title="Abrir sumário de capítulos"
         >
-          <button
-            type="button"
-            onClick={handlePrev}
-            className="flex items-center gap-0.5 rounded px-2 py-1 transition hover:bg-current/10"
+          <List className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{activeLabel || 'Sumário'}</span>
+        </button>
+        <span className="shrink-0 tabular-nums">{pageInfo}</span>
+        <span className="shrink-0 tabular-nums">
+          {clock} · {pctText}
+        </span>
+      </div>
+
+      {/* Gaveta de Sumário em tela cheia (nunca é cortada pelo container) */}
+      {tocOpen && (
+        <div
+          className="cerne-fade-in fixed inset-0 z-[70] flex bg-black/50 backdrop-blur-[1px]"
+          onClick={(e) => {
+            e.stopPropagation();
+            setTocOpen(false);
+          }}
+        >
+          <aside
+            className="cerne-slide-in-right flex h-full w-[82vw] max-w-xs flex-col border-r border-current/15 shadow-2xl"
+            style={{ backgroundColor: bgColor, color: textColor }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <ChevronLeft className="h-3.5 w-3.5" />
-            Anterior
-          </button>
-          <button
-            type="button"
-            onClick={handleNext}
-            className="flex items-center gap-0.5 rounded px-2 py-1 transition hover:bg-current/10"
-          >
-            Próxima
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
+            <div className="flex shrink-0 items-center justify-between border-b border-current/10 px-4 py-3">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <List className="h-4 w-4" />
+                <span>Sumário ({toc.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTocOpen(false)}
+                className="rounded-md p-1 opacity-70 transition hover:bg-current/10 hover:opacity-100"
+                aria-label="Fechar sumário"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-2 text-xs">
+              {toc.map((item, i) => {
+                const isActive =
+                  (item.href && activeHref === item.href) ||
+                  (typeof item.sectionIndex === 'number' && item.sectionIndex === activeSection);
+                return (
+                  <button
+                    key={`${item.href ?? item.sectionIndex}-${i}`}
+                    type="button"
+                    onClick={() => handleSelectTocItem(item)}
+                    className={`block w-full truncate rounded-lg py-2.5 pr-3 text-left transition ${
+                      isActive
+                        ? 'bg-current/12 font-semibold'
+                        : 'opacity-80 hover:bg-current/6 hover:opacity-100'
+                    }`}
+                    style={{ paddingLeft: `${12 + Math.min(item.depth, 4) * 14}px` }}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
         </div>
       )}
     </div>
