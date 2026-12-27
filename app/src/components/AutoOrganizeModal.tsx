@@ -37,10 +37,15 @@ export function AutoOrganizeModal({
   onClose,
 }: AutoOrganizeModalProps) {
   const [tab, setTab] = useState<Tab>('rules');
-  const [newField, setNewField] = useState<'format' | 'title' | 'content'>('content');
-  const [newValue, setNewValue] = useState('');
+  const [newField, setNewField] = useState<'format' | 'title' | 'content'>('format');
+  const [newValue, setNewValue] = useState('PDF');
   const [newTarget, setNewTarget] = useState('livros');
   const [newCategoryName, setNewCategoryName] = useState('');
+
+  const RULE_FORMATS = useMemo(
+    () => Array.from(new Set([...ALL_FORMATS, 'ODT', 'XLSX', 'ODS', 'XLS', 'HTML'])),
+    [],
+  );
 
   const publicFolders = useMemo(() => folders.filter((f) => f.zone === 'public'), [folders]);
   const ruleSuggestions = useMemo(
@@ -56,7 +61,7 @@ export function AutoOrganizeModal({
   if (!open) return null;
 
   const handleAddRule = () => {
-    const val = newField === 'format' ? newValue || 'EPUB' : newValue.trim();
+    const val = newField === 'format' ? newValue || 'PDF' : newValue.trim();
     if (!val) return;
     const customName = newCategoryName.trim();
     const targetFolderId = customName
@@ -189,23 +194,23 @@ export function AutoOrganizeModal({
                     onChange={(e) => {
                       const next = e.target.value as 'format' | 'title' | 'content';
                       setNewField(next);
-                      setNewValue(next === 'format' ? 'EPUB' : '');
+                      setNewValue(next === 'format' ? 'PDF' : '');
                     }}
                     className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
                   >
-                    <option value="content">Dentro da página (texto)</option>
+                    <option value="format">Formato / Extensão (PDF, EPUB...)</option>
                     <option value="title">No título</option>
-                    <option value="format">Formato</option>
+                    <option value="content">Dentro da página (texto)</option>
                   </select>
                   {newField === 'format' ? (
                     <select
-                      value={newValue || 'EPUB'}
+                      value={newValue || 'PDF'}
                       onChange={(e) => setNewValue(e.target.value)}
                       className="rounded border border-surface-border bg-surface-bg px-2 py-1 text-ink-primary outline-none"
                     >
-                      {ALL_FORMATS.map((fmt) => (
+                      {RULE_FORMATS.map((fmt) => (
                         <option key={fmt} value={fmt}>
-                          {fmt}
+                          .{fmt.toLowerCase()} ({fmt})
                         </option>
                       ))}
                     </select>
@@ -252,13 +257,7 @@ export function AutoOrganizeModal({
                 </div>
               </div>
 
-              <SuggestionPreview
-                suggestions={ruleSuggestions}
-                onApply={() => {
-                  onApplyMoves(ruleSuggestions);
-                  onClose();
-                }}
-              />
+              <SuggestionPreview suggestions={ruleSuggestions} />
             </>
           )}
 
@@ -266,10 +265,6 @@ export function AutoOrganizeModal({
             <SuggestionPreview
               suggestions={metadataSuggestions}
               emptyText="Todos os itens com metadado de autor já estão organizados."
-              onApply={() => {
-                onApplyMoves(metadataSuggestions);
-                onClose();
-              }}
             />
           )}
 
@@ -311,6 +306,37 @@ export function AutoOrganizeModal({
             </div>
           )}
         </div>
+
+        {/* Rodapé fixo sempre visível para aplicar as regras sem precisar rolar */}
+        {(tab === 'rules' || tab === 'metadata') && (
+          <div className="flex items-center justify-between border-t border-surface-border bg-surface-panel px-5 py-3 text-xs">
+            <span className="text-ink-muted">
+              {(() => {
+                const activeCount =
+                  tab === 'rules' ? ruleSuggestions.length : metadataSuggestions.length;
+                return activeCount === 0
+                  ? 'Nenhuma movimentação pendente.'
+                  : `${activeCount} ${activeCount === 1 ? 'arquivo pronto' : 'arquivos prontos'} para organizar`;
+              })()}
+            </span>
+            <button
+              disabled={
+                (tab === 'rules' ? ruleSuggestions.length : metadataSuggestions.length) === 0
+              }
+              onClick={() => {
+                const list = tab === 'rules' ? ruleSuggestions : metadataSuggestions;
+                if (list.length > 0) {
+                  onApplyMoves(list);
+                  onClose();
+                }
+              }}
+              className="rounded-lg bg-accent px-4 py-2 font-semibold text-accent-ink transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Aplicar organização (
+              {tab === 'rules' ? ruleSuggestions.length : metadataSuggestions.length})
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -319,22 +345,23 @@ export function AutoOrganizeModal({
 function SuggestionPreview({
   suggestions,
   emptyText = 'Nenhuma movimentação pendente com as regras atuais.',
-  onApply,
 }: {
   suggestions: MoveSuggestion[];
   emptyText?: string;
-  onApply: () => void;
 }) {
   if (suggestions.length === 0) {
     return <p className="py-4 text-center text-ink-muted">{emptyText}</p>;
   }
+  const previewLimit = 50;
+  const shown = suggestions.slice(0, previewLimit);
+  const hiddenCount = suggestions.length - shown.length;
   return (
     <div className="space-y-2 border-t border-surface-border pt-3">
       <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
         Pré-visualização ({suggestions.length})
       </div>
       <div className="space-y-1">
-        {suggestions.map((s) => (
+        {shown.map((s) => (
           <div
             key={s.docId}
             className="flex items-center justify-between gap-2 rounded-lg bg-surface-bg px-3 py-1.5"
@@ -345,14 +372,11 @@ function SuggestionPreview({
             </span>
           </div>
         ))}
-      </div>
-      <div className="flex justify-end pt-1">
-        <button
-          onClick={onApply}
-          className="rounded-lg bg-accent px-3.5 py-1.5 font-semibold text-accent-ink hover:opacity-90"
-        >
-          Aplicar {suggestions.length} {suggestions.length === 1 ? 'movimento' : 'movimentos'}
-        </button>
+        {hiddenCount > 0 && (
+          <div className="py-1 text-center text-[11px] text-ink-muted">
+            ... e mais {hiddenCount} {hiddenCount === 1 ? 'arquivo' : 'arquivos'}
+          </div>
+        )}
       </div>
     </div>
   );
