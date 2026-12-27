@@ -4,6 +4,7 @@ import {
   Copy,
   FileText,
   Globe,
+  HardDrive,
   Sparkles,
   Trash2,
   X,
@@ -19,6 +20,18 @@ import { fetchBookMetadataOnline } from '../lib/metadataEnricher';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 type SanitizeTab = 'covers' | 'names' | 'duplicates';
+
+export interface SanitizeFormatRule {
+  enabled: boolean;
+  online: boolean;
+}
+
+export interface SanitizeCoverOptions {
+  formats: string[];
+  onlineFormats: string[];
+}
+
+const RULES_STORAGE_KEY = 'cerne.sanitize.rules.v1';
 
 interface DuplicateFileDto {
   id: string;
@@ -43,9 +56,9 @@ interface RemoveDuplicatesReport {
 interface SanitizeLibraryModalProps {
   open: boolean;
   documents: LibraryDocument[];
-  coverProgress: { current: number; total: number } | null;
+  coverProgress: { current: number; total: number; filename?: string; mode?: string } | null;
   onClose: () => void;
-  onExtractCovers: () => void;
+  onExtractCovers: (options: SanitizeCoverOptions) => void;
   onStopCovers: () => void;
   onRenameDocument: (id: string, newTitle: string) => void;
   onLibraryChanged: () => void;
@@ -56,6 +69,35 @@ function formatBytesMb(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${bytes} B`;
+}
+
+function extensionFromFilename(filename: string): string {
+  const idx = filename.lastIndexOf('.');
+  if (idx === -1 || idx === filename.length - 1) return '';
+  return filename.slice(idx + 1).toUpperCase();
+}
+
+function defaultRuleForFormat(fmt: string): SanitizeFormatRule {
+  if (fmt === 'EPUB') return { enabled: true, online: true };
+  if (fmt === 'PDF') return { enabled: true, online: false };
+  return { enabled: false, online: false };
+}
+
+function loadSavedRules(): Record<string, SanitizeFormatRule> {
+  try {
+    const raw = localStorage.getItem(RULES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<SanitizeFormatRule>>;
+    const out: Record<string, SanitizeFormatRule> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v?.enabled === 'boolean' && typeof v?.online === 'boolean') {
+        out[k.toUpperCase()] = { enabled: v.enabled, online: v.online };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export function SanitizeLibraryModal({
@@ -74,27 +116,125 @@ export function SanitizeLibraryModal({
   const selectionInitRef = useRef(false);
   const [resolvedNames, setResolvedNames] = useState<Map<string, string>>(new Map());
   const [nameBusy, setNameBusy] = useState(false);
+  const [nameProgress, setNameProgress] = useState<{
+    current: number;
+    total: number;
+    filename: string;
+    mode: 'online' | 'offline';
+  } | null>(null);
   const [nameStatus, setNameStatus] = useState<string | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
   const [dupMsg, setDupMsg] = useState<string | null>(null);
+  const [formatRules, setFormatRules] = useState<Record<string, SanitizeFormatRule>>(() =>
+    loadSavedRules(),
+  );
 
   const publicDocs = useMemo(
     () => documents.filter((d) => d.zone === 'public' && !d.deletedAt),
     [documents],
   );
 
+  const formatCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    counts.set('EPUB', 0);
+    counts.set('PDF', 0);
+    for (const d of publicDocs) {
+      const fmt = d.format.toUpperCase();
+      counts.set(fmt, (counts.get(fmt) ?? 0) + 1);
+    }
+    return counts;
+  }, [publicDocs]);
+
+  const availableFormats = useMemo(() => {
+    const order = ['EPUB', 'PDF', 'MD', 'TXT', 'DOCX', 'XLSX', 'CSV'];
+    return Array.from(formatCounts.keys()).sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }, [formatCounts]);
+
+  const getRule = (fmt: string): SanitizeFormatRule => {
+    const key = fmt.toUpperCase();
+    return formatRules[key] ?? defaultRuleForFormat(key);
+  };
+
+  const updateRules = (next: Record<string, SanitizeFormatRule>) => {
+    setFormatRules(next);
+    try {
+      localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const toggleFormatEnabled = (fmt: string) => {
+    const key = fmt.toUpperCase();
+    const cur = getRule(key);
+    updateRules({
+      ...formatRules,
+      [key]: { ...cur, enabled: !cur.enabled },
+    });
+  };
+
+  const toggleFormatOnline = (fmt: string) => {
+    const key = fmt.toUpperCase();
+    const cur = getRule(key);
+    updateRules({
+      ...formatRules,
+      [key]: { ...cur, online: !cur.online },
+    });
+  };
+
+  const applyPreset = (preset: 'epub-online-pdf-offline' | 'only-epub' | 'only-pdf' | 'all') => {
+    const next: Record<string, SanitizeFormatRule> = {};
+    for (const fmt of availableFormats) {
+      if (preset === 'epub-online-pdf-offline') {
+        next[fmt] = {
+          enabled: fmt === 'EPUB' || fmt === 'PDF',
+          online: fmt === 'EPUB',
+        };
+      } else if (preset === 'only-epub') {
+        next[fmt] = { enabled: fmt === 'EPUB', online: getRule('EPUB').online };
+      } else if (preset === 'only-pdf') {
+        next[fmt] = { enabled: fmt === 'PDF', online: getRule('PDF').online };
+      } else {
+        next[fmt] = { enabled: true, online: getRule(fmt).online };
+      }
+    }
+    updateRules(next);
+  };
+
+  const enabledFormats = useMemo(
+    () => availableFormats.filter((fmt) => getRule(fmt).enabled),
+    [availableFormats, formatRules],
+  );
+  const enabledSet = useMemo(() => new Set(enabledFormats), [enabledFormats]);
+  const onlineFormats = useMemo(
+    () => enabledFormats.filter((fmt) => (fmt === 'EPUB' || fmt === 'PDF') && getRule(fmt).online),
+    [enabledFormats, formatRules],
+  );
+
+  const filteredPublicDocs = useMemo(
+    () => publicDocs.filter((d) => enabledSet.has(d.format.toUpperCase())),
+    [publicDocs, enabledSet],
+  );
+
   const missingCovers = useMemo(
     () =>
-      publicDocs.filter(
+      filteredPublicDocs.filter(
         (d) => (d.format === 'PDF' || d.format === 'EPUB') && !d.coverUrl && !d.hasCover,
       ),
-    [publicDocs],
+    [filteredPublicDocs],
   );
 
   const renameSuggestions = useMemo(() => {
     const out: Array<{ id: string; format: string; before: string; after: string }> = [];
-    for (const d of publicDocs) {
+    for (const d of filteredPublicDocs) {
       const resolved = resolvedNames.get(d.id);
       const after =
         resolved ??
@@ -106,7 +246,15 @@ export function SanitizeLibraryModal({
       }
     }
     return out;
-  }, [publicDocs, resolvedNames]);
+  }, [filteredPublicDocs, resolvedNames]);
+
+  const visibleDupGroups = useMemo(() => {
+    if (!dupGroups) return null;
+    if (enabledSet.size === 0) return [];
+    return dupGroups.filter((g) => enabledSet.has(extensionFromFilename(g.keep.filename)));
+  }, [dupGroups, enabledSet]);
+
+  const hiddenDupGroupsCount = (dupGroups?.length ?? 0) - (visibleDupGroups?.length ?? 0);
 
   useEffect(() => {
     if (!open) {
@@ -121,101 +269,108 @@ export function SanitizeLibraryModal({
 
   if (!open) return null;
 
-  const handleEnrichNamesLocal = async () => {
-    const epubs = publicDocs.filter((d) => d.format === 'EPUB');
-    if (epubs.length === 0) {
-      setNameStatus('Nenhum EPUB para ler metadados internos.');
-      return;
-    }
-    if (!isTauriRuntime()) {
-      setNameStatus('Leitura local de EPUB disponível no app instalado.');
-      return;
-    }
-    setNameBusy(true);
-    setNameStatus(null);
-    let found = 0;
-    const nextMap = new Map(resolvedNames);
-    for (let i = 0; i < epubs.length; i++) {
-      const doc = epubs[i];
-      setNameStatus(`Lendo EPUB ${i + 1}/${epubs.length}…`);
-      try {
-        const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>('read_document_bytes', {
-          fileId: doc.id,
-        });
-        const buf =
-          raw instanceof ArrayBuffer
-            ? raw
-            : raw instanceof Uint8Array
-              ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
-              : new Uint8Array(raw).buffer;
-        const meta = await extractEpubTitleAuthor(buf);
-        if (meta?.title || meta?.author) {
-          const full = formatBookDisplayName(meta.title ?? doc.title, meta.author ?? doc.author);
-          if (full && full !== doc.title) {
-            nextMap.set(doc.id, full);
-            found += 1;
-          }
-        }
-      } catch {
-        // ignore individual failure
-      }
-    }
-    setResolvedNames(nextMap);
-    setNameStatus(
-      found > 0
-        ? `${found} livro(s) identificado(s) com Obra — Escritor (offline)!`
-        : 'Nenhum novo título encontrado nos arquivos internos.',
-    );
-    setNameBusy(false);
-  };
+  const canLookupOnline = (fmt: string) => fmt === 'EPUB' || fmt === 'PDF';
 
-  const handleEnrichNamesOnline = async () => {
-    const books = publicDocs.filter((d) => d.format === 'EPUB' || d.format === 'PDF');
-    if (books.length === 0) {
-      setNameStatus('Nenhum livro/PDF encontrado.');
+  const handleSanitizeNamesByRules = async () => {
+    const targets = filteredPublicDocs.filter((d) => canLookupOnline(d.format.toUpperCase()));
+    if (targets.length === 0) {
+      setNameStatus('Nenhum arquivo selecionado nas extensões suportadas (EPUB / PDF).');
       return;
     }
     setNameBusy(true);
     setNameStatus(null);
     let found = 0;
     let saveErrors = 0;
+    let offlineCount = 0;
+    let onlineCount = 0;
     const nextMap = new Map(resolvedNames);
-    for (let i = 0; i < books.length; i++) {
-      const doc = books[i];
-      setNameStatus(`Buscando ${i + 1}/${books.length}: ${doc.title}…`);
-      try {
-        const meta = await fetchBookMetadataOnline(doc.title, doc.author);
-        if (meta?.title) {
-          const full = formatBookDisplayName(meta.title, meta.author ?? doc.author);
-          if (full && full !== doc.title) {
-            nextMap.set(doc.id, full);
+
+    for (let i = 0; i < targets.length; i++) {
+      const doc = targets[i];
+      const fmt = doc.format.toUpperCase();
+      const useOnline = getRule(fmt).online;
+      setNameProgress({
+        current: i + 1,
+        total: targets.length,
+        filename: doc.title,
+        mode: useOnline ? 'online' : 'offline',
+      });
+
+      if (useOnline) {
+        onlineCount += 1;
+        try {
+          const meta = await fetchBookMetadataOnline(doc.title, doc.author);
+          if (meta?.title) {
+            const full = formatBookDisplayName(meta.title, meta.author ?? doc.author);
+            if (full && full !== doc.title) {
+              nextMap.set(doc.id, full);
+              found += 1;
+            }
+            const serialized = JSON.stringify(meta);
+            if (isTauriRuntime()) {
+              try {
+                await invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized });
+              } catch {
+                saveErrors += 1;
+              }
+            } else {
+              try {
+                localStorage.setItem(`cerne.meta.${doc.id}`, serialized);
+              } catch {
+                saveErrors += 1;
+              }
+            }
+          }
+        } catch {
+          // ignore individual failure
+        }
+      } else {
+        offlineCount += 1;
+        if (fmt === 'EPUB' && isTauriRuntime()) {
+          try {
+            const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>(
+              'read_document_bytes',
+              { fileId: doc.id },
+            );
+            const buf =
+              raw instanceof ArrayBuffer
+                ? raw
+                : raw instanceof Uint8Array
+                  ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
+                  : new Uint8Array(raw).buffer;
+            const meta = await extractEpubTitleAuthor(buf);
+            if (meta?.title || meta?.author) {
+              const full = formatBookDisplayName(
+                meta.title ?? doc.title,
+                meta.author ?? doc.author,
+              );
+              if (full && full !== doc.title) {
+                nextMap.set(doc.id, full);
+                found += 1;
+              }
+            }
+          } catch {
+            // ignore individual failure
+          }
+        } else {
+          const cleaned =
+            doc.author ? formatBookDisplayName(doc.title, doc.author) : cleanBookTitle(doc.title);
+          if (cleaned && cleaned !== doc.title) {
+            nextMap.set(doc.id, cleaned);
             found += 1;
           }
-          const serialized = JSON.stringify(meta);
-          if (isTauriRuntime()) {
-            try {
-              await invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized });
-            } catch {
-              saveErrors += 1;
-            }
-          } else {
-            try {
-              localStorage.setItem(`cerne.meta.${doc.id}`, serialized);
-            } catch {
-              saveErrors += 1;
-            }
-          }
         }
-      } catch {
-        // ignore
       }
     }
+
     setResolvedNames(nextMap);
+    setNameProgress(null);
     const errSuffix = saveErrors > 0 ? ` (${saveErrors} falha(s) ao salvar metadados)` : '';
+    const detail = `online: ${onlineCount}, offline: ${offlineCount}`;
     setNameStatus(
       found > 0
-        ? `${found} livro(s) atualizado(s) no padrão Obra — Escritor!${errSuffix}`
-        : `Nenhum nome adicional encontrado online.${errSuffix}`,
+        ? `${found} sugestão(ões) prontas (${detail})!${errSuffix}`
+        : `Nenhum nome adicional encontrado (${detail}).${errSuffix}`,
     );
     setNameBusy(false);
   };
@@ -260,9 +415,9 @@ export function SanitizeLibraryModal({
   };
 
   const handleRemoveDuplicates = async (permanent: boolean) => {
-    const fileIds = dupGroups?.flatMap((g) => g.duplicates.map((d) => d.id)) ?? [];
+    const fileIds = visibleDupGroups?.flatMap((g) => g.duplicates.map((d) => d.id)) ?? [];
     if (fileIds.length === 0) {
-      setDupMsg('Nenhum duplicado para remover.');
+      setDupMsg('Nenhum duplicado nas extensões selecionadas para remover.');
       return;
     }
     if (
@@ -280,7 +435,17 @@ export function SanitizeLibraryModal({
         fileIds,
         permanent,
       });
-      setDupGroups([]);
+      const removedSet = new Set(fileIds);
+      setDupGroups((prev) =>
+        prev
+          ? prev
+              .map((g) => ({
+                ...g,
+                duplicates: g.duplicates.filter((d) => !removedSet.has(d.id)),
+              }))
+              .filter((g) => g.duplicates.length > 0)
+          : [],
+      );
       setDupMsg(
         report.removed_count > 0
           ? `${report.removed_count} duplicado(s) ${permanent ? 'excluído(s) definitivamente' : 'movido(s) para a lixeira'} (${formatBytesMb(report.freed_bytes)}).`
@@ -301,9 +466,9 @@ export function SanitizeLibraryModal({
   ];
 
   const totalDupCopies =
-    dupGroups?.reduce((sum, g) => sum + g.duplicates.length, 0) ?? 0;
+    visibleDupGroups?.reduce((sum, g) => sum + g.duplicates.length, 0) ?? 0;
   const totalDupBytes =
-    dupGroups?.reduce((sum, g) => sum + g.size_bytes * g.duplicates.length, 0) ?? 0;
+    visibleDupGroups?.reduce((sum, g) => sum + g.size_bytes * g.duplicates.length, 0) ?? 0;
 
   return (
     <div
@@ -311,7 +476,7 @@ export function SanitizeLibraryModal({
       onClick={onClose}
     >
       <div
-        className="cerne-pop flex h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:h-[540px] sm:max-h-[88vh] sm:rounded-2xl"
+        className="cerne-pop flex h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:h-[620px] sm:max-h-[90vh] sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -327,6 +492,99 @@ export function SanitizeLibraryModal({
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* Extension rules bar */}
+        <div className="shrink-0 space-y-2 border-b border-surface-border bg-surface-panel/40 px-4 py-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-semibold text-ink-secondary">
+              Regras por extensão ({enabledFormats.length} ativa{enabledFormats.length === 1 ? '' : 's'})
+            </span>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => applyPreset('epub-online-pdf-offline')}
+                className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+              >
+                EPUB online · PDF offline
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('only-epub')}
+                className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+              >
+                Só EPUB
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('only-pdf')}
+                className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+              >
+                Só PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('all')}
+                className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+              >
+                Todos
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {availableFormats.map((fmt) => {
+              const rule = getRule(fmt);
+              const count = formatCounts.get(fmt) ?? 0;
+              const supportsOnline = canLookupOnline(fmt);
+              return (
+                <div
+                  key={fmt}
+                  className={`flex items-center overflow-hidden rounded-lg border transition ${
+                    rule.enabled
+                      ? 'border-accent/60 bg-accent-soft/40'
+                      : 'border-surface-border bg-surface-card opacity-70'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleFormatEnabled(fmt)}
+                    className={`flex items-center gap-1 px-2 py-1 text-[10px] font-semibold ${
+                      rule.enabled ? 'text-accent' : 'text-ink-muted'
+                    }`}
+                    title={rule.enabled ? `Desativar ${fmt}` : `Ativar ${fmt}`}
+                  >
+                    <span>.{fmt.toLowerCase()}</span>
+                    <span className="tabular-nums font-normal opacity-80">({count})</span>
+                  </button>
+                  {supportsOnline && rule.enabled && (
+                    <button
+                      type="button"
+                      onClick={() => toggleFormatOnline(fmt)}
+                      className={`flex items-center gap-1 border-l border-surface-border/70 px-1.5 py-1 text-[10px] font-medium transition ${
+                        rule.online
+                          ? 'bg-accent/15 text-accent'
+                          : 'bg-surface-bg/70 text-ink-secondary'
+                      }`}
+                      title={`Alternar modo de ${fmt}: ${rule.online ? 'com internet' : 'somente offline'}`}
+                    >
+                      {rule.online ? (
+                        <>
+                          <Globe className="h-3 w-3" />
+                          <span>Online</span>
+                        </>
+                      ) : (
+                        <>
+                          <HardDrive className="h-3 w-3" />
+                          <span>Offline</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Tabs */}
@@ -362,21 +620,28 @@ export function SanitizeLibraryModal({
             <div className="space-y-4">
               <div className="rounded-xl border border-surface-border bg-surface-bg p-4">
                 <div className="text-sm font-semibold text-ink-primary">
-                  {missingCovers.length === 0
-                    ? 'Todos os PDFs e EPUBs já possuem capa!'
-                    : `${missingCovers.length} livro(s)/PDF(s) sem capa`}
+                  {enabledFormats.length === 0
+                    ? 'Selecione ao menos uma extensão acima.'
+                    : missingCovers.length === 0
+                      ? 'Todos os arquivos selecionados já possuem capa!'
+                      : `${missingCovers.length} arquivo(s) sem capa nas extensões ativas`}
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
-                  Extrai capas automaticamente em segundo plano usando os arquivos locais
-                  (<code>JSZip</code> para EPUB e <code>pdfjs-dist</code> / <code>mutool</code> para PDF),
-                  sem enviar nenhum arquivo para a internet.
+                  Respeita o modo <strong>Online / Offline</strong> de cada extensão acima:
+                  extensões em <strong>Offline</strong> usam apenas extração local
+                  (<code>JSZip</code> / <code>pdfjs-dist</code> / <code>mutool</code>);
+                  extensões em <strong>Online</strong> também buscam capa na internet caso não
+                  exista capa local.
                 </p>
 
                 {coverProgress ? (
                   <div className="mt-4 space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="font-medium text-ink-primary">
-                        Extraindo capas… {coverProgress.current}/{coverProgress.total}
+                        Extraindo capas… {coverProgress.current}/{coverProgress.total}{' '}
+                        <span className="text-ink-muted">
+                          (faltam {Math.max(0, coverProgress.total - coverProgress.current)})
+                        </span>
                       </span>
                       <button
                         onClick={onStopCovers}
@@ -393,15 +658,30 @@ export function SanitizeLibraryModal({
                         }}
                       />
                     </div>
+                    {coverProgress.filename && (
+                      <div className="flex items-center gap-1.5 text-[10px] text-ink-muted">
+                        {coverProgress.mode && (
+                          <span className="rounded bg-surface-panel px-1.5 py-0.5 uppercase">
+                            {coverProgress.mode}
+                          </span>
+                        )}
+                        <span className="truncate">{coverProgress.filename}</span>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <button
-                    onClick={onExtractCovers}
+                    onClick={() =>
+                      onExtractCovers({
+                        formats: enabledFormats.filter((f) => f === 'PDF' || f === 'EPUB'),
+                        onlineFormats,
+                      })
+                    }
                     disabled={missingCovers.length === 0}
                     className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 font-medium text-accent-ink transition hover:opacity-90 disabled:opacity-40 sm:w-auto"
                   >
                     <BookImage className="h-4 w-4" />
-                    Buscar capas automaticamente
+                    Buscar capas ({missingCovers.length})
                   </button>
                 )}
               </div>
@@ -420,28 +700,46 @@ export function SanitizeLibraryModal({
                   Padronizar livros: <span className="text-accent">Nome da Obra — Escritor</span>
                 </div>
                 <p className="text-[11px] text-ink-muted">
-                  Lê o título e autor real dentro dos EPUBs (offline) ou consulta em português no
-                  Google Books / Open Library. Você revisa e aprova antes de renomear.
+                  Aplica as regras de extensão acima: por exemplo, <strong>EPUB com internet</strong>{' '}
+                  e <strong>PDF offline</strong> em uma única execução. Você revisa antes de renomear.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
-                    onClick={() => void handleEnrichNamesLocal()}
-                    disabled={nameBusy}
-                    className="flex items-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-3 py-1.5 text-[11px] font-medium text-ink-primary transition hover:bg-surface-hover disabled:opacity-50"
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    Ler metadados (EPUB offline)
-                  </button>
-                  <button
-                    onClick={() => void handleEnrichNamesOnline()}
-                    disabled={nameBusy}
+                    onClick={() => void handleSanitizeNamesByRules()}
+                    disabled={nameBusy || enabledFormats.length === 0}
                     className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-accent-ink transition hover:opacity-90 disabled:opacity-50"
                   >
-                    <Globe className="h-3.5 w-3.5" />
-                    Buscar Obra — Escritor online
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {nameBusy ? 'Analisando…' : 'Analisar nomes pelas regras acima'}
                   </button>
                 </div>
-                {nameStatus && (
+
+                {nameProgress && (
+                  <div className="space-y-1.5 pt-2">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="flex items-center gap-1.5 font-medium text-ink-primary">
+                        <span className="rounded bg-surface-panel px-1.5 py-0.5 uppercase text-accent">
+                          {nameProgress.mode}
+                        </span>
+                        <span className="truncate">{nameProgress.filename}</span>
+                      </span>
+                      <span className="shrink-0 tabular-nums text-ink-muted">
+                        {nameProgress.current}/{nameProgress.total} (faltam{' '}
+                        {Math.max(0, nameProgress.total - nameProgress.current)})
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-panel">
+                      <div
+                        className="h-full rounded-full bg-accent transition-all duration-150"
+                        style={{
+                          width: `${Math.round((nameProgress.current / Math.max(1, nameProgress.total)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {nameStatus && !nameProgress && (
                   <div className="pt-1 text-[11px] text-ink-secondary">{nameStatus}</div>
                 )}
               </div>
@@ -449,7 +747,7 @@ export function SanitizeLibraryModal({
               {renameSuggestions.length === 0 ? (
                 <div className="rounded-xl border border-surface-border bg-surface-bg p-5 text-center text-ink-muted">
                   <Check className="mx-auto mb-2 h-6 w-6 text-accent" />
-                  Nenhum ajuste de nome pendente. Use os botões acima para buscar o nome completo dos livros.
+                  Nenhum ajuste de nome pendente nas extensões selecionadas.
                 </div>
               ) : (
                 <>
@@ -486,10 +784,10 @@ export function SanitizeLibraryModal({
                                 {s.format}
                               </span>
                             </div>
-                            <div className="truncate text-[11px] text-ink-muted line-through">
+                            <div className="whitespace-normal break-words text-[11px] leading-snug text-ink-muted line-through">
                               {s.before}
                             </div>
-                            <div className="truncate text-xs font-medium text-ink-primary">
+                            <div className="whitespace-normal break-words text-xs font-medium leading-snug text-ink-primary">
                               → {s.after}
                             </div>
                           </div>
@@ -510,7 +808,7 @@ export function SanitizeLibraryModal({
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-ink-muted">
                   Compara o conteúdo exato byte a byte de cada arquivo da Zona Pública.
-                  Mantém 1 cópia original e remove apenas cópias 100% idênticas.
+                  Mantém 1 cópia original e exibe/remove apenas as extensões selecionadas acima.
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
@@ -548,9 +846,16 @@ export function SanitizeLibraryModal({
                 </div>
               )}
 
-              {dupGroups && dupGroups.length > 0 && (
+              {hiddenDupGroupsCount > 0 && (
+                <div className="rounded-lg border border-surface-border bg-surface-panel/50 px-3 py-2 text-[11px] text-ink-muted">
+                  {hiddenDupGroupsCount} grupo(s) de duplicados oculto(s) por causa do filtro de
+                  extensões acima.
+                </div>
+              )}
+
+              {visibleDupGroups && visibleDupGroups.length > 0 && (
                 <div className="space-y-2">
-                  {dupGroups.map((group) => (
+                  {visibleDupGroups.map((group) => (
                     <div
                       key={group.sha256}
                       className="rounded-xl border border-surface-border bg-surface-bg p-3"
@@ -562,16 +867,16 @@ export function SanitizeLibraryModal({
                         </span>
                       </div>
                       <ul className="space-y-1 text-[11px]">
-                        <li className="flex items-center justify-between gap-2 font-medium text-ink-primary">
-                          <span className="truncate">{group.keep.filename}</span>
+                        <li className="flex items-start justify-between gap-2 font-medium text-ink-primary">
+                          <span className="whitespace-normal break-words">{group.keep.filename}</span>
                           <span className="shrink-0 text-[10px] text-accent">Manter</span>
                         </li>
                         {group.duplicates.map((f) => (
                           <li
                             key={f.id}
-                            className="flex items-center justify-between gap-2 text-ink-muted line-through"
+                            className="flex items-start justify-between gap-2 text-ink-muted line-through"
                           >
-                            <span className="truncate">{f.filename}</span>
+                            <span className="whitespace-normal break-words">{f.filename}</span>
                             <span className="shrink-0 text-[10px]">Duplicado</span>
                           </li>
                         ))}

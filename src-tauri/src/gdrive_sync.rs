@@ -16,7 +16,7 @@ use gdrive_provider::{
     UploadOptions, build_authorization_url, exchange_code, refresh_access_token,
 };
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, State};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{AppState, kwallet, now_ms};
@@ -389,7 +389,10 @@ impl Drop for SyncFlightGuard<'_> {
 /// 4. Executa operações `PENDING` da `outbox` preservando causalidade no mesmo lote.
 /// 5. Obtém `startPageToken` inicial ou consome `changes.list` sem descartar outcomes de uploads já concluídos.
 #[tauri::command]
-pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto, String> {
+pub async fn gdrive_sync_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncReportDto, String> {
     if state
         .gdrive_sync_active
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -447,6 +450,20 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         (tok, jobs)
     };
 
+    let total_jobs = jobs.len();
+    crate::cloud_providers::emit_sync_progress(
+        &app,
+        "Google Drive",
+        "preparing",
+        0,
+        total_jobs,
+        0,
+        0,
+        0,
+        "",
+        false,
+    );
+    let app_for_worker = app.clone();
     let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
     let (
         root_id,
@@ -468,8 +485,25 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         let mut live_drive_ids: HashMap<String, String> = HashMap::new();
         let mut failed_uploads: HashSet<String> = HashSet::new();
         let mut outcomes = Vec::with_capacity(jobs.len());
+        let mut ok_count = 0usize;
+        let mut fail_count = 0usize;
+        let mut skip_count = 0usize;
 
-        for job in jobs {
+        for (idx, job) in jobs.into_iter().enumerate() {
+            let job_name = job.filename.clone();
+            crate::cloud_providers::emit_sync_progress(
+                &app_for_worker,
+                "Google Drive",
+                "uploading",
+                idx,
+                total_jobs,
+                ok_count,
+                skip_count,
+                fail_count,
+                &job_name,
+                false,
+            );
+            let before_len = outcomes.len();
             match job.op.as_str() {
                 "UPLOAD" => {
                     if job.is_deleted {
@@ -611,7 +645,40 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                     error: format!("operação de outbox ainda não suportada: {other}"),
                 }),
             }
+            if outcomes.len() > before_len {
+                match outcomes.last() {
+                    Some(OutboxExecOutcome::Uploaded { .. }) => ok_count += 1,
+                    Some(OutboxExecOutcome::Done { .. }) => skip_count += 1,
+                    Some(OutboxExecOutcome::Failed { .. }) => fail_count += 1,
+                    None => {}
+                }
+            }
+            crate::cloud_providers::emit_sync_progress(
+                &app_for_worker,
+                "Google Drive",
+                "uploading",
+                idx + 1,
+                total_jobs,
+                ok_count,
+                skip_count,
+                fail_count,
+                &job_name,
+                false,
+            );
         }
+
+        crate::cloud_providers::emit_sync_progress(
+            &app_for_worker,
+            "Google Drive",
+            "checking",
+            total_jobs,
+            total_jobs,
+            ok_count,
+            skip_count,
+            fail_count,
+            "",
+            false,
+        );
 
         // Nunca descarta `outcomes` já concluídos caso `list_changes` ou `get_start_page_token` falhe.
         let (changes, new_tok, pulled, reset, changes_err) = if let Some(cursor) = stored_token {
@@ -668,6 +735,15 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
 
     let sync_ts = now_ms();
     let mut uploaded_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut skipped_count = 0usize;
+    for outcome in &outcomes {
+        match outcome {
+            OutboxExecOutcome::Failed { .. } => failed_count += 1,
+            OutboxExecOutcome::Done { .. } => skipped_count += 1,
+            OutboxExecOutcome::Uploaded { .. } => {}
+        }
+    }
     let mut applied_changes = 0usize;
     let mut conflict_count = 0usize;
     let pending_outbox = {
@@ -758,8 +834,33 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
     };
 
     if let Some(err) = changes_err {
+        crate::cloud_providers::emit_sync_progress(
+            &app,
+            "Google Drive",
+            "error",
+            total_jobs,
+            total_jobs,
+            uploaded_count,
+            skipped_count,
+            failed_count,
+            "",
+            true,
+        );
         return Err(err);
     }
+
+    crate::cloud_providers::emit_sync_progress(
+        &app,
+        "Google Drive",
+        "done",
+        total_jobs,
+        total_jobs,
+        uploaded_count,
+        skipped_count,
+        failed_count,
+        "",
+        true,
+    );
 
     Ok(SyncReportDto {
         uploaded_count,

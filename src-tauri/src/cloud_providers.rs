@@ -16,7 +16,7 @@ use reqwest::Method;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -104,6 +104,48 @@ pub struct CloudSyncReportDto {
     pub failed: usize,
     pub last_error: Option<String>,
     pub provider: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncProgressEvent {
+    pub provider: String,
+    pub phase: String,
+    pub current: usize,
+    pub total: usize,
+    pub succeeded: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub filename: String,
+    pub done: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_sync_progress(
+    app: &AppHandle,
+    provider: &str,
+    phase: &str,
+    current: usize,
+    total: usize,
+    succeeded: usize,
+    skipped: usize,
+    failed: usize,
+    filename: &str,
+    done: bool,
+) {
+    let _ = app.emit(
+        "sync-progress",
+        SyncProgressEvent {
+            provider: provider.to_string(),
+            phase: phase.to_string(),
+            current,
+            total,
+            succeeded,
+            skipped,
+            failed,
+            filename: filename.to_string(),
+            done,
+        },
+    );
 }
 
 fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
@@ -468,11 +510,25 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
             db.list_active_files()
                 .map_err(|_| "falha ao listar arquivos".to_string())?
         };
+        let total = files.len();
+        emit_sync_progress(&app, "WebDAV", "preparing", 0, total, 0, 0, 0, "", false);
         let mut uploaded = 0usize;
         let mut skipped = 0usize;
         let mut failed = 0usize;
         let mut last_error: Option<String> = None;
-        for f in files {
+        for (idx, f) in files.into_iter().enumerate() {
+            emit_sync_progress(
+                &app,
+                "WebDAV",
+                "uploading",
+                idx,
+                total,
+                uploaded,
+                skipped,
+                failed,
+                &f.filename,
+                false,
+            );
             let Ok(path) = crate::safe_local_file_path(&state.data_dir, &f.id) else {
                 skipped += 1;
                 last_error.get_or_insert_with(|| format!("caminho inválido em {}", f.filename));
@@ -504,7 +560,22 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
                     last_error = Some(format!("falha de rede em {}", f.filename));
                 }
             }
+            emit_sync_progress(
+                &app,
+                "WebDAV",
+                "uploading",
+                idx + 1,
+                total,
+                uploaded,
+                skipped,
+                failed,
+                &f.filename,
+                false,
+            );
         }
+        emit_sync_progress(
+            &app, "WebDAV", "done", total, total, uploaded, skipped, failed, "", true,
+        );
         Ok(CloudSyncReportDto {
             uploaded,
             skipped,
@@ -677,11 +748,25 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
             db.list_active_files()
                 .map_err(|_| "falha ao listar arquivos".to_string())?
         };
+        let total = files.len();
+        emit_sync_progress(&app, "S3", "preparing", 0, total, 0, 0, 0, "", false);
         let mut uploaded = 0usize;
         let mut skipped = 0usize;
         let mut failed = 0usize;
         let mut last_error: Option<String> = None;
-        for f in files {
+        for (idx, f) in files.into_iter().enumerate() {
+            emit_sync_progress(
+                &app,
+                "S3",
+                "uploading",
+                idx,
+                total,
+                uploaded,
+                skipped,
+                failed,
+                &f.filename,
+                false,
+            );
             let Ok(path) = crate::safe_local_file_path(&state.data_dir, &f.id) else {
                 skipped += 1;
                 last_error.get_or_insert_with(|| format!("caminho inválido em {}", f.filename));
@@ -724,7 +809,22 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                     last_error = Some(format!("falha de rede em {}", f.filename));
                 }
             }
+            emit_sync_progress(
+                &app,
+                "S3",
+                "uploading",
+                idx + 1,
+                total,
+                uploaded,
+                skipped,
+                failed,
+                &f.filename,
+                false,
+            );
         }
+        emit_sync_progress(
+            &app, "S3", "done", total, total, uploaded, skipped, failed, "", true,
+        );
         Ok(CloudSyncReportDto {
             uploaded,
             skipped,

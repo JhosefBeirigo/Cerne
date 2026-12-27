@@ -127,11 +127,11 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
       </div>
 
       <div className="my-auto text-center">
-        <p className="line-clamp-4 font-serif text-sm font-semibold leading-snug text-ink-primary">
+        <p className="break-words font-serif text-sm font-semibold leading-snug text-ink-primary">
           {doc.title}
         </p>
         {doc.author && (
-          <p className="mt-1.5 line-clamp-1 text-[11px] text-ink-muted">{doc.author}</p>
+          <p className="mt-1.5 break-words text-[11px] text-ink-muted">{doc.author}</p>
         )}
       </div>
 
@@ -223,7 +223,7 @@ export function DocumentList({
                 }`}
               >
                 <BookCover doc={doc} />
-                <span className="mt-2 truncate px-0.5 text-xs font-medium text-ink-primary">
+                <span className="mt-2 whitespace-normal break-words px-0.5 text-xs font-medium leading-snug text-ink-primary">
                   {doc.title}
                 </span>
               </button>
@@ -268,17 +268,19 @@ export function DocumentList({
               onContextMenu(e, doc);
             }}
             onClick={() => onSelect(doc.id)}
-            className={`flex w-full items-center gap-3 px-4 py-3 text-left transition sm:gap-4 sm:px-6 ${
+            className={`flex w-full items-start gap-3 px-4 py-3 text-left transition sm:gap-4 sm:px-6 ${
               selected ? 'bg-accent-soft/45' : 'hover:bg-surface-hover/60'
             }`}
           >
-            <span className="w-10 shrink-0 text-[10px] font-semibold tracking-wider text-ink-muted">
+            <span className="w-10 shrink-0 pt-0.5 text-[10px] font-semibold tracking-wider text-ink-muted">
               {doc.format}
             </span>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-sm text-ink-primary">{doc.title}</span>
+              <div className="flex flex-wrap items-start gap-x-1.5 gap-y-0.5">
+                <span className="whitespace-normal break-words text-sm leading-snug text-ink-primary">
+                  {doc.title}
+                </span>
                 {doc.favorite && <Star className="h-3 w-3 shrink-0 text-amber-400" fill="currentColor" />}
                 {showSmartBadge && (
                   <span className="hidden shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[9px] font-semibold text-accent sm:inline">

@@ -26,7 +26,11 @@ import { DocumentList } from './components/DocumentList';
 import { FolderManagerView } from './components/FolderManagerView';
 import { NewNoteModal } from './components/NewNoteModal';
 import { ReaderView } from './components/ReaderView';
-import { SanitizeLibraryModal } from './components/SanitizeLibraryModal';
+import {
+  SanitizeLibraryModal,
+  type SanitizeCoverOptions,
+} from './components/SanitizeLibraryModal';
+import { SyncProgressCard, type SyncProgressEvent } from './components/SyncProgressCard';
 import {
   DEFAULT_SETTINGS,
   SettingsModal,
@@ -37,6 +41,7 @@ import { Toast, type ToastMessage } from './components/Toast';
 import { VaultSetupModal } from './components/VaultSetupModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { DEFAULT_AUTO_RULES, type AutoRule, type MoveSuggestion } from './lib/autoOrganize';
+import { fetchBookMetadataOnline, fetchCoverAsDataUrl } from './lib/metadataEnricher';
 import {
   ALL_FORMATS,
   INITIAL_DOCUMENTS,
@@ -234,7 +239,11 @@ export function App() {
   const [coverProgress, setCoverProgress] = useState<{
     current: number;
     total: number;
+    filename?: string;
+    mode?: string;
   } | null>(null);
+  const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
+  const syncProgressTimerRef = useRef<number | null>(null);
   const coverCancelRef = useRef(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [contextMenu, setContextMenu] = useState<{
@@ -295,6 +304,35 @@ export function App() {
       .catch(() => {});
     return () => {
       unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+    void listenEvent<SyncProgressEvent>('sync-progress', (payload) => {
+      if (syncProgressTimerRef.current !== null) {
+        window.clearTimeout(syncProgressTimerRef.current);
+        syncProgressTimerRef.current = null;
+      }
+      setSyncProgress(payload);
+      if (payload.done) {
+        syncProgressTimerRef.current = window.setTimeout(() => {
+          setSyncProgress(null);
+          syncProgressTimerRef.current = null;
+        }, 4500);
+      }
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+      if (syncProgressTimerRef.current !== null) {
+        window.clearTimeout(syncProgressTimerRef.current);
+        syncProgressTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1425,18 +1463,23 @@ export function App() {
     showToast('Organização desfeita');
   }, [undoSnapshot, showToast]);
 
-  const handleExtractMissingCovers = useCallback(async () => {
+  const handleExtractMissingCovers = useCallback(async (options?: SanitizeCoverOptions) => {
     if (!isTauriRuntime() || coverProgress !== null) return;
+    const allowedFormats = new Set(
+      (options?.formats ?? ['PDF', 'EPUB']).map((f) => f.toUpperCase()),
+    );
+    const onlineSet = new Set((options?.onlineFormats ?? []).map((f) => f.toUpperCase()));
     const targets = documentsRef.current.filter(
       (d) =>
         d.zone === 'public' &&
         !d.deletedAt &&
         !d.coverUrl &&
         !d.hasCover &&
-        (d.format === 'PDF' || d.format === 'EPUB'),
+        (d.format === 'PDF' || d.format === 'EPUB') &&
+        allowedFormats.has(d.format.toUpperCase()),
     );
     if (targets.length === 0) {
-      showToast('Todos os PDFs e EPUBs já possuem capa!');
+      showToast('Todos os arquivos selecionados já possuem capa!');
       return;
     }
     coverCancelRef.current = false;
@@ -1445,10 +1488,28 @@ export function App() {
     for (let i = 0; i < targets.length; i++) {
       if (coverCancelRef.current) break;
       const doc = targets[i];
-      setCoverProgress({ current: i + 1, total: targets.length });
+      const useOnline = onlineSet.has(doc.format.toUpperCase());
+      setCoverProgress({
+        current: i + 1,
+        total: targets.length,
+        filename: doc.title,
+        mode: useOnline ? 'online' : 'offline',
+      });
       try {
         let coverUrl: string | null = null;
-        if (doc.format === 'PDF') {
+        if (useOnline) {
+          const meta = await fetchBookMetadataOnline(doc.title, doc.author).catch(() => null);
+          if (meta?.coverUrl) {
+            const dataUrl = await fetchCoverAsDataUrl(meta.coverUrl).catch(() => null);
+            if (dataUrl && !coverCancelRef.current) {
+              coverUrl = dataUrl;
+              await invokeCommand('save_cover', { fileId: doc.id, coverDataUrl: dataUrl }).catch(
+                () => {},
+              );
+            }
+          }
+        }
+        if (!coverUrl && doc.format === 'PDF') {
           coverUrl = await invokeCommand<string | null>('extract_pdf_cover_native', {
             fileId: doc.id,
           }).catch(() => null);
@@ -2180,8 +2241,8 @@ export function App() {
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-medium text-ink-primary">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="whitespace-normal break-words text-xs font-medium leading-snug text-ink-primary">
                             {doc.title}
                           </span>
                           <span className="shrink-0 text-[10px] font-semibold text-accent">
@@ -2365,6 +2426,7 @@ export function App() {
         theme={theme}
         settings={settings}
         syncState={syncState}
+        syncProgress={syncProgress}
         vaultUnlocked={vaultUnlocked}
         hasVaultHeader={hasVaultHeader}
         onClose={() => setSettingsOpen(false)}
@@ -2484,7 +2546,7 @@ export function App() {
         documents={documents}
         coverProgress={coverProgress}
         onClose={() => setSanitizeOpen(false)}
-        onExtractCovers={() => void handleExtractMissingCovers()}
+        onExtractCovers={(opts) => void handleExtractMissingCovers(opts)}
         onStopCovers={() => {
           coverCancelRef.current = true;
         }}
@@ -2527,6 +2589,12 @@ export function App() {
             .catch(() => {});
         }}
       />
+
+      {syncProgress && !settingsOpen && (
+        <div className="fixed bottom-4 left-3 right-3 z-40 sm:left-auto sm:right-6 sm:w-80">
+          <SyncProgressCard progress={syncProgress} compact />
+        </div>
+      )}
 
       {coverProgress && (
         <div className="fixed bottom-4 left-3 right-3 z-40 flex flex-col gap-1.5 rounded-xl border border-surface-border bg-surface-card p-3 text-xs shadow-xl sm:left-6 sm:right-auto sm:w-72">

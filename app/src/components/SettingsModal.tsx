@@ -26,6 +26,7 @@ import {
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
 import { STACK_PRESET_OPTIONS, type StackPresetId } from '../lib/sidebarStacks';
+import { SyncProgressCard, type SyncProgressEvent } from './SyncProgressCard';
 
 interface ProviderStatusDto {
   connected: boolean;
@@ -118,6 +119,7 @@ interface SettingsModalProps {
   theme: ThemeId;
   settings: AppSettings;
   syncState: SyncState;
+  syncProgress?: SyncProgressEvent | null;
   vaultUnlocked: boolean;
   hasVaultHeader: boolean;
   onClose: () => void;
@@ -135,6 +137,7 @@ export function SettingsModal({
   theme,
   settings,
   syncState,
+  syncProgress,
   vaultUnlocked,
   hasVaultHeader,
   onClose,
@@ -1009,6 +1012,9 @@ export function SettingsModal({
                               </button>
                             </div>
                           )}
+                          {syncProgress?.provider === 'WebDAV' && (
+                            <SyncProgressCard progress={syncProgress} />
+                          )}
                           {webdavMsg && (
                             <div
                               className={`rounded px-2 py-1 text-[10px] ${
@@ -1150,6 +1156,9 @@ export function SettingsModal({
                                 Desconectar
                               </button>
                             </div>
+                          )}
+                          {syncProgress?.provider === 'S3' && (
+                            <SyncProgressCard progress={syncProgress} />
                           )}
                           {s3Msg && (
                             <div
@@ -1361,6 +1370,10 @@ export function SettingsModal({
                             em <strong>Desconectar</strong>.
                           </p>
                         </div>
+                      )}
+
+                      {syncProgress?.provider === 'Google Drive' && (
+                        <SyncProgressCard progress={syncProgress} />
                       )}
 
                       {driveMsg && (
