@@ -23,6 +23,7 @@ interface PdfCanvasReaderProps {
   layoutMode?: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
   onVisiblePageChange?: (page: number) => void;
+  onFallbackRequestBytes?: () => void;
 }
 
 function toPngBlob(raw: ArrayBuffer | Uint8Array | number[]): Blob {
@@ -52,6 +53,7 @@ export default function PdfCanvasReader({
   layoutMode = 'paged',
   onLoadedPages,
   onVisiblePageChange,
+  onFallbackRequestBytes,
 }: PdfCanvasReaderProps) {
   const useNative = Boolean(isTauriRuntime() && fileId && zone === 'public');
   const [nativeFailed, setNativeFailed] = useState(false);
@@ -66,7 +68,10 @@ export default function PdfCanvasReader({
         layoutMode={layoutMode}
         onLoadedPages={onLoadedPages}
         onVisiblePageChange={onVisiblePageChange}
-        onFallback={() => setNativeFailed(true)}
+        onFallback={() => {
+          setNativeFailed(true);
+          onFallbackRequestBytes?.();
+        }}
       />
     );
   }

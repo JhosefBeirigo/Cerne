@@ -290,6 +290,34 @@ export function ReaderView({
     setCurrentPage((cur) => Math.max(1, Math.min(numPages, cur)));
   }, []);
 
+  const handlePdfVisiblePageChange = useCallback(
+    (p: number) => {
+      setCurrentPage(p);
+      onUpdateProgress(
+        document.id,
+        Math.round((p / Math.max(1, totalPages)) * 100),
+        p,
+        totalPages,
+      );
+    },
+    [document.id, onUpdateProgress, totalPages],
+  );
+
+  const handlePdfFallbackRequestBytes = useCallback(() => {
+    if (binaryData || !isTauriRuntime() || document.zone !== 'public') return;
+    setBinaryLoading(true);
+    void invokeCommand<ArrayBuffer>('read_document_bytes', { fileId: document.id })
+      .then((buf) => {
+        if (buf instanceof ArrayBuffer && buf.byteLength > 0) {
+          setBinaryData(buf);
+        } else {
+          setBinaryError('Arquivo PDF vazio ou ilegível.');
+        }
+      })
+      .catch(() => setBinaryError('Não foi possível abrir o PDF local.'))
+      .finally(() => setBinaryLoading(false));
+  }, [binaryData, document.id, document.zone]);
+
   const [initialCfi, setInitialCfi] = useState<string | undefined>(undefined);
   const [cfiLoaded, setCfiLoaded] = useState(
     () => !(document.format === 'EPUB' && isTauriRuntime() && document.zone === 'public'),
@@ -777,15 +805,8 @@ export function ReaderView({
                 theme={prefs.theme}
                 layoutMode={prefs.layoutMode}
                 onLoadedPages={handleLoadedPdfPages}
-                onVisiblePageChange={(p) => {
-                  setCurrentPage(p);
-                  onUpdateProgress(
-                    document.id,
-                    Math.round((p / Math.max(1, totalPages)) * 100),
-                    p,
-                    totalPages,
-                  );
-                }}
+                onVisiblePageChange={handlePdfVisiblePageChange}
+                onFallbackRequestBytes={handlePdfFallbackRequestBytes}
               />
             </Suspense>
           ) : document.format === 'EPUB' && binaryData && cfiLoaded ? (

@@ -1234,10 +1234,25 @@ export function App() {
 
   const handleUndoOrganize = useCallback(() => {
     if (!undoSnapshot) return;
+    const prevFolderIds = new Map(undoSnapshot.documents.map((d) => [d.id, d.folder]));
+    const currentDocs = documentsRef.current;
+    if (isTauriRuntime()) {
+      for (const cur of currentDocs) {
+        if (cur.zone !== 'public') continue;
+        const origFolderId = prevFolderIds.get(cur.id);
+        if (origFolderId && origFolderId !== cur.folder) {
+          void invokeCommand('move_document', {
+            fileId: cur.id,
+            targetFolderId: origFolderId,
+          }).catch(() => {});
+        }
+      }
+    }
     setFolders(undoSnapshot.folders);
     setDocuments(undoSnapshot.documents);
     setUndoSnapshot(null);
-  }, [undoSnapshot]);
+    showToast('Organização desfeita');
+  }, [undoSnapshot, showToast]);
 
   const handleExtractMissingCovers = useCallback(async () => {
     if (!isTauriRuntime() || coverProgress !== null) return;

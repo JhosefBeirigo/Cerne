@@ -1584,6 +1584,31 @@ async fn import_folder_dialog(
                                     }
                                 };
                                 if inserted {
+                                    // Extração isolada de corpo para FTS5 (EPUB/DOCX/ODT/planilhas/HTML).
+                                    let worker_fmt = match ext.as_str() {
+                                        "epub" => Some("epub"),
+                                        "docx" => Some("docx"),
+                                        "odt" => Some("odt"),
+                                        "xlsx" | "ods" | "xls" => Some("spreadsheet"),
+                                        "html" | "xhtml" | "htm" => Some("html"),
+                                        "md" | "txt" if inline_body.is_none() => Some("plain"),
+                                        _ => None,
+                                    };
+                                    if let Some(fmt_str) = worker_fmt {
+                                        if let Ok(extracted) = worker_client::extract_file_isolated(
+                                            &target_file,
+                                            fmt_str,
+                                            MAX_NOTE_BYTES,
+                                        ) {
+                                            if !extracted.is_empty() {
+                                                if let Ok(mut db) = app_state.db.lock() {
+                                                    let _ = db.update_file_extracted_body(
+                                                        &doc_id, &extracted,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
                                     ok = true;
                                 } else {
                                     let _ = fs::remove_file(&target_file);
@@ -1733,6 +1758,76 @@ async fn extract_pdf_cover_native(
     .map_err(|_| "falha ao extrair capa PDF nativa".to_string())?
 }
 
+#[cfg(target_os = "linux")]
+fn run_cmd_timeout_bounded(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+    max_stdout: usize,
+) -> Option<Vec<u8>> {
+    // Limita concorrência de subprocessos PDF (máx. 2 simultâneos) para evitar saturação de CPU/RAM.
+    static PDF_SEM: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    const MAX_SLOTS: usize = 2;
+    let (lock, cvar) =
+        PDF_SEM.get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
+    let mut active = lock.lock().ok()?;
+    while *active >= MAX_SLOTS {
+        active = cvar.wait(active).ok()?;
+    }
+    *active += 1;
+    drop(active);
+
+    struct SlotGuard<'a>(&'a std::sync::Mutex<usize>, &'a std::sync::Condvar);
+    impl Drop for SlotGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(mut n) = self.0.lock() {
+                *n = n.saturating_sub(1);
+                self.1.notify_one();
+            }
+        }
+    }
+    let _guard = SlotGuard(lock, cvar);
+
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout_pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || -> Option<Vec<u8>> {
+        let mut buf = Vec::new();
+        stdout_pipe
+            .by_ref()
+            .take(max_stdout as u64 + 1)
+            .read_to_end(&mut buf)
+            .ok()?;
+        if buf.len() > max_stdout {
+            return None;
+        }
+        Some(buf)
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().ok().flatten()?;
+    if matches!(status, Some(s) if s.success()) {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 async fn pdf_page_count(
     state: State<'_, AppState>,
@@ -1755,19 +1850,16 @@ async fn pdf_page_count(
     tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
         #[cfg(target_os = "linux")]
         {
+            let timeout = std::time::Duration::from_secs(15);
+            const MAX_META_BYTES: usize = 64 * 1024;
             // Prioriza MuPDF (`mutool`, mesmo motor do SumatraPDF, AGPLv3).
             if Path::new("/usr/bin/mutool").is_file() {
-                if let Ok(out) = std::process::Command::new("/usr/bin/mutool")
-                    .args([
-                        "show",
-                        pdf_path.to_str().unwrap_or(""),
-                        "trailer/Root/Pages/Count",
-                    ])
-                    .stderr(std::process::Stdio::null())
-                    .output()
-                {
-                    if out.status.success() {
-                        if let Ok(n) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+                if let Some(pdf_str) = pdf_path.to_str() {
+                    let mut cmd = std::process::Command::new("/usr/bin/mutool");
+                    cmd.args(["show", pdf_str, "trailer/Root/Pages/Count"]);
+                    if let Some(stdout) = run_cmd_timeout_bounded(&mut cmd, timeout, MAX_META_BYTES)
+                    {
+                        if let Ok(n) = String::from_utf8_lossy(&stdout).trim().parse::<u32>() {
                             if n > 0 {
                                 return Ok(Some(n));
                             }
@@ -1777,18 +1869,14 @@ async fn pdf_page_count(
             }
             // Fallback nativo: Poppler (`pdfinfo`).
             if Path::new("/usr/bin/pdfinfo").is_file() {
-                if let Ok(out) = std::process::Command::new("/usr/bin/pdfinfo")
-                    .arg(&pdf_path)
-                    .stderr(std::process::Stdio::null())
-                    .output()
-                {
-                    if out.status.success() {
-                        for line in String::from_utf8_lossy(&out.stdout).lines() {
-                            if let Some(rest) = line.strip_prefix("Pages:") {
-                                if let Ok(n) = rest.trim().parse::<u32>() {
-                                    if n > 0 {
-                                        return Ok(Some(n));
-                                    }
+                let mut cmd = std::process::Command::new("/usr/bin/pdfinfo");
+                cmd.arg(&pdf_path);
+                if let Some(stdout) = run_cmd_timeout_bounded(&mut cmd, timeout, MAX_META_BYTES) {
+                    for line in String::from_utf8_lossy(&stdout).lines() {
+                        if let Some(rest) = line.strip_prefix("Pages:") {
+                            if let Ok(n) = rest.trim().parse::<u32>() {
+                                if n > 0 {
+                                    return Ok(Some(n));
                                 }
                             }
                         }
@@ -1838,48 +1926,44 @@ async fn render_pdf_page(
         {
             let page_str = safe_page.to_string();
             let dpi_str = safe_dpi.to_string();
+            let timeout = std::time::Duration::from_secs(20);
             const MAX_RENDERED_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
             // 1) MuPDF (`mutool draw`) — motor C nativo do SumatraPDF.
             if Path::new("/usr/bin/mutool").is_file() {
-                if let Ok(out) = std::process::Command::new("/usr/bin/mutool")
-                    .args(["draw", "-q", "-F", "png", "-r", &dpi_str, "-o", "-"])
+                let mut cmd = std::process::Command::new("/usr/bin/mutool");
+                cmd.args(["draw", "-q", "-F", "png", "-r", &dpi_str, "-o", "-"])
                     .arg(&pdf_path)
-                    .arg(&page_str)
-                    .stderr(std::process::Stdio::null())
-                    .output()
+                    .arg(&page_str);
+                if let Some(stdout) =
+                    run_cmd_timeout_bounded(&mut cmd, timeout, MAX_RENDERED_PAGE_BYTES)
                 {
-                    if out.status.success()
-                        && !out.stdout.is_empty()
-                        && out.stdout.len() <= MAX_RENDERED_PAGE_BYTES
-                    {
-                        return Ok(out.stdout);
+                    if !stdout.is_empty() {
+                        return Ok(stdout);
                     }
                 }
             }
 
             // 2) Fallback nativo: Poppler (`pdftoppm -png`).
             if Path::new("/usr/bin/pdftoppm").is_file() {
-                let out = std::process::Command::new("/usr/bin/pdftoppm")
-                    .args([
-                        "-png",
-                        "-r",
-                        &dpi_str,
-                        "-f",
-                        &page_str,
-                        "-l",
-                        &page_str,
-                        "-singlefile",
-                    ])
-                    .arg(&pdf_path)
-                    .stderr(std::process::Stdio::null())
-                    .output()
-                    .map_err(|_| "falha ao executar pdftoppm".to_string())?;
-                if out.status.success()
-                    && !out.stdout.is_empty()
-                    && out.stdout.len() <= MAX_RENDERED_PAGE_BYTES
+                let mut cmd = std::process::Command::new("/usr/bin/pdftoppm");
+                cmd.args([
+                    "-png",
+                    "-r",
+                    &dpi_str,
+                    "-f",
+                    &page_str,
+                    "-l",
+                    &page_str,
+                    "-singlefile",
+                ])
+                .arg(&pdf_path);
+                if let Some(stdout) =
+                    run_cmd_timeout_bounded(&mut cmd, timeout, MAX_RENDERED_PAGE_BYTES)
                 {
-                    return Ok(out.stdout);
+                    if !stdout.is_empty() {
+                        return Ok(stdout);
+                    }
                 }
             }
 
@@ -2251,41 +2335,46 @@ fn entry_to_vault_doc(
 }
 
 #[tauri::command]
-fn vault_list(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
-    let mut guard = state
-        .vault
-        .lock()
-        .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = active_vault_mut(&mut guard)?;
-    let catalog = vault_store::load_local_catalog(
-        &state.data_dir,
-        &session.dek,
-        &session.name_key,
-        &session.state,
-    )?;
+async fn vault_list(app: tauri::AppHandle) -> Result<LibrarySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = state
+            .vault
+            .lock()
+            .map_err(|_| "erro de lock no cofre".to_string())?;
+        let session = active_vault_mut(&mut guard)?;
+        let catalog = vault_store::load_local_catalog(
+            &state.data_dir,
+            &session.dek,
+            &session.name_key,
+            &session.state,
+        )?;
 
-    let mut folders: Vec<FolderDto> = Vec::new();
-    let mut documents: Vec<DocumentDto> = Vec::new();
-    for entry in catalog.entries.iter().filter(|e| e.deleted.is_none()) {
-        let (folder, doc) = entry_to_vault_doc(&state.data_dir, entry);
-        if !folders.iter().any(|f| f.id == folder.id) {
-            folders.push(folder);
+        let mut folders: Vec<FolderDto> = Vec::new();
+        let mut documents: Vec<DocumentDto> = Vec::new();
+        for entry in catalog.entries.iter().filter(|e| e.deleted.is_none()) {
+            let (folder, doc) = entry_to_vault_doc(&state.data_dir, entry);
+            if !folders.iter().any(|f| f.id == folder.id) {
+                folders.push(folder);
+            }
+            documents.push(doc);
         }
-        documents.push(doc);
-    }
-    if folders.is_empty() {
-        folders.push(FolderDto {
-            id: vault_folder_id_for_name("Cofre"),
-            name: "Cofre".to_string(),
-            zone: "vault",
-        });
-    }
-    Ok(LibrarySnapshot { folders, documents })
+        if folders.is_empty() {
+            folders.push(FolderDto {
+                id: vault_folder_id_for_name("Cofre"),
+                name: "Cofre".to_string(),
+                zone: "vault",
+            });
+        }
+        Ok(LibrarySnapshot { folders, documents })
+    })
+    .await
+    .map_err(|_| "falha ao listar Cofre E2EE".to_string())?
 }
 
 #[tauri::command]
-fn vault_put_file(
-    state: State<'_, AppState>,
+async fn vault_put_file(
+    app: tauri::AppHandle,
     logical_path: String,
     bytes: Vec<u8>,
     entry_id: Option<String>,
@@ -2293,66 +2382,83 @@ fn vault_put_file(
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err("arquivo do Cofre excede 64 MiB".to_string());
     }
-    let mut guard = state
-        .vault
-        .lock()
-        .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = active_vault_mut(&mut guard)?;
-    let entry = vault_store::upsert_vault_entry(
-        &state.data_dir,
-        &session.dek,
-        &session.name_key,
-        &session.state_key,
-        &mut session.state,
-        entry_id.as_deref(),
-        &logical_path,
-        &bytes,
-    )?;
-    let (_, doc) = entry_to_vault_doc(&state.data_dir, &entry);
-    Ok(doc)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = state
+            .vault
+            .lock()
+            .map_err(|_| "erro de lock no cofre".to_string())?;
+        let session = active_vault_mut(&mut guard)?;
+        let entry = vault_store::upsert_vault_entry(
+            &state.data_dir,
+            &session.dek,
+            &session.name_key,
+            &session.state_key,
+            &mut session.state,
+            entry_id.as_deref(),
+            &logical_path,
+            &bytes,
+        )?;
+        let (_, doc) = entry_to_vault_doc(&state.data_dir, &entry);
+        Ok(doc)
+    })
+    .await
+    .map_err(|_| "falha ao gravar arquivo no Cofre E2EE".to_string())?
 }
 
 #[tauri::command]
-fn vault_read_file(
-    state: State<'_, AppState>,
+async fn vault_read_file(
+    app: tauri::AppHandle,
     entry_id: String,
 ) -> Result<tauri::ipc::Response, String> {
     let target_uuid = vault_store::parse_hex16(&entry_id)?;
-    let mut guard = state
-        .vault
-        .lock()
-        .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = active_vault_mut(&mut guard)?;
-    let catalog = vault_store::load_local_catalog(
-        &state.data_dir,
-        &session.dek,
-        &session.name_key,
-        &session.state,
-    )?;
-    let entry = catalog
-        .entries
-        .iter()
-        .find(|e| e.entry_uuid == target_uuid && e.deleted.is_none())
-        .ok_or_else(|| "arquivo do Cofre não encontrado".to_string())?;
-    let plain = vault_store::read_vault_blob(&state.data_dir, &session.dek, entry.head_blob_uuid)?;
-    Ok(tauri::ipc::Response::new(plain.as_slice().to_vec()))
+    let plain_vec = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let state = app.state::<AppState>();
+        let mut guard = state
+            .vault
+            .lock()
+            .map_err(|_| "erro de lock no cofre".to_string())?;
+        let session = active_vault_mut(&mut guard)?;
+        let catalog = vault_store::load_local_catalog(
+            &state.data_dir,
+            &session.dek,
+            &session.name_key,
+            &session.state,
+        )?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|e| e.entry_uuid == target_uuid && e.deleted.is_none())
+            .ok_or_else(|| "arquivo do Cofre não encontrado".to_string())?;
+        let plain =
+            vault_store::read_vault_blob(&state.data_dir, &session.dek, entry.head_blob_uuid)?;
+        Ok(plain.as_slice().to_vec())
+    })
+    .await
+    .map_err(|_| "falha ao ler arquivo do Cofre E2EE".to_string())??;
+    Ok(tauri::ipc::Response::new(plain_vec))
 }
 
 #[tauri::command]
-fn vault_delete_entry(state: State<'_, AppState>, entry_id: String) -> Result<(), String> {
-    let mut guard = state
-        .vault
-        .lock()
-        .map_err(|_| "erro de lock no cofre".to_string())?;
-    let session = active_vault_mut(&mut guard)?;
-    vault_store::delete_vault_entry(
-        &state.data_dir,
-        &session.dek,
-        &session.name_key,
-        &session.state_key,
-        &mut session.state,
-        &entry_id,
-    )
+async fn vault_delete_entry(app: tauri::AppHandle, entry_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = state
+            .vault
+            .lock()
+            .map_err(|_| "erro de lock no cofre".to_string())?;
+        let session = active_vault_mut(&mut guard)?;
+        vault_store::delete_vault_entry(
+            &state.data_dir,
+            &session.dek,
+            &session.name_key,
+            &session.state_key,
+            &mut session.state,
+            &entry_id,
+        )
+    })
+    .await
+    .map_err(|_| "falha ao remover item do Cofre E2EE".to_string())?
 }
 
 pub fn run() {
