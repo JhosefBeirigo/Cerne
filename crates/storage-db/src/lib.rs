@@ -39,8 +39,14 @@ pub const SNIPPET_OPEN_MARK: &str = "\u{0002}";
 pub const SNIPPET_CLOSE_MARK: &str = "\u{0003}";
 
 const MIGRATION_001: &str = include_str!("../migrations/001_init.sql");
-const SAFETY_PRAGMAS_SQL: &str = "PRAGMA busy_timeout = 5000;
-                                  PRAGMA trusted_schema = OFF;";
+const SAFETY_PRAGMAS_SQL: &str = if cfg!(target_os = "android") {
+    "PRAGMA busy_timeout = 5000;
+     PRAGMA trusted_schema = OFF;
+     PRAGMA temp_store = MEMORY;"
+} else {
+    "PRAGMA busy_timeout = 5000;
+     PRAGMA trusted_schema = OFF;"
+};
 const RUNTIME_PRAGMAS_SQL: &str = "PRAGMA foreign_keys = ON;
                                    PRAGMA synchronous = NORMAL;
                                    PRAGMA wal_autocheckpoint = 1000;";
@@ -247,7 +253,20 @@ impl StorageDb {
             }
         }
         let init_result = (|| -> Result<Self, StorageError> {
-            let conn = Connection::open_with_flags(path, rw_flags)?;
+            let conn = match Connection::open_with_flags(path, rw_flags) {
+                Ok(c) => c,
+                Err(e) if cfg!(target_os = "android") => {
+                    // Android 14+ / One UI: se OpenFlags custom falhar por SELinux/VFS,
+                    // valida que não é symlink e abre com flags padrão.
+                    if let Ok(meta) = std::fs::symlink_metadata(path) {
+                        if !meta.is_file() {
+                            return Err(e.into());
+                        }
+                    }
+                    Connection::open(path)?
+                }
+                Err(e) => return Err(e.into()),
+            };
             if conn.is_readonly(DatabaseName::Main)? {
                 conn.execute_batch(SAFETY_PRAGMAS_SQL)?;
                 conn.execute_batch("PRAGMA query_only = ON;")?;

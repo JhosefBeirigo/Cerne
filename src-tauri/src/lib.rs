@@ -2531,6 +2531,7 @@ pub fn run() {
                 app.path()
                     .app_data_dir()
                     .map_err(|e| format!("falha ao obter diretório Android: {e}"))?
+                    .join("files")
             } else {
                 default_data_dir().or_else(|_| {
                     app.path()
@@ -2539,12 +2540,40 @@ pub fn run() {
                 })?
             };
             fs::create_dir_all(&data_dir).map_err(|e| format!("falha ao criar data_dir: {e}"))?;
+            #[cfg(target_os = "android")]
+            {
+                let tmp_dir = data_dir.join("tmp");
+                let _ = fs::create_dir_all(&tmp_dir);
+                log::info!("cerne: data_dir={}", data_dir.display());
+            }
             #[cfg(not(target_os = "android"))]
             {
                 ensure_private_dir(&data_dir)?;
             }
-            let mut db = StorageDb::open(data_dir.join("library.db"))
-                .map_err(|e| format!("falha ao abrir library.db: {e}"))?;
+            let db_path = data_dir.join("library.db");
+            #[cfg(target_os = "android")]
+            {
+                let probe = data_dir.join(".rw_probe");
+                let fs_res = fs::write(&probe, b"ok");
+                let _ = fs::remove_file(&probe);
+                let canon = fs::canonicalize(&data_dir);
+                log::info!(
+                    "cerne: data_dir={} canon={:?} fs_write_ok={}",
+                    data_dir.display(),
+                    canon,
+                    fs_res.is_ok()
+                );
+            }
+            let mut db = StorageDb::open(&db_path).map_err(|e| {
+                #[cfg(target_os = "android")]
+                log::error!(
+                    "cerne: StorageDb::open({}) falhou: {e} (exists={}, dir_exists={})",
+                    db_path.display(),
+                    db_path.exists(),
+                    data_dir.exists()
+                );
+                format!("falha ao abrir library.db: {e}")
+            })?;
             if !db.is_read_only_future_schema() {
                 ensure_default_folders(&mut db)
                     .map_err(|e| format!("falha ao preparar pastas iniciais: {e}"))?;
