@@ -10,7 +10,7 @@ pub struct RemoteFileMeta {
     pub parent_id: String,
     pub name: String,
     pub created_time_ms: u64,
-    pub size: usize,
+    pub size: u64,
     pub trashed: bool,
 }
 
@@ -105,7 +105,7 @@ impl SyncProvider for MockSyncProvider {
                 )));
             }
             entry.meta.name = name.to_string();
-            entry.meta.size = data.len();
+            entry.meta.size = u64::try_from(data.len()).unwrap_or(u64::MAX);
             entry.data = data.to_vec();
             return Ok(entry.meta.clone());
         }
@@ -116,7 +116,7 @@ impl SyncProvider for MockSyncProvider {
             parent_id: parent_id.to_string(),
             name: name.to_string(),
             created_time_ms: self.clock_ms,
-            size: data.len(),
+            size: u64::try_from(data.len()).unwrap_or(u64::MAX),
             trashed: false,
         };
         self.files.insert(
