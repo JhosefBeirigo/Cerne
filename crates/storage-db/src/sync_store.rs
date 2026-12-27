@@ -187,7 +187,7 @@ impl StorageDb {
                     SELECT 1 FROM outbox o
                      WHERE o.file_id = f.id
                        AND o.op = 'UPLOAD'
-                       AND o.status = 'PENDING'
+                       AND o.status IN ('PENDING', 'FAILED')
                 );",
             params![now_ms],
         )?;
@@ -470,5 +470,13 @@ mod tests {
             .unwrap();
         assert_eq!(db.enqueue_missing_uploads(7000).unwrap(), 1);
         assert_eq!(db.enqueue_missing_uploads(7001).unwrap(), 0);
+        // Se o item atingir FAILED após 5 tentativas, não deve voltar automaticamente em loop.
+        db.conn
+            .execute(
+                "UPDATE outbox SET status = 'FAILED' WHERE file_id = 'doc-1' AND op = 'UPLOAD';",
+                [],
+            )
+            .unwrap();
+        assert_eq!(db.enqueue_missing_uploads(7002).unwrap(), 0);
     }
 }

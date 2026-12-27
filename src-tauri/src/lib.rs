@@ -2001,7 +2001,8 @@ fn load_index_policy(db: &StorageDb) -> (usize, Option<Vec<String>>) {
     let max_bytes = val
         .get("maxIndexMb")
         .and_then(|v| v.as_u64())
-        .map(|mb| (mb.clamp(2, 16) as usize) * 1024 * 1024)
+        // Margem de 4 MiB abaixo de MAX_IPC_FRAME_BYTES (16 MiB) para envelope JSON e escaping UTF-8.
+        .map(|mb| (mb.clamp(2, 12) as usize) * 1024 * 1024)
         .unwrap_or(MAX_NOTE_BYTES);
     let formats = val
         .get("indexedFormats")
@@ -2019,6 +2020,10 @@ fn should_index_ext(ext: &str, allowed: &Option<Vec<String>>) -> bool {
         return true;
     };
     let fmt = ext_to_format(ext);
+    // Só aplica a allowlist aos formatos expostos na UI de Configurações (não desativa ODT/XLSX/ODS/XLS/HTML).
+    if !matches!(fmt.as_str(), "PDF" | "EPUB" | "DOCX" | "MD" | "TXT") {
+        return true;
+    }
     list.iter().any(|item| item == &fmt)
 }
 

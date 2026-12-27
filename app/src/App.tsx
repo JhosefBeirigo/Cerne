@@ -419,12 +419,13 @@ export function App() {
   // Sync automático em segundo plano conforme `settings.syncIntervalMinutes`.
   useEffect(() => {
     if (!settingsHydrated || !isTauriRuntime()) return;
+    let cancelled = false;
     const mins = Math.max(5, Math.min(120, settings.syncIntervalMinutes || 15));
     const timer = window.setInterval(() => {
-      if (syncInFlightRef.current) return;
+      if (cancelled || syncInFlightRef.current) return;
       void invokeCommand<{ connected: boolean }>('gdrive_status')
         .then((st) => {
-          if (!st.connected || syncInFlightRef.current) return;
+          if (cancelled || !st.connected || syncInFlightRef.current) return;
           syncInFlightRef.current = true;
           void invokeCommand<{
             uploaded_count: number;
@@ -433,16 +434,58 @@ export function App() {
             pending_outbox: number;
           }>('gdrive_sync_now')
             .then((res) => {
+              if (cancelled) return;
               setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
+              if (res.applied_changes > 0 || res.conflict_count > 0) {
+                void invokeCommand<BackendLibrarySnapshot>('list_library')
+                  .then((snap) => {
+                    if (cancelled) return;
+                    setFolders((prev) => [
+                      ...snap.folders,
+                      ...prev.filter((f) => f.zone === 'vault'),
+                    ]);
+                    setDocuments((prev) => {
+                      const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                      return [
+                        ...snap.documents.map((d) => ({
+                          id: d.id,
+                          zone: d.zone,
+                          title: d.title,
+                          logicalPath: d.logical_path,
+                          folder: d.folder,
+                          format: d.format,
+                          sizeBytes: d.size_bytes,
+                          updatedAt: 'Agora',
+                          readingPercent: Math.round(d.reading_percent),
+                          currentPage: d.current_page ?? undefined,
+                          totalPages: d.total_pages ?? undefined,
+                          downloaded: d.downloaded,
+                          favorite: favMap.get(d.id) ?? false,
+                          excerpt: d.excerpt,
+                          coverUrl: d.cover_url ?? undefined,
+                          hasCover: Boolean(d.has_cover || d.cover_url),
+                          deletedAt: d.deleted_at ?? undefined,
+                        })),
+                        ...prev.filter((d) => d.zone === 'vault'),
+                      ];
+                    });
+                  })
+                  .catch(() => {});
+              }
             })
-            .catch(() => {})
+            .catch(() => {
+              if (!cancelled) setSyncState('offline');
+            })
             .finally(() => {
               syncInFlightRef.current = false;
             });
         })
         .catch(() => {});
     }, mins * 60_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [settingsHydrated, settings.syncIntervalMinutes]);
 
   // Aplica fonte e escala global da interface ao vivo (`rem` raiz + variável CSS `--font-ui`).
