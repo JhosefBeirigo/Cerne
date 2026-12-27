@@ -1,0 +1,29 @@
+# Maintainer: Jhosef Beirigo
+pkgname=cerne-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Biblioteca pessoal offline-first com SQLite FTS5, Cofre E2EE e Google Drive BYOC"
+arch=('x86_64')
+url="https://github.com/JhosefBeirigo/Cerne"
+license=('AGPL-3.0-or-later')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'poppler' 'zenity')
+optdepends=(
+  'mupdf-tools: motor MuPDF (SumatraPDF) ultrarrápido para PDF'
+  'kwallet: armazenamento seguro de tokens OAuth no KDE/Wayland'
+  'libsecret: armazenamento seguro de tokens OAuth via Secret Service'
+)
+makedepends=('cargo' 'nodejs' 'npm')
+source=()
+
+build() {
+  cd "${startdir}/../.."
+  (cd app && npm ci && npm run build)
+  cargo build --release -p cerne-desktop -p cerne-indexer-worker
+}
+
+package() {
+  cd "${startdir}/../.."
+  install -Dm755 target/release/cerne-desktop "${pkgdir}/usr/bin/cerne-desktop"
+  install -Dm755 target/release/cerne-indexer-worker "${pkgdir}/usr/bin/cerne-indexer-worker"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

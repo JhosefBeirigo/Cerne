@@ -1,0 +1,122 @@
+name: Cerne Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Versão da release (ex.: v0.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolver tag da release
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: dtolnay/rust-toolchain@1.85.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Build frontend
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build cerne-desktop e cerne-indexer-worker (release)
+        env:
+          CERNE_GDRIVE_CLIENT_ID: ${{ secrets.CERNE_GDRIVE_CLIENT_ID }}
+          CERNE_GDRIVE_CLIENT_SECRET: ${{ secrets.CERNE_GDRIVE_CLIENT_SECRET }}
+        run: |
+          cargo build --release -p cerne-desktop -p cerne-indexer-worker
+
+      - name: Empacotar tarball e SHA-256
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          PKG_DIR="cerne-${TAG}-linux-x86_64"
+          mkdir -p "dist-release/${PKG_DIR}"
+          cp target/release/cerne-desktop "dist-release/${PKG_DIR}/"
+          cp target/release/cerne-indexer-worker "dist-release/${PKG_DIR}/"
+          cp LICENSE README.md "dist-release/${PKG_DIR}/"
+          tar -C dist-release -czf "dist-release/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          (cd dist-release && sha256sum "${PKG_DIR}.tar.gz" > "${PKG_DIR}.tar.gz.sha256")
+          SHA256=$(awk '{print $1}' "dist-release/${PKG_DIR}.tar.gz.sha256")
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat > dist-release/latest.json <<EOF
+          {
+            "version": "${{ steps.meta.outputs.version }}",
+            "notes": "Cerne ${TAG} — release gerada automaticamente pelo GitHub Actions.",
+            "pub_date": "${PUB_DATE}",
+            "platforms": {
+              "linux-x86_64": {
+                "url": "https://github.com/${{ github.repository }}/releases/download/${TAG}/${PKG_DIR}.tar.gz",
+                "sha256": "${SHA256}"
+              }
+            }
+          }
+          EOF
+
+      - name: Publicar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Cerne ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist-release/*.tar.gz
+            dist-release/*.sha256
+            dist-release/latest.json
+
+  # Ative quando o projeto Android (src-tauri/gen/android) e a keystore estiverem configurados
+  # definindo a variável de repositório ENABLE_ANDROID_RELEASE=true.
+  build-android:
+    if: vars.ENABLE_ANDROID_RELEASE == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@1.85.0
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build frontend
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+      - name: Build Android APK
+        run: |
+          echo "Configure tauri android build + secrets de keystore para assinar o APK."
