@@ -764,25 +764,25 @@ impl<T: HttpTransport> GDriveClient<T> {
     /// Garante toda a árvore raiz do Cerne no Google Drive (`Cerne/public`, `Cerne/.meta/*`, `Cerne/vault/*`)
     /// marcando cada pasta estrutural com `appProperties.app_role`.
     pub fn ensure_root_layout(&mut self) -> Result<RootLayout, GDriveError> {
-        let root_id = self.ensure_folder_with_role(None, "Cerne", Some("ROOT"))?;
-        let public_id = self.ensure_folder_with_role(Some(&root_id), "public", Some("PUBLIC"))?;
-        let meta_id = self.ensure_folder_with_role(Some(&root_id), ".meta", Some("META"))?;
+        let root_id = self.ensure_folder_with_role(None, "Cerne", Some("library_root"))?;
+        let public_id = self.ensure_folder_with_role(Some(&root_id), "public", Some("public"))?;
+        let meta_id = self.ensure_folder_with_role(Some(&root_id), ".meta", Some("meta"))?;
         let meta_index_cache_id =
-            self.ensure_folder_with_role(Some(&meta_id), "index_cache", Some("META_INDEX_CACHE"))?;
+            self.ensure_folder_with_role(Some(&meta_id), "index_cache", Some("index_cache"))?;
         let meta_reading_state_id = self.ensure_folder_with_role(
             Some(&meta_id),
             "reading_state",
-            Some("META_READING_STATE"),
+            Some("reading_state"),
         )?;
-        let vault_id = self.ensure_folder_with_role(Some(&root_id), "vault", Some("VAULT"))?;
+        let vault_id = self.ensure_folder_with_role(Some(&root_id), "vault", Some("vault"))?;
         let vault_header_id =
-            self.ensure_folder_with_role(Some(&vault_id), "header", Some("VAULT_HEADER"))?;
+            self.ensure_folder_with_role(Some(&vault_id), "header", Some("vault_header"))?;
         let vault_catalog_id =
-            self.ensure_folder_with_role(Some(&vault_id), "catalog", Some("VAULT_CATALOG"))?;
+            self.ensure_folder_with_role(Some(&vault_id), "catalog", Some("vault_catalog"))?;
         let vault_reading_id =
-            self.ensure_folder_with_role(Some(&vault_id), "reading", Some("VAULT_READING"))?;
+            self.ensure_folder_with_role(Some(&vault_id), "reading", Some("vault_reading"))?;
         let vault_blobs_id =
-            self.ensure_folder_with_role(Some(&vault_id), "blobs", Some("VAULT_BLOBS"))?;
+            self.ensure_folder_with_role(Some(&vault_id), "blobs", Some("vault_blobs"))?;
         Ok(RootLayout {
             root_id,
             public_id,
@@ -934,8 +934,27 @@ impl<T: HttpTransport> GDriveClient<T> {
         }
 
         let mut offset = 0usize;
+        if options.resume_session_uri.is_some() {
+            if let Some(confirmed) = self.query_upload_offset(&session_uri, total_len)? {
+                let mut to_skip = confirmed;
+                let mut sink = [0u8; 8192];
+                while to_skip > 0 {
+                    let step = to_skip.min(sink.len());
+                    let n = reader
+                        .read(&mut sink[..step])
+                        .map_err(|e| GDriveError::Transport(e.to_string()))?;
+                    if n == 0 {
+                        return Err(GDriveError::InvalidConfig(
+                            "leitor terminou antes do offset de retomada",
+                        ));
+                    }
+                    to_skip -= n;
+                }
+                offset = confirmed;
+            }
+        }
         let mut buf = Vec::with_capacity(RESUMABLE_CHUNK_SIZE);
-        let mut buffered_start = 0usize;
+        let mut buffered_start = offset;
         let mut no_progress_retries = 0usize;
 
         while offset < total_len {

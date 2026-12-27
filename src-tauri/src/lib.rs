@@ -359,7 +359,9 @@ fn harden_linux_process() {
     );
     #[cfg(not(debug_assertions))]
     {
-        let _ = rustix::process::set_dumpable(false);
+        let _ = rustix::process::set_dumpable_behavior(
+            rustix::process::DumpableBehavior::NotDumpable,
+        );
     }
 }
 
@@ -571,6 +573,48 @@ fn create_note(
 }
 
 #[tauri::command]
+fn read_note_content(state: State<'_, AppState>, file_id: String) -> Result<String, String> {
+    let target_file = safe_local_file_path(&state.data_dir, &file_id)?;
+    let exists = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.list_active_files()
+            .map_err(|_| "falha ao consultar documento".to_string())?
+            .into_iter()
+            .any(|f| f.id == file_id)
+    };
+    if !exists {
+        return Err("documento não encontrado".to_string());
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
+        .open(&target_file)
+        .map_err(|_| "não foi possível abrir o arquivo local".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "falha ao ler metadados do arquivo".to_string())?;
+    if !meta.is_file() {
+        return Err("arquivo local inválido".to_string());
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_NOTE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "falha ao ler conteúdo do arquivo".to_string())?;
+    if buf.len() > MAX_NOTE_BYTES {
+        return Err("a nota excede o limite de 2 MiB".to_string());
+    }
+    String::from_utf8(buf).map_err(|_| "conteúdo do arquivo não é UTF-8 válido".to_string())
+}
+
+#[tauri::command]
 fn update_note(
     state: State<'_, AppState>,
     file_id: String,
@@ -583,6 +627,22 @@ fn update_note(
     }
     let size_bytes = i64::try_from(bytes.len()).map_err(|_| "tamanho inválido".to_string())?;
     let digest = sha256_hex(bytes);
+
+    // Verifica existência ativa no DB ANTES de gravar no disco (evita arquivos órfãos).
+    {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        let active = db
+            .list_active_files()
+            .map_err(|_| "falha ao consultar banco".to_string())?
+            .into_iter()
+            .any(|f| f.id == file_id);
+        if !active {
+            return Err("documento não encontrado".to_string());
+        }
+    }
     write_private_file_atomic(&target_file, bytes)?;
 
     let mut db = state
@@ -996,6 +1056,7 @@ pub fn run() {
             rename_folder,
             delete_folder,
             create_note,
+            read_note_content,
             update_note,
             rename_document,
             move_document,

@@ -9,6 +9,7 @@ export type CerneCommand =
   | 'rename_folder'
   | 'delete_folder'
   | 'create_note'
+  | 'read_note_content'
   | 'update_note'
   | 'rename_document'
   | 'move_document'

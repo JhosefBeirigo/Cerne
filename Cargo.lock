@@ -1747,6 +1747,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "indexer-worker"
+version = "0.1.0"
+dependencies = [
+ "epub-sanitize",
+ "extractor-runtime",
+ "extractors",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -136,13 +136,18 @@ export function ReaderView({
 }: ReaderViewProps) {
   const isEditable = document.format === 'MD' || document.format === 'TXT';
   const [prefs, setPrefs] = useState<ReaderPrefs>(loadPrefs);
+  const [prefsHydrated, setPrefsHydrated] = useState<boolean>(() => !isTauriRuntime());
   const [chromeVisible, setChromeVisible] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mode, setMode] = useState<'read' | 'edit'>('read');
+  const [fullContent, setFullContent] = useState(document.excerpt);
   const [draft, setDraft] = useState(document.excerpt);
   const [savedLabel, setSavedLabel] = useState<'Salvo' | 'Salvando...'>('Salvo');
 
-  const pages = useMemo(() => buildSamplePages(document), [document]);
+  const pages = useMemo(
+    () => (isEditable ? [fullContent] : buildSamplePages(document)),
+    [isEditable, fullContent, document],
+  );
   const totalPages = document.totalPages && document.totalPages > 0 ? document.totalPages : pages.length;
   const initialPage = useMemo(() => {
     if (document.currentPage && document.currentPage >= 1) {
@@ -161,15 +166,21 @@ export function ReaderView({
     let cancelled = false;
     void invokeCommand<string | null>('get_setting', { key: 'reader.prefs' })
       .then((raw) => {
-        if (!cancelled && raw) setPrefs(parsePrefs(raw));
+        if (!cancelled) {
+          if (raw) setPrefs(parsePrefs(raw));
+          setPrefsHydrated(true);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setPrefsHydrated(true);
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
   useEffect(() => {
+    if (!prefsHydrated) return;
     const serialized = JSON.stringify(prefs);
     if (isTauriRuntime()) {
       void invokeCommand('set_setting', { key: 'reader.prefs', value: serialized }).catch(() => {});
@@ -180,25 +191,41 @@ export function ReaderView({
     } catch {
       // ignore
     }
-  }, [prefs]);
+  }, [prefs, prefsHydrated]);
 
   useEffect(() => {
+    setFullContent(document.excerpt);
     setDraft(document.excerpt);
     setCurrentPage(initialPage);
     setMode('read');
     setChromeVisible(true);
+    if (isTauriRuntime() && isEditable && document.zone === 'public') {
+      let cancelled = false;
+      void invokeCommand<string>('read_note_content', { fileId: document.id })
+        .then((text) => {
+          if (!cancelled) {
+            setFullContent(text);
+            setDraft(text);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
   }, [document.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-save local para notas Markdown/TXT (só dispara quando draft diverge do conteúdo salvo).
   useEffect(() => {
-    if (!isEditable || mode !== 'edit' || draft === document.excerpt) return;
+    if (!isEditable || mode !== 'edit' || draft === fullContent) return;
     setSavedLabel('Salvando...');
     const timer = window.setTimeout(() => {
+      setFullContent(draft);
       onUpdateContent(document.id, draft);
       setSavedLabel('Salvo');
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [draft, document.excerpt, isEditable, mode, document.id, onUpdateContent]);
+  }, [draft, fullContent, isEditable, mode, document.id, onUpdateContent]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -244,7 +271,8 @@ export function ReaderView({
   ]);
 
   const flushDraft = () => {
-    if (isEditable && mode === 'edit' && draft !== document.excerpt) {
+    if (isEditable && mode === 'edit' && draft !== fullContent) {
+      setFullContent(draft);
       onUpdateContent(document.id, draft);
       setSavedLabel('Salvo');
     }

@@ -9,6 +9,7 @@ members = [
     "crates/epub-sanitize",
     "crates/extractors",
     "crates/gdrive-provider",
+    "crates/indexer-worker",
     "src-tauri",
 ]
 

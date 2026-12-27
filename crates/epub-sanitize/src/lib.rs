@@ -19,6 +19,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 pub const MAX_SANITIZE_INPUT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
+pub const MAX_SANITIZE_OUTPUT_BYTES: usize = 16 * 1024 * 1024; // 16 MiB (anti-amplificação)
 pub const EPUB_CSP_META: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob: data:;\" />";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,8 +482,12 @@ pub fn sanitize_html(html: &str) -> Result<String, SanitizeError> {
 
     let mut out = String::with_capacity(html.len().min(65_536));
     let mut skip_stack: Vec<String> = Vec::new();
+    let mut csp_injected = false;
 
     loop {
+        if out.len() > MAX_SANITIZE_OUTPUT_BYTES {
+            return Err(SanitizeError::InputTooLarge(out.len()));
+        }
         match reader.read_event() {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
@@ -501,8 +506,9 @@ pub fn sanitize_html(html: &str) -> Result<String, SanitizeError> {
                 }
                 if is_allowed_tag(&tag) {
                     emit_start_tag(&tag, &e, false, &mut out);
-                    if tag == "head" {
+                    if tag == "head" && !csp_injected {
                         out.push_str(EPUB_CSP_META);
+                        csp_injected = true;
                     }
                 }
             }
@@ -516,7 +522,10 @@ pub fn sanitize_html(html: &str) -> Result<String, SanitizeError> {
                 }
                 if tag == "head" {
                     out.push_str("<head>");
-                    out.push_str(EPUB_CSP_META);
+                    if !csp_injected {
+                        out.push_str(EPUB_CSP_META);
+                        csp_injected = true;
+                    }
                     out.push_str("</head>");
                 } else {
                     emit_start_tag(&tag, &e, true, &mut out);

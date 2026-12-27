@@ -191,6 +191,7 @@ export function App() {
   } | null>(null);
   const [syncState, setSyncState] = useState<SyncState>('offline');
   const [theme, setTheme] = useState<ThemeId>(loadSavedTheme);
+  const [settingsHydrated, setSettingsHydrated] = useState<boolean>(() => !isTauriRuntime());
   const searchRef = useRef<HTMLInputElement>(null);
   const toastSeqRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
@@ -252,8 +253,10 @@ export function App() {
           setSettings(parsed);
           setViewMode(parsed.defaultView);
         }
+        setSettingsHydrated(true);
       } catch {
         if (!cancelled) {
+          setSettingsHydrated(true);
           showToast('Falha ao carregar biblioteca do SQLite local');
         }
       }
@@ -293,6 +296,7 @@ export function App() {
   }, [searchQuery]);
 
   useEffect(() => {
+    if (!settingsHydrated) return;
     const serialized = JSON.stringify(settings);
     if (isTauriRuntime()) {
       void invokeCommand('set_setting', { key: 'ui.settings', value: serialized }).catch(() => {});
@@ -303,10 +307,11 @@ export function App() {
     } catch {
       // ignore
     }
-  }, [settings]);
+  }, [settings, settingsHydrated]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    if (!settingsHydrated) return;
     if (isTauriRuntime()) {
       void invokeCommand('set_setting', { key: 'ui.theme', value: theme }).catch(() => {});
       return;
@@ -316,7 +321,7 @@ export function App() {
     } catch {
       // ignore
     }
-  }, [theme]);
+  }, [theme, settingsHydrated]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
