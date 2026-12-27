@@ -946,10 +946,10 @@ export function App() {
     applyMove();
   };
 
-  const handleRenameDocument = (docId: string) => {
+  const handleRenameDocument = (docId: string, directTitle?: string) => {
     const doc = documents.find((d) => d.id === docId);
     if (!doc) return;
-    const next = window.prompt('Novo título:', doc.title)?.trim();
+    const next = (directTitle ?? window.prompt('Novo título:', doc.title))?.trim();
     if (!next) return;
     if (isTauriRuntime() && doc.zone === 'public') {
       const ext = doc.logicalPath.includes('.') ? doc.logicalPath.split('.').pop() : '';
@@ -959,13 +959,13 @@ export function App() {
           setDocuments((prev) =>
             prev.map((d) => (d.id === docId ? { ...d, title: next, logicalPath: newRel } : d)),
           );
-          showToast(`Renomeado para "${next}"`);
+          if (!directTitle) showToast(`Renomeado para "${next}"`);
         })
         .catch(() => showToast('Não foi possível renomear o documento'));
       return;
     }
     setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, title: next } : d)));
-    showToast(`Renomeado para "${next}"`);
+    if (!directTitle) showToast(`Renomeado para "${next}"`);
   };
 
   const handleDeleteDocument = (docId: string) => {
