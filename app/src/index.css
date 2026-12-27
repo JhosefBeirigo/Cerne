@@ -41,6 +41,25 @@
   --warn-soft: #331e1b;
 }
 
+/* Lis (Preto profundo + Roxo vivo + Ouro quente) */
+[data-theme='lis'] {
+  --bg: #07050a;
+  --panel: #0f0b16;
+  --card: #161020;
+  --hover: #211830;
+  --border: #33244a;
+  --ink-primary: #f6f1ff;
+  --ink-secondary: #d4c4ef;
+  --ink-muted: #9a85bd;
+  --accent: #a855f7;
+  --accent-soft: #2a1442;
+  --accent-ink: #ffffff;
+  --vault: #f5c84c;
+  --vault-soft: #33280d;
+  --warn: #ff5c8a;
+  --warn-soft: #381421;
+}
+
 /* Dracula */
 [data-theme='dracula'] {
   --bg: #282a36;
@@ -212,6 +231,7 @@ select optgroup {
 }
 
 [data-theme='cerne-dark'],
+[data-theme='lis'],
 [data-theme='dracula'],
 [data-theme='catppuccin-mocha'],
 [data-theme='nord'],

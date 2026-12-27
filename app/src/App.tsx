@@ -85,6 +85,7 @@ function parseTheme(saved: string | null): ThemeId {
     [
       'cerne-dark',
       'cerne-light',
+      'lis',
       'dracula',
       'catppuccin-mocha',
       'catppuccin-latte',

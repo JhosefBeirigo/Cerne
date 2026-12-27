@@ -5,6 +5,7 @@ export type SyncState = 'offline' | 'synced' | 'syncing';
 export type ThemeId =
   | 'cerne-dark'
   | 'cerne-light'
+  | 'lis'
   | 'dracula'
   | 'catppuccin-mocha'
   | 'catppuccin-latte'
@@ -21,6 +22,7 @@ export interface ThemeOption {
 export const THEMES: ThemeOption[] = [
   { id: 'cerne-dark', label: 'Cerne Escuro', swatch: '#5aa38c' },
   { id: 'cerne-light', label: 'Cerne Claro', swatch: '#2c5e4f' },
+  { id: 'lis', label: 'Lis', swatch: '#a855f7' },
   { id: 'dracula', label: 'Dracula', swatch: '#bd93f9' },
   { id: 'catppuccin-mocha', label: 'Catppuccin Mocha', swatch: '#cba6f7' },
   { id: 'catppuccin-latte', label: 'Catppuccin Latte', swatch: '#8839ef' },
