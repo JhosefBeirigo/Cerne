@@ -61,41 +61,44 @@ interface BackendLibrarySnapshot {
   }[];
 }
 
-function loadSavedTheme(): ThemeId {
-  try {
-    const saved = localStorage.getItem('cerne-theme');
-    if (
-      saved &&
-      [
-        'cerne-dark',
-        'cerne-light',
-        'dracula',
-        'catppuccin-mocha',
-        'catppuccin-latte',
-        'nord',
-        'gruvbox-dark',
-        'solarized-light',
-      ].includes(saved)
-    ) {
-      return saved as ThemeId;
-    }
-  } catch {
-    // ignore
+function parseTheme(saved: string | null): ThemeId {
+  if (
+    saved &&
+    [
+      'cerne-dark',
+      'cerne-light',
+      'dracula',
+      'catppuccin-mocha',
+      'catppuccin-latte',
+      'nord',
+      'gruvbox-dark',
+      'solarized-light',
+    ].includes(saved)
+  ) {
+    return saved as ThemeId;
   }
   return 'cerne-dark';
 }
 
-function loadSavedSettings(): AppSettings {
+function loadSavedTheme(): ThemeId {
+  if (isTauriRuntime()) return 'cerne-dark';
   try {
-    const raw = localStorage.getItem('cerne-settings');
+    return parseTheme(localStorage.getItem('cerne-theme'));
+  } catch {
+    return 'cerne-dark';
+  }
+}
+
+function parseSettings(raw: string | null): AppSettings {
+  try {
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object') {
         const indexedFormats = Array.isArray(parsed.indexedFormats)
-          ? (parsed.indexedFormats.filter(
+          ? parsed.indexedFormats.filter(
               (f): f is DocFormat =>
                 typeof f === 'string' && ALL_FORMATS.includes(f as DocFormat),
-            ))
+            )
           : DEFAULT_SETTINGS.indexedFormats;
         return {
           defaultView: parsed.defaultView === 'list' ? 'list' : 'grid',
@@ -130,6 +133,15 @@ function loadSavedSettings(): AppSettings {
   return DEFAULT_SETTINGS;
 }
 
+function loadSavedSettings(): AppSettings {
+  if (isTauriRuntime()) return DEFAULT_SETTINGS;
+  try {
+    return parseSettings(localStorage.getItem('cerne-settings'));
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
 function formatFromFilename(name: string): DocFormat {
   const lower = name.toLowerCase();
   if (lower.endsWith('.pdf')) return 'PDF';
@@ -141,12 +153,17 @@ function formatFromFilename(name: string): DocFormat {
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
-  const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
-  const [documents, setDocuments] = useState<LibraryDocument[]>(INITIAL_DOCUMENTS);
+  const [folders, setFolders] = useState<FolderItem[]>(() =>
+    isTauriRuntime() ? [] : INITIAL_FOLDERS,
+  );
+  const [documents, setDocuments] = useState<LibraryDocument[]>(() =>
+    isTauriRuntime() ? [] : INITIAL_DOCUMENTS,
+  );
   const [activeFilter, setActiveFilter] = useState<NavFilter>({ kind: 'all' });
   const [formatFilter, setFormatFilter] = useState<DocFormat | 'ALL'>('ALL');
   const [sortBy, setSortBy] = useState<SortBy>('recent');
   const [searchQuery, setSearchQuery] = useState('');
+  const [ftsMatchIds, setFtsMatchIds] = useState<Set<string> | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => loadSavedSettings().defaultView);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
@@ -175,24 +192,40 @@ export function App() {
   const [syncState, setSyncState] = useState<SyncState>('offline');
   const [theme, setTheme] = useState<ThemeId>(loadSavedTheme);
   const searchRef = useRef<HTMLInputElement>(null);
+  const toastSeqRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((text: string, onUndo?: () => void) => {
-    const id = Date.now();
+    const id = ++toastSeqRef.current;
     setToast({ id, text, onUndo });
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToast((cur) => (cur?.id === id ? null : cur));
+      toastTimerRef.current = null;
     }, 4500);
   }, []);
 
-  // Hidrata dados reais quando rodando dentro do shell Tauri v2.
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Hidrata dados reais e configurações do SQLite quando rodando dentro do shell Tauri v2.
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let cancelled = false;
     void (async () => {
       try {
-        const [snap, vStatus] = await Promise.all([
+        const [snap, vStatus, savedTheme, savedSettings] = await Promise.all([
           invokeCommand<BackendLibrarySnapshot>('list_library'),
           invokeCommand<{ has_header: boolean; unlocked: boolean }>('vault_status'),
+          invokeCommand<string | null>('get_setting', { key: 'ui.theme' }).catch(() => null),
+          invokeCommand<string | null>('get_setting', { key: 'ui.settings' }).catch(() => null),
         ]);
         if (cancelled) return;
         setFolders(snap.folders);
@@ -213,18 +246,60 @@ export function App() {
         );
         setHasVaultHeader(vStatus.has_header);
         setVaultUnlocked(vStatus.unlocked);
+        if (savedTheme) setTheme(parseTheme(savedTheme));
+        if (savedSettings) {
+          const parsed = parseSettings(savedSettings);
+          setSettings(parsed);
+          setViewMode(parsed.defaultView);
+        }
       } catch {
-        // mantém fallback local se o backend ainda não responder
+        if (!cancelled) {
+          showToast('Falha ao carregar biblioteca do SQLite local');
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [showToast]);
+
+  // Busca real via SQLite FTS5 (`search_library`) quando rodando em Tauri.
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      setFtsMatchIds(null);
+      return;
+    }
+    const q = searchQuery.trim();
+    if (!q) {
+      setFtsMatchIds(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void invokeCommand<{ file_id: string }[]>('search_library', { query: q })
+        .then((hits) => {
+          if (!cancelled) {
+            setFtsMatchIds(new Set(hits.map((h) => h.file_id)));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setFtsMatchIds(new Set());
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery]);
 
   useEffect(() => {
+    const serialized = JSON.stringify(settings);
+    if (isTauriRuntime()) {
+      void invokeCommand('set_setting', { key: 'ui.settings', value: serialized }).catch(() => {});
+      return;
+    }
     try {
-      localStorage.setItem('cerne-settings', JSON.stringify(settings));
+      localStorage.setItem('cerne-settings', serialized);
     } catch {
       // ignore
     }
@@ -232,6 +307,10 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    if (isTauriRuntime()) {
+      void invokeCommand('set_setting', { key: 'ui.theme', value: theme }).catch(() => {});
+      return;
+    }
     try {
       localStorage.setItem('cerne-theme', theme);
     } catch {
@@ -305,6 +384,9 @@ export function App() {
       }
 
       if (!q) return true;
+      if (ftsMatchIds !== null && doc.zone === 'public') {
+        return ftsMatchIds.has(doc.id);
+      }
       return (
         doc.title.toLowerCase().includes(q) ||
         (doc.author?.toLowerCase().includes(q) ?? false) ||
@@ -320,7 +402,7 @@ export function App() {
       return [...list].sort((a, b) => b.readingPercent - a.readingPercent);
     }
     return list;
-  }, [documents, activeFilter, formatFilter, sortBy, searchQuery, vaultUnlocked]);
+  }, [documents, activeFilter, formatFilter, sortBy, searchQuery, vaultUnlocked, ftsMatchIds]);
 
   const selectedDoc = useMemo(
     () => filteredDocuments.find((d) => d.id === selectedId) ?? null,
@@ -357,8 +439,12 @@ export function App() {
   const handleLockVault = () => {
     if (isTauriRuntime()) {
       void invokeCommand('vault_lock').catch(() => {});
+      // Remove da RAM todos os metadados/documentos do Cofre ao trancar.
+      setDocuments((prev) => prev.filter((d) => d.zone !== 'vault'));
+      setFolders((prev) => prev.filter((f) => f.zone !== 'vault'));
     }
     setVaultUnlocked(false);
+    setNewNoteOpen(false);
     setReaderDocId(null);
     setConflictDocId(null);
     setContextMenu(null);
@@ -408,20 +494,24 @@ export function App() {
   const handleRenameFolder = (id: string, name: string) => {
     const folder = folders.find((f) => f.id === id);
     if (!folder) return;
+    const applyRename = () => {
+      setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, name } : f)));
+      setDocuments((prev) =>
+        prev.map((d) => {
+          if (d.folder !== id) return d;
+          const filename = d.logicalPath.split('/').pop() ?? d.logicalPath;
+          return { ...d, logicalPath: `${name}/${filename}` };
+        }),
+      );
+      showToast(`Pasta renomeada para "${name}"`);
+    };
     if (isTauriRuntime() && folder.zone === 'public') {
-      void invokeCommand('rename_folder', { folderId: id, name }).catch(() => {
-        showToast('Não foi possível renomear a pasta no banco');
-      });
+      void invokeCommand('rename_folder', { folderId: id, name })
+        .then(applyRename)
+        .catch(() => showToast('Não foi possível renomear a pasta no banco'));
+      return;
     }
-    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, name } : f)));
-    setDocuments((prev) =>
-      prev.map((d) => {
-        if (d.folder !== id) return d;
-        const filename = d.logicalPath.split('/').pop() ?? d.logicalPath;
-        return { ...d, logicalPath: `${name}/${filename}` };
-      }),
-    );
-    showToast(`Pasta renomeada para "${name}"`);
+    applyRename();
   };
 
   const handleDeleteFolder = (id: string) => {
@@ -459,23 +549,27 @@ export function App() {
       showToast('Não é permitido mover arquivos entre a Zona Pública e o Cofre E2EE');
       return;
     }
-    if (isTauriRuntime() && target.zone === 'public') {
-      void invokeCommand('move_document', { fileId: docId, targetFolderId: folderId }).catch(
-        () => showToast('Não foi possível mover o arquivo no banco'),
+    const applyMove = () => {
+      setDocuments((prev) =>
+        prev.map((d) => {
+          if (d.id !== docId) return d;
+          const filename = d.logicalPath.split('/').pop() ?? d.logicalPath;
+          return {
+            ...d,
+            folder: folderId,
+            logicalPath: `${target.name}/${filename}`,
+          };
+        }),
       );
+      showToast(`Movido para "${target.name}"`);
+    };
+    if (isTauriRuntime() && target.zone === 'public') {
+      void invokeCommand('move_document', { fileId: docId, targetFolderId: folderId })
+        .then(applyMove)
+        .catch(() => showToast('Não foi possível mover o arquivo no banco'));
+      return;
     }
-    setDocuments((prev) =>
-      prev.map((d) => {
-        if (d.id !== docId) return d;
-        const filename = d.logicalPath.split('/').pop() ?? d.logicalPath;
-        return {
-          ...d,
-          folder: folderId,
-          logicalPath: `${target.name}/${filename}`,
-        };
-      }),
-    );
-    showToast(`Movido para "${target.name}"`);
+    applyMove();
   };
 
   const handleRenameDocument = (docId: string) => {
@@ -483,6 +577,19 @@ export function App() {
     if (!doc) return;
     const next = window.prompt('Novo título:', doc.title)?.trim();
     if (!next) return;
+    if (isTauriRuntime() && doc.zone === 'public') {
+      const ext = doc.logicalPath.includes('.') ? doc.logicalPath.split('.').pop() : '';
+      const nextFilename = ext && !next.endsWith(`.${ext}`) ? `${next}.${ext}` : next;
+      void invokeCommand<string>('rename_document', { fileId: docId, title: nextFilename })
+        .then((newRel) => {
+          setDocuments((prev) =>
+            prev.map((d) => (d.id === docId ? { ...d, title: next, logicalPath: newRel } : d)),
+          );
+          showToast(`Renomeado para "${next}"`);
+        })
+        .catch(() => showToast('Não foi possível renomear o documento'));
+      return;
+    }
     setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, title: next } : d)));
     showToast(`Renomeado para "${next}"`);
   };
@@ -492,32 +599,60 @@ export function App() {
     if (!doc) return;
     if (doc.deletedAt) {
       // Exclusão permanente a partir da Lixeira.
+      const finishPurge = () => {
+        setDocuments((prev) => prev.filter((d) => d.id !== docId));
+        if (selectedId === docId) setSelectedId(null);
+        showToast(`"${doc.title}" excluído permanentemente`);
+      };
       if (isTauriRuntime() && doc.zone === 'public') {
-        void invokeCommand('delete_document', { fileId: docId }).catch(() => {});
+        void invokeCommand('delete_document', { fileId: docId })
+          .then(finishPurge)
+          .catch(() => showToast('Não foi possível excluir o documento permanentemente'));
+        return;
       }
-      setDocuments((prev) => prev.filter((d) => d.id !== docId));
-      if (selectedId === docId) setSelectedId(null);
-      showToast(`"${doc.title}" excluído permanentemente`);
+      finishPurge();
       return;
     }
     // Soft delete -> Lixeira (com desfazer).
-    setDocuments((prev) =>
-      prev.map((d) => (d.id === docId ? { ...d, deletedAt: 'Hoje' } : d)),
-    );
-    if (selectedId === docId) setSelectedId(null);
-    showToast(`"${doc.title}" movido para a Lixeira`, () => {
+    const applyTrash = () => {
       setDocuments((prev) =>
-        prev.map((d) => (d.id === docId ? { ...d, deletedAt: undefined } : d)),
+        prev.map((d) => (d.id === docId ? { ...d, deletedAt: 'Hoje' } : d)),
       );
-    });
+      if (selectedId === docId) setSelectedId(null);
+      showToast(`"${doc.title}" movido para a Lixeira`, () => {
+        handleRestoreDocument(docId);
+      });
+    };
+    if (isTauriRuntime() && doc.zone === 'public') {
+      void invokeCommand<boolean>('trash_document', { fileId: docId })
+        .then((ok) => {
+          if (ok) applyTrash();
+          else showToast('Documento não encontrado');
+        })
+        .catch(() => showToast('Não foi possível mover para a Lixeira'));
+      return;
+    }
+    applyTrash();
   };
 
   const handleRestoreDocument = (docId: string) => {
     const doc = documents.find((d) => d.id === docId);
-    setDocuments((prev) =>
-      prev.map((d) => (d.id === docId ? { ...d, deletedAt: undefined } : d)),
-    );
-    if (doc) showToast(`"${doc.title}" restaurado`);
+    const applyRestore = () => {
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === docId ? { ...d, deletedAt: undefined } : d)),
+      );
+      if (doc) showToast(`"${doc.title}" restaurado`);
+    };
+    if (isTauriRuntime() && doc?.zone === 'public') {
+      void invokeCommand<boolean>('restore_document', { fileId: docId })
+        .then((ok) => {
+          if (ok) applyRestore();
+          else showToast('Não foi possível restaurar o documento');
+        })
+        .catch(() => showToast('Não foi possível restaurar o documento'));
+      return;
+    }
+    applyRestore();
   };
 
   const handleEmptyTrash = () => {
@@ -527,11 +662,27 @@ export function App() {
     if (trashedDocs.length === 0) return;
     if (!window.confirm(`Esvaziar ${trashedDocs.length} itens da Lixeira permanentemente?`)) return;
     if (isTauriRuntime()) {
-      for (const doc of trashedDocs) {
-        if (doc.zone === 'public') {
-          void invokeCommand('delete_document', { fileId: doc.id }).catch(() => {});
+      const publicTrashed = trashedDocs.filter((d) => d.zone === 'public');
+      void Promise.allSettled(
+        publicTrashed.map((doc) =>
+          invokeCommand('delete_document', { fileId: doc.id }).then(() => doc.id),
+        ),
+      ).then((results) => {
+        const deletedIds = new Set<string>();
+        let failed = 0;
+        for (const r of results) {
+          if (r.status === 'fulfilled') deletedIds.add(r.value);
+          else failed++;
         }
-      }
+        setDocuments((prev) => prev.filter((d) => !deletedIds.has(d.id)));
+        setSelectedId(null);
+        showToast(
+          failed > 0
+            ? `${deletedIds.size} removidos; ${failed} falharam`
+            : 'Lixeira esvaziada',
+        );
+      });
+      return;
     }
     const idSet = new Set(trashedDocs.map((d) => d.id));
     setDocuments((prev) => prev.filter((d) => !idSet.has(d.id)));
@@ -583,6 +734,10 @@ export function App() {
         ? 'Conflito resolvido (versão local mantida)'
         : 'Conflito resolvido (versão remota mantida)',
     );
+    const remainingConflicts = documents.filter((d) => d.id !== docId && d.conflict && !d.deletedAt);
+    if (activeFilter.kind === 'conflicts' && remainingConflicts.length === 0) {
+      setActiveFilter({ kind: 'all' });
+    }
   };
 
   const handleImportFiles = (fileList: FileList) => {
@@ -624,39 +779,44 @@ export function App() {
     );
   };
 
-  const handleCreateNote = (payload: {
+  const handleCreateNote = async (payload: {
     title: string;
     content: string;
     folderId: string;
     zone: Zone;
-  }) => {
+  }): Promise<boolean> => {
     if (isTauriRuntime() && payload.zone === 'public') {
-      void invokeCommand<BackendLibrarySnapshot['documents'][number]>('create_note', {
-        title: payload.title,
-        content: payload.content,
-        folderId: payload.folderId,
-      })
-        .then((created) => {
-          const newDoc: LibraryDocument = {
-            id: created.id,
-            zone: created.zone,
-            title: created.title,
-            logicalPath: created.logical_path,
-            folder: created.folder,
-            format: created.format,
-            sizeBytes: created.size_bytes,
-            updatedAt: 'Agora',
-            readingPercent: 0,
-            downloaded: true,
-            excerpt: payload.content || 'Nota vazia pronta para edição.',
-          };
-          setDocuments((prev) => [newDoc, ...prev]);
-          setActiveFilter({ kind: 'folder', folderId: payload.folderId });
-          setSelectedId(newDoc.id);
-          showToast(`Nota "${newDoc.title}" salva no library.db`);
-        })
-        .catch(() => showToast('Não foi possível salvar a nota'));
-      return;
+      try {
+        const created = await invokeCommand<BackendLibrarySnapshot['documents'][number]>(
+          'create_note',
+          {
+            title: payload.title,
+            content: payload.content,
+            folderId: payload.folderId,
+          },
+        );
+        const newDoc: LibraryDocument = {
+          id: created.id,
+          zone: created.zone,
+          title: created.title,
+          logicalPath: created.logical_path,
+          folder: created.folder,
+          format: created.format,
+          sizeBytes: created.size_bytes,
+          updatedAt: 'Agora',
+          readingPercent: 0,
+          downloaded: true,
+          excerpt: payload.content,
+        };
+        setDocuments((prev) => [newDoc, ...prev]);
+        setActiveFilter({ kind: 'folder', folderId: payload.folderId });
+        setSelectedId(newDoc.id);
+        showToast(`Nota "${newDoc.title}" salva no library.db`);
+        return true;
+      } catch {
+        showToast('Não foi possível salvar a nota');
+        return false;
+      }
     }
 
     const folderName = folders.find((f) => f.id === payload.folderId)?.name ?? 'Notas';
@@ -671,12 +831,13 @@ export function App() {
       updatedAt: 'Agora',
       readingPercent: 0,
       downloaded: true,
-      excerpt: payload.content || 'Nota vazia pronta para edição.',
+      excerpt: payload.content,
     };
     setDocuments((prev) => [newDoc, ...prev]);
     setActiveFilter({ kind: 'folder', folderId: payload.folderId });
     setSelectedId(newDoc.id);
     showToast(`Nota "${newDoc.title}" criada`);
+    return true;
   };
 
   const handleUndoOrganize = useCallback(() => {
@@ -751,8 +912,10 @@ export function App() {
   };
 
   const handleUpdateCover = (id: string, coverUrl: string) => {
-    setDocuments((prev) => prev.map((d) => (d.id === id ? { ...d, coverUrl } : d)));
-    showToast('Capa atualizada');
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === id ? { ...d, coverUrl: coverUrl || undefined } : d)),
+    );
+    showToast(coverUrl ? 'Capa atualizada' : 'Capa removida');
   };
 
   const handleUpdateProgress = useCallback(
@@ -766,14 +929,22 @@ export function App() {
     [],
   );
 
-  const handleUpdateContent = useCallback((id: string, content: string) => {
-    const sizeBytes = Math.max(64, new Blob([content]).size);
-    setDocuments((prev) =>
-      prev.map((d) =>
-        d.id === id ? { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' } : d,
-      ),
-    );
-  }, []);
+  const handleUpdateContent = useCallback(
+    (id: string, content: string) => {
+      const sizeBytes = new Blob([content]).size;
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === id ? { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' } : d,
+        ),
+      );
+      if (isTauriRuntime()) {
+        void invokeCommand('update_note', { fileId: id, content }).catch(() =>
+          showToast('Não foi possível salvar a edição no banco'),
+        );
+      }
+    },
+    [showToast],
+  );
 
   const readerDoc = useMemo(
     () =>
@@ -1075,6 +1246,7 @@ export function App() {
           onRename={handleRenameDocument}
           onMove={handleMoveDocument}
           onDelete={handleDeleteDocument}
+          onRestore={handleRestoreDocument}
         />
       )}
 

@@ -1,5 +1,5 @@
 import { Check, Copy, KeyRound, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -29,6 +29,15 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
   const [confirmedSaved, setConfirmedSaved] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const clipTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clipTimerRef.current !== null) {
+        window.clearTimeout(clipTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -48,6 +57,10 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
     setError(null);
     if ([...password].length < 10) {
       setError('A senha-mestra deve ter pelo menos 10 caracteres.');
+      return;
+    }
+    if (new TextEncoder().encode(password).length > 1024) {
+      setError('A senha-mestra excede o limite de 1024 bytes.');
       return;
     }
     if (password !== confirm) {
@@ -74,7 +87,15 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
     try {
       await navigator.clipboard.writeText(recoveryKey);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      window.setTimeout(() => setCopied(false), 2000);
+      if (clipTimerRef.current !== null) {
+        window.clearTimeout(clipTimerRef.current);
+      }
+      // Política de segurança: limpa o clipboard após 30 s.
+      clipTimerRef.current = window.setTimeout(() => {
+        void navigator.clipboard.writeText('').catch(() => {});
+        clipTimerRef.current = null;
+      }, 30_000);
     } catch {
       // ignore
     }

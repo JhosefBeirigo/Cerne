@@ -7,9 +7,10 @@ use std::fmt;
 
 pub use drive::{
     ChangesPage, DEFAULT_MAX_DOWNLOAD_BYTES, DRIVE_API_BASE, DRIVE_UPLOAD_BASE, DriveChange,
-    FOLDER_MIME, GDriveClient, GDriveSyncAdapter, HttpMethod, HttpRequest, HttpResponse,
-    HttpTransport, MAX_LIST_PAGES, RESUMABLE_CHUNK_SIZE, RootLayout, escape_drive_query_literal,
-    parse_http_date_ms, parse_rfc3339_ms, validate_drive_id, validate_upload_session_uri,
+    DriveRevision, FOLDER_MIME, GDriveClient, GDriveSyncAdapter, HttpMethod, HttpRequest,
+    HttpResponse, HttpTransport, MAX_LIST_PAGES, RESUMABLE_CHUNK_SIZE, RootLayout, UploadOptions,
+    escape_drive_query_literal, parse_http_date_ms, parse_rfc3339_ms, validate_drive_id,
+    validate_upload_session_uri,
 };
 pub use oauth::{
     DRIVE_FILE_SCOPE, GOOGLE_AUTH_ENDPOINT, GOOGLE_TOKEN_ENDPOINT, OAuthConfig, PkceChallenge,

@@ -1,8 +1,8 @@
-//! Operações CRUD da Zona Pública (`drive_folders`, `files`, `files_fts_meta`, `files_fts_body`).
+//! Operações CRUD da Zona Pública (`drive_folders`, `files`, `files_fts_meta`, `files_fts_body`, `app_settings`).
 //!
 //! Invariante: nenhum dado do Cofre pode ser gravado neste banco.
 
-use core_domain::validate_logical_path;
+use core_domain::{validate_entity_id, validate_logical_path};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::{MAX_HARD_TEXT_BYTES, StorageDb, StorageError};
@@ -68,13 +68,23 @@ fn validate_folder_name(name: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
+fn validate_filename(name: &str) -> Result<(), StorageError> {
+    validate_logical_path(name)?;
+    if name.contains('/') {
+        return Err(StorageError::InvalidArgument(
+            "nome de arquivo não pode conter '/'",
+        ));
+    }
+    Ok(())
+}
+
 impl StorageDb {
     pub fn list_user_folders(&self) -> Result<Vec<FolderRecord>, StorageError> {
         let mut stmt = self.conn.prepare(
             "SELECT drive_folder_id, name, logical_path
                FROM drive_folders
               WHERE role = 'USER' AND is_deleted = 0
-              ORDER BY logical_path COLLATE NOCASE ASC;",
+              ORDER BY logical_path COLLATE BINARY ASC;",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -95,6 +105,7 @@ impl StorageDb {
         now_ms: i64,
     ) -> Result<FolderRecord, StorageError> {
         self.ensure_writable()?;
+        validate_entity_id(id)?;
         validate_folder_name(name)?;
         let tx = self
             .conn
@@ -102,7 +113,7 @@ impl StorageDb {
         let dup: Option<String> = tx
             .query_row(
                 "SELECT drive_folder_id FROM drive_folders
-                  WHERE role = 'USER' AND is_deleted = 0 AND logical_path = ?1 COLLATE NOCASE;",
+                  WHERE role = 'USER' AND is_deleted = 0 AND logical_path = ?1;",
                 params![name],
                 |r| r.get(0),
             )
@@ -129,93 +140,161 @@ impl StorageDb {
         new_name: &str,
     ) -> Result<(), StorageError> {
         self.ensure_writable()?;
+        validate_entity_id(folder_id)?;
         validate_folder_name(new_name)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old_path: Option<String> = tx
+            .query_row(
+                "SELECT logical_path FROM drive_folders
+                  WHERE drive_folder_id = ?1 AND role = 'USER' AND is_deleted = 0;",
+                params![folder_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let old_path = old_path.ok_or(StorageError::InvalidArgument("pasta não encontrada"))?;
+        let new_path = match old_path.rsplit_once('/') {
+            Some((parent, _)) => format!("{parent}/{new_name}"),
+            None => new_name.to_string(),
+        };
+        validate_logical_path(&new_path)?;
+
         let dup: Option<String> = tx
             .query_row(
                 "SELECT drive_folder_id FROM drive_folders
-                  WHERE role = 'USER' AND is_deleted = 0 AND logical_path = ?1 COLLATE NOCASE
+                  WHERE role = 'USER' AND is_deleted = 0 AND logical_path = ?1
                     AND drive_folder_id <> ?2;",
-                params![new_name, folder_id],
+                params![new_path, folder_id],
                 |r| r.get(0),
             )
             .optional()?;
         if dup.is_some() {
             return Err(StorageError::InvalidArgument("já existe pasta com esse nome"));
         }
-        let updated = tx.execute(
-            "UPDATE drive_folders
-                SET name = ?1, logical_path = ?1
-              WHERE drive_folder_id = ?2 AND role = 'USER' AND is_deleted = 0;",
-            params![new_name, folder_id],
-        )?;
-        if updated != 1 {
-            return Err(StorageError::InvalidArgument("pasta não encontrada"));
-        }
-        let files: Vec<(i64, String)> = {
+
+        // Atualiza a pasta e quaisquer subpastas descendentes via CTE recursiva.
+        let subtree: Vec<(String, String)> = {
             let mut stmt = tx.prepare(
-                "SELECT seq, filename FROM files WHERE parent_folder_id = ?1 AND is_deleted = 0;",
+                "WITH RECURSIVE sub(id, lp) AS (
+                    SELECT drive_folder_id, logical_path FROM drive_folders
+                     WHERE drive_folder_id = ?1 AND role = 'USER' AND is_deleted = 0
+                    UNION ALL
+                    SELECT df.drive_folder_id, df.logical_path FROM drive_folders df
+                      JOIN sub ON df.parent_drive_id = sub.id
+                     WHERE df.role = 'USER' AND df.is_deleted = 0
+                 )
+                 SELECT id, lp FROM sub;",
             )?;
             stmt.query_map(params![folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        for (seq, filename) in files {
-            if filename.contains('/') {
-                return Err(StorageError::InvariantViolation("filename contém '/'"));
+
+        let old_prefix = format!("{old_path}/");
+        for (fid, lp) in &subtree {
+            let updated_lp = if fid == folder_id {
+                new_path.clone()
+            } else if let Some(rest) = lp.strip_prefix(&old_prefix) {
+                format!("{new_path}/{rest}")
+            } else {
+                return Err(StorageError::InvariantViolation(
+                    "subpasta com logical_path inconsistente",
+                ));
+            };
+            validate_logical_path(&updated_lp)?;
+            if fid == folder_id {
+                tx.execute(
+                    "UPDATE drive_folders SET name = ?1, logical_path = ?2 WHERE drive_folder_id = ?3;",
+                    params![new_name, updated_lp, fid],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE drive_folders SET logical_path = ?1 WHERE drive_folder_id = ?2;",
+                    params![updated_lp, fid],
+                )?;
             }
-            let rel = format!("{new_name}/{filename}");
-            validate_logical_path(&rel)?;
-            tx.execute(
-                "UPDATE files SET relative_path = ?1 WHERE seq = ?2;",
-                params![rel, seq],
-            )?;
-            tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
-            tx.execute(
-                "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
-                params![seq, filename, rel],
-            )?;
+
+            let files: Vec<(i64, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT seq, filename FROM files WHERE parent_folder_id = ?1 AND is_deleted = 0;",
+                )?;
+                stmt.query_map(params![fid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for (seq, filename) in files {
+                if filename.contains('/') {
+                    return Err(StorageError::InvariantViolation("filename contém '/'"));
+                }
+                let rel = format!("{updated_lp}/{filename}");
+                validate_logical_path(&rel)?;
+                tx.execute(
+                    "UPDATE files SET relative_path = ?1 WHERE seq = ?2;",
+                    params![rel, seq],
+                )?;
+                tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
+                tx.execute(
+                    "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
+                    params![seq, filename, rel],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Exclui logicamente uma pasta `USER`, cascateando soft delete para os arquivos ativos
-    /// nela contidos e removendo suas entradas de `files_fts_meta`/`files_fts_body`.
-    /// Retorna os `file_id`s afetados para limpeza no disco.
+    /// Exclui logicamente uma pasta `USER` (e subpastas), cascateando soft delete para os arquivos
+    /// ativos, removendo `index_queue` e entradas FTS5. Retorna os `file_id`s afetados.
     pub fn soft_delete_user_folder(
         &mut self,
         folder_id: &str,
         now_ms: i64,
     ) -> Result<Vec<String>, StorageError> {
         self.ensure_writable()?;
+        validate_entity_id(folder_id)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = tx.execute(
-            "UPDATE drive_folders SET is_deleted = 1 WHERE drive_folder_id = ?1 AND role = 'USER' AND is_deleted = 0;",
-            params![folder_id],
-        )?;
-        if updated != 1 {
-            return Err(StorageError::InvalidArgument("pasta não encontrada"));
-        }
-        let files: Vec<(i64, String)> = {
+        let folder_ids: Vec<String> = {
             let mut stmt = tx.prepare(
-                "SELECT seq, id FROM files WHERE parent_folder_id = ?1 AND is_deleted = 0;",
+                "WITH RECURSIVE sub(id) AS (
+                    SELECT drive_folder_id FROM drive_folders
+                     WHERE drive_folder_id = ?1 AND role = 'USER' AND is_deleted = 0
+                    UNION ALL
+                    SELECT df.drive_folder_id FROM drive_folders df
+                      JOIN sub ON df.parent_drive_id = sub.id
+                     WHERE df.role = 'USER' AND df.is_deleted = 0
+                 )
+                 SELECT id FROM sub;",
             )?;
-            stmt.query_map(params![folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            stmt.query_map(params![folder_id], |r| r.get(0))?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let mut deleted_ids = Vec::with_capacity(files.len());
-        for (seq, id) in files {
+        if folder_ids.is_empty() {
+            return Err(StorageError::InvalidArgument("pasta não encontrada"));
+        }
+        let mut deleted_ids = Vec::new();
+        for fid in &folder_ids {
             tx.execute(
-                "UPDATE files SET is_deleted = 1, deleted_at_ms = ?1 WHERE seq = ?2;",
-                params![now_ms, seq],
+                "UPDATE drive_folders SET is_deleted = 1 WHERE drive_folder_id = ?1;",
+                params![fid],
             )?;
-            tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
-            tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
-            deleted_ids.push(id);
+            let files: Vec<(i64, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT seq, id FROM files WHERE parent_folder_id = ?1 AND is_deleted = 0;",
+                )?;
+                stmt.query_map(params![fid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for (seq, id) in files {
+                tx.execute(
+                    "UPDATE files SET is_deleted = 1, deleted_at_ms = ?1 WHERE seq = ?2;",
+                    params![now_ms, seq],
+                )?;
+                tx.execute("DELETE FROM index_queue WHERE file_id = ?1;", params![id])?;
+                tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
+                tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
+                deleted_ids.push(id);
+            }
         }
         tx.commit()?;
         Ok(deleted_ids)
@@ -254,13 +333,15 @@ impl StorageDb {
 
     pub fn insert_local_file(&mut self, file: &NewLocalFile<'_>) -> Result<i64, StorageError> {
         self.ensure_writable()?;
+        validate_entity_id(file.id)?;
         validate_logical_path(file.relative_path)?;
+        validate_filename(file.filename)?;
         let expected_basename = file
             .relative_path
             .rsplit('/')
             .next()
             .unwrap_or(file.relative_path);
-        if file.filename != expected_basename || file.filename.contains('/') {
+        if file.filename != expected_basename {
             return Err(StorageError::InvariantViolation(
                 "filename diverge do basename de relative_path",
             ));
@@ -272,6 +353,7 @@ impl StorageDb {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(parent_id) = file.parent_folder_id {
+            validate_entity_id(parent_id)?;
             let folder_path: Option<String> = tx
                 .query_row(
                     "SELECT logical_path FROM drive_folders
@@ -282,12 +364,16 @@ impl StorageDb {
                 .optional()?;
             let folder_path =
                 folder_path.ok_or(StorageError::InvalidArgument("pasta destino não encontrada"))?;
-            let expected_prefix = format!("{folder_path}/");
-            if !file.relative_path.starts_with(&expected_prefix) {
+            let expected_rel = format!("{folder_path}/{}", file.filename);
+            if file.relative_path != expected_rel {
                 return Err(StorageError::InvariantViolation(
-                    "relative_path não pertence à pasta informada",
+                    "relative_path deve ser exatamente '<pasta>/<filename>'",
                 ));
             }
+        } else if file.relative_path.contains('/') {
+            return Err(StorageError::InvariantViolation(
+                "arquivo na raiz não pode conter '/' em relative_path",
+            ));
         }
         if let Some(body) = file.body_text {
             let max_bytes = Self::read_max_text_bytes(&tx)?.min(MAX_HARD_TEXT_BYTES);
@@ -321,15 +407,106 @@ impl StorageDb {
             "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
             params![seq, file.filename, file.relative_path],
         )?;
-        if let Some(body) = file.body_text {
-            let cleaned = clean_fts_text(body);
-            tx.execute(
-                "INSERT INTO files_fts_body (rowid, extracted_text) VALUES (?1, ?2);",
-                params![seq, cleaned],
-            )?;
-        }
+        let body_clean = file.body_text.map(clean_fts_text).unwrap_or_default();
+        tx.execute(
+            "INSERT INTO files_fts_body (rowid, extracted_text) VALUES (?1, ?2);",
+            params![seq, body_clean],
+        )?;
         tx.commit()?;
         Ok(seq)
+    }
+
+    pub fn update_file_content(
+        &mut self,
+        file_id: &str,
+        content: &str,
+        size_bytes: i64,
+        sha256: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        if size_bytes < 0 {
+            return Err(StorageError::InvalidArgument("size_bytes negativo"));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let max_bytes = Self::read_max_text_bytes(&tx)?.min(MAX_HARD_TEXT_BYTES);
+        if content.len() > max_bytes {
+            return Err(StorageError::TextTooLarge {
+                len: content.len(),
+                max: max_bytes,
+            });
+        }
+        let seq: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM files WHERE id = ?1 AND is_deleted = 0;",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let seq = seq.ok_or(StorageError::InvalidArgument("arquivo não encontrado"))?;
+        tx.execute(
+            "UPDATE files
+                SET size_bytes = ?1, local_sha256 = ?2, local_mtime_ms = ?3, sync_status = 'PENDING_UPLOAD'
+              WHERE seq = ?4;",
+            params![size_bytes, sha256, now_ms, seq],
+        )?;
+        tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
+        let cleaned = clean_fts_text(content);
+        tx.execute(
+            "INSERT INTO files_fts_body (rowid, extracted_text) VALUES (?1, ?2);",
+            params![seq, cleaned],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rename_file(
+        &mut self,
+        file_id: &str,
+        new_filename: &str,
+        now_ms: i64,
+    ) -> Result<String, StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        validate_filename(new_filename)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(i64, Option<String>)> = tx
+            .query_row(
+                "SELECT seq, parent_folder_id FROM files WHERE id = ?1 AND is_deleted = 0;",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (seq, parent_id) =
+            row.ok_or(StorageError::InvalidArgument("arquivo não encontrado"))?;
+        let new_rel = match parent_id {
+            Some(pid) => {
+                let folder_path: String = tx.query_row(
+                    "SELECT logical_path FROM drive_folders WHERE drive_folder_id = ?1;",
+                    params![pid],
+                    |r| r.get(0),
+                )?;
+                format!("{folder_path}/{new_filename}")
+            }
+            None => new_filename.to_string(),
+        };
+        validate_logical_path(&new_rel)?;
+        tx.execute(
+            "UPDATE files SET filename = ?1, relative_path = ?2, local_mtime_ms = ?3, sync_status = 'PENDING_UPLOAD' WHERE seq = ?4;",
+            params![new_filename, new_rel, now_ms, seq],
+        )?;
+        tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
+        tx.execute(
+            "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
+            params![seq, new_filename, new_rel],
+        )?;
+        tx.commit()?;
+        Ok(new_rel)
     }
 
     pub fn move_file_to_folder(
@@ -338,6 +515,8 @@ impl StorageDb {
         target_folder_id: &str,
     ) -> Result<(), StorageError> {
         self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        validate_entity_id(target_folder_id)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -364,7 +543,7 @@ impl StorageDb {
         let new_rel = format!("{folder_path}/{filename}");
         validate_logical_path(&new_rel)?;
         tx.execute(
-            "UPDATE files SET parent_folder_id = ?1, relative_path = ?2 WHERE seq = ?3;",
+            "UPDATE files SET parent_folder_id = ?1, relative_path = ?2, sync_status = 'PENDING_UPLOAD' WHERE seq = ?3;",
             params![target_folder_id, new_rel, seq],
         )?;
         tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
@@ -376,8 +555,11 @@ impl StorageDb {
         Ok(())
     }
 
-    pub fn soft_delete_file(&mut self, file_id: &str, now_ms: i64) -> Result<(), StorageError> {
+    /// Envia um arquivo ativo para a Lixeira (soft-delete), removendo `index_queue` e entradas FTS5.
+    /// Retorna `Ok(true)` se exatamente 1 arquivo ativo foi marcado, ou `Ok(false)` se não existia.
+    pub fn soft_delete_file(&mut self, file_id: &str, now_ms: i64) -> Result<bool, StorageError> {
         self.ensure_writable()?;
+        validate_entity_id(file_id)?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -389,15 +571,104 @@ impl StorageDb {
             )
             .optional()?;
         let Some(seq) = seq else {
-            return Ok(());
+            return Ok(false);
         };
         tx.execute(
             "UPDATE files SET is_deleted = 1, deleted_at_ms = ?1 WHERE seq = ?2;",
             params![now_ms, seq],
         )?;
+        tx.execute("DELETE FROM index_queue WHERE file_id = ?1;", params![file_id])?;
         tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
         tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
         tx.commit()?;
+        Ok(true)
+    }
+
+    /// Restaura um arquivo da Lixeira (`is_deleted = 1` -> `0`) e reinscreve `files_fts_meta`.
+    pub fn restore_file(&mut self, file_id: &str) -> Result<bool, StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT seq, filename, relative_path FROM files WHERE id = ?1 AND is_deleted = 1;",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((seq, filename, relative_path)) = row else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE files SET is_deleted = 0, deleted_at_ms = NULL WHERE seq = ?1;",
+            params![seq],
+        )?;
+        tx.execute(
+            "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
+            params![seq, filename, relative_path],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Remove definitivamente um arquivo do banco (seja ativo ou na Lixeira) e limpa FTS5/fila.
+    /// Retorna `Ok(true)` somente se a linha existia e foi removida.
+    pub fn purge_file(&mut self, file_id: &str) -> Result<bool, StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let seq: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM files WHERE id = ?1;",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(seq) = seq else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM index_queue WHERE file_id = ?1;", params![file_id])?;
+        tx.execute("DELETE FROM files_fts_meta WHERE rowid = ?1;", params![seq])?;
+        tx.execute("DELETE FROM files_fts_body WHERE rowid = ?1;", params![seq])?;
+        let deleted = tx.execute("DELETE FROM files WHERE seq = ?1;", params![seq])?;
+        tx.commit()?;
+        Ok(deleted == 1)
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, StorageError> {
+        if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("chave de configuração inválida"));
+        }
+        let val: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1;",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val)
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.ensure_writable()?;
+        if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("chave de configuração inválida"));
+        }
+        if value.len() > 64 * 1024 {
+            return Err(StorageError::InvalidArgument(
+                "valor de configuração excede 64 KiB",
+            ));
+        }
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            params![key, value],
+        )?;
         Ok(())
     }
 }
@@ -412,10 +683,11 @@ mod tests {
         db.create_user_folder("f1", "Livros", 1).unwrap();
         db.create_user_folder("f2", "Notas", 2).unwrap();
 
-        // Duplicata case-insensitive rejeitada.
-        assert!(db.create_user_folder("f3", "livros", 3).is_err());
+        // Duplicata exata (case-sensitive binária) rejeitada; ID com traversal rejeitado.
+        assert!(db.create_user_folder("f3", "Livros", 3).is_err());
+        assert!(db.create_user_folder("../evil", "Evil", 3).is_err());
 
-        // Invariante basename e prefixo de pasta.
+        // Invariante basename e prefixo exato de pasta.
         assert!(db
             .insert_local_file(&NewLocalFile {
                 id: "bad-1",
@@ -432,10 +704,10 @@ mod tests {
             .is_err());
         assert!(db
             .insert_local_file(&NewLocalFile {
-                id: "bad-2",
+                id: "bad-sub",
                 parent_folder_id: Some("f1"),
-                relative_path: "Livros/a.md",
-                filename: "b.md",
+                relative_path: "Livros/sub/a.md",
+                filename: "a.md",
                 extension: "md",
                 mime_type: "text/markdown",
                 size_bytes: 1,
@@ -459,22 +731,64 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(db.search_body_literal("capitu", 10).unwrap().len(), 1);
+        // Arquivo sem corpo indexado ainda é encontrado por metadados em search_combined_literal!
+        db.insert_local_file(&NewLocalFile {
+            id: "doc-2",
+            parent_folder_id: Some("f1"),
+            relative_path: "Livros/manual-rust.pdf",
+            filename: "manual-rust.pdf",
+            extension: "pdf",
+            mime_type: "application/pdf",
+            size_bytes: 500,
+            sha256: "def",
+            now_ms: 11,
+            body_text: None,
+        })
+        .unwrap();
+        assert_eq!(db.search_combined_literal("manual", 10).unwrap().len(), 1);
+        assert_eq!(db.search_combined_literal("capitu", 10).unwrap().len(), 1);
 
         // Renomear pasta atualiza relative_path e FTS5 meta.
         db.rename_user_folder("f1", "Leituras").unwrap();
-        let active = db.list_active_files().unwrap();
-        assert_eq!(active[0].relative_path, "Leituras/dom.md");
+        assert!(
+            db.list_active_files()
+                .unwrap()
+                .iter()
+                .any(|f| f.relative_path == "Leituras/dom.md")
+        );
+
+        // Atualizar conteúdo e renomear arquivo.
+        db.update_file_content("doc-1", "machado de assis", 16, "xyz", 20)
+            .unwrap();
+        assert_eq!(db.search_body_literal("machado", 10).unwrap().len(), 1);
+        let new_rel = db.rename_file("doc-1", "casmurro.md", 21).unwrap();
+        assert_eq!(new_rel, "Leituras/casmurro.md");
 
         // Mover arquivo para outra pasta.
         db.move_file_to_folder("doc-1", "f2").unwrap();
-        assert_eq!(db.list_active_files().unwrap()[0].relative_path, "Notas/dom.md");
+        assert!(
+            db.list_active_files()
+                .unwrap()
+                .iter()
+                .any(|f| f.id == "doc-1" && f.relative_path == "Notas/casmurro.md")
+        );
+
+        // soft_delete_file retorna false para ID inexistente, true para existente, e restore/purge funcionam.
+        assert!(!db.soft_delete_file("nao-existe", 50).unwrap());
+        assert!(db.soft_delete_file("doc-2", 50).unwrap());
+        assert!(db.restore_file("doc-2").unwrap());
+        assert!(db.purge_file("doc-2").unwrap());
+        assert!(!db.purge_file("doc-2").unwrap());
+
+        // Settings persistência em app_settings.
+        db.set_setting("ui.theme", "dracula").unwrap();
+        assert_eq!(db.get_setting("ui.theme").unwrap().as_deref(), Some("dracula"));
 
         // Soft delete da pasta cascateia para o arquivo e limpa FTS5.
         let removed = db.soft_delete_user_folder("f2", 99).unwrap();
         assert_eq!(removed, vec!["doc-1".to_string()]);
         assert!(db.list_active_files().unwrap().is_empty());
-        assert!(db.search_body_literal("capitu", 10).unwrap().is_empty());
+        assert!(db.search_combined_literal("machado", 10).unwrap().is_empty());
         assert!(db.soft_delete_user_folder("inexistente", 100).is_err());
     }
 }

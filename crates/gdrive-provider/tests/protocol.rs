@@ -64,10 +64,10 @@ fn oauth_pkce_callback_validation_and_token_exchange_refresh() {
     assert_eq!(format!("{pkce:?}"), "PkceChallenge(<redacted>)");
     assert!(pkce.verifier().len() >= 43);
 
-    let cfg = OAuthConfig {
-        client_id: "cerne-desktop.apps.googleusercontent.com".to_string(),
-        redirect_uri: "http://127.0.0.1:43123/callback".to_string(),
-    };
+    let cfg = OAuthConfig::new(
+        "cerne-desktop.apps.googleusercontent.com",
+        "http://127.0.0.1:43123/callback",
+    );
     let url = build_authorization_url(&cfg, &pkce).expect("auth url");
     assert!(url.contains("code_challenge_method=S256"));
     assert!(url.contains("access_type=offline"));
@@ -182,10 +182,7 @@ fn oauth_config_strict_allowlist_and_redaction() {
         "http://127.0.0.1:8080/cb#frag",
         "http://127.0.0.1:8080/cb?x=1",
     ] {
-        let cfg = OAuthConfig {
-            client_id: "cid".to_string(),
-            redirect_uri: bad_uri.to_string(),
-        };
+        let cfg = OAuthConfig::new("cid", bad_uri);
         assert!(
             matches!(cfg.validate(), Err(GDriveError::InvalidConfig(_))),
             "esperado erro para {bad_uri}"
@@ -197,12 +194,16 @@ fn oauth_config_strict_allowlist_and_redaction() {
         "http://[::1]:43123/callback",
         "com.cerne.app:/oauth2redirect",
     ] {
-        let cfg = OAuthConfig {
-            client_id: "cid".to_string(),
-            redirect_uri: good_uri.to_string(),
-        };
+        let cfg = OAuthConfig::new("cid", good_uri);
         assert!(cfg.validate().is_ok(), "esperado ok para {good_uri}");
     }
+
+    // HTTPS App Link autorizado explicitamente é aceito; client_secret é redigido em Debug.
+    let mut app_link = OAuthConfig::new("cid", "https://app.cerne.org/oauth2/callback");
+    app_link.allowed_https_app_link_host = Some("app.cerne.org".to_string());
+    app_link.client_secret = Some(zeroize::Zeroizing::new("super-secret-desktop".to_string()));
+    assert!(app_link.validate().is_ok());
+    assert!(!format!("{app_link:?}").contains("super-secret-desktop"));
 
     let tokens = TokenSet::new(
         "ya29.supersecret".to_string(),

@@ -3,11 +3,16 @@
 
 use std::fmt;
 
+use unicode_normalization::{UnicodeNormalization, is_nfc};
+
 /// Tamanho máximo (em bytes UTF-8) de um segmento de caminho lógico.
 pub const MAX_SEGMENT_BYTES: usize = 255;
 
 /// Tamanho máximo (em bytes UTF-8) de um caminho lógico completo.
 pub const MAX_PATH_BYTES: usize = 4096;
+
+/// Tamanho máximo (em bytes ASCII) de um identificador de entidade (`file_id`, `folder_id`).
+pub const MAX_ENTITY_ID_BYTES: usize = 128;
 
 /// Identificador de dispositivo no Cofre (16 bytes aleatórios; nunca o `device_id` público).
 /// `Debug` é redigido para evitar vazamento acidental em logs.
@@ -133,7 +138,9 @@ pub enum PathValidationError {
     InvalidSegment,
     SegmentTooLong,
     PathTooLong,
+    NotNormalizedNfc,
     InvalidConflictId,
+    InvalidEntityId,
 }
 
 impl fmt::Display for PathValidationError {
@@ -147,7 +154,9 @@ impl fmt::Display for PathValidationError {
             Self::InvalidSegment => write!(f, "segmento inválido no caminho"),
             Self::SegmentTooLong => write!(f, "segmento excede {MAX_SEGMENT_BYTES} bytes UTF-8"),
             Self::PathTooLong => write!(f, "caminho completo excede {MAX_PATH_BYTES} bytes UTF-8"),
+            Self::NotNormalizedNfc => write!(f, "caminho deve estar normalizado em Unicode NFC"),
             Self::InvalidConflictId => write!(f, "identificador de conflito deve ter 8 caracteres hex minúsculos"),
+            Self::InvalidEntityId => write!(f, "identificador de entidade inválido"),
         }
     }
 }
@@ -170,14 +179,36 @@ fn is_forbidden_format_char(c: char) -> bool {
     )
 }
 
-/// Valida um caminho lógico relativo (Zona Pública ou Cofre).
-/// Normalização Unicode NFC será aplicada com `unicode-normalization` na Fase 1.
+/// Normaliza um caminho lógico para Unicode NFC.
+pub fn normalize_logical_path_nfc(path: &str) -> String {
+    path.nfc().collect()
+}
+
+/// Valida um identificador de entidade (`file_id`, `folder_id`), bloqueando path traversal,
+/// separadores, espaços e caracteres fora de `[A-Za-z0-9_-]`.
+pub fn validate_entity_id(id: &str) -> Result<(), PathValidationError> {
+    if id.is_empty() || id.len() > MAX_ENTITY_ID_BYTES || id == "." || id == ".." {
+        return Err(PathValidationError::InvalidEntityId);
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(PathValidationError::InvalidEntityId);
+    }
+    Ok(())
+}
+
+/// Valida um caminho lógico relativo (Zona Pública ou Cofre), exigindo normalização Unicode NFC.
 pub fn validate_logical_path(path: &str) -> Result<(), PathValidationError> {
     if path.is_empty() {
         return Err(PathValidationError::Empty);
     }
     if path.len() > MAX_PATH_BYTES {
         return Err(PathValidationError::PathTooLong);
+    }
+    if !is_nfc(path) {
+        return Err(PathValidationError::NotNormalizedNfc);
     }
     if path.starts_with('/') || path.ends_with('/') {
         return Err(PathValidationError::LeadingOrTrailingSlash);
@@ -433,6 +464,24 @@ mod tests {
             validate_logical_path(&exact_path),
             Err(PathValidationError::PathTooLong)
         );
+
+        // NFD rejeitado; normalização NFC aceita
+        let nfd = "Notas/Cafe\u{0301}.md";
+        assert_eq!(
+            validate_logical_path(nfd),
+            Err(PathValidationError::NotNormalizedNfc)
+        );
+        let nfc = normalize_logical_path_nfc(nfd);
+        assert!(validate_logical_path(&nfc).is_ok());
+
+        // validate_entity_id bloqueia traversal e separadores
+        assert!(validate_entity_id("doc-0123456789abcdef").is_ok());
+        for bad in ["", ".", "..", "../vault_state.enc", "/etc/passwd", "a/b", "a\\b", "id 1"] {
+            assert_eq!(
+                validate_entity_id(bad),
+                Err(PathValidationError::InvalidEntityId)
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,8 @@
 use std::io::{Cursor, Write};
 
 use extractors::{
-    ExtractError, ExtractLimits, extract_epub_text, extract_html_text, extract_plain_text,
+    ExtractError, ExtractLimits, extract_epub_text, extract_epub_text_truncating,
+    extract_html_text, extract_plain_text, extract_plain_text_truncating,
 };
 use zip::write::SimpleFileOptions;
 
@@ -23,6 +24,17 @@ fn build_epub(entries: &[(&str, &[u8])]) -> Vec<u8> {
 fn plain_and_html_extract_strip_reserved_and_enforce_budget() {
     let text = extract_plain_text(b"ol\xc3\xa1\0mundo\x02!\x03", ExtractLimits::default()).unwrap();
     assert_eq!(text, "olá mundo ! ");
+
+    let trunc = extract_plain_text_truncating(
+        "olá mundo".as_bytes(),
+        ExtractLimits {
+            max_text_bytes: 5,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(trunc.is_truncated);
+    assert_eq!(trunc.text, "olá ");
 
     assert!(matches!(
         extract_plain_text(
@@ -55,23 +67,61 @@ fn plain_and_html_extract_strip_reserved_and_enforce_budget() {
 }
 
 #[test]
-fn epub_extract_reads_chapters_and_blocks_zip_bombs() {
+fn epub_extract_respects_opf_spine_and_blocks_zip_bombs_and_duplicates() {
+    // Spine ordena ch2 ANTES de ch1!
+    let container_xml = br#"<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+    let opf_xml = br#"<package><manifest><item id="c1" href="ch1.xhtml"/><item id="c2" href="ch2.xhtml"/></manifest><spine><itemref idref="c2"/><itemref idref="c1"/></spine></package>"#;
+
     let epub = build_epub(&[
         ("mimetype", b"application/epub+zip"),
+        ("META-INF/container.xml", container_xml),
+        ("OEBPS/content.opf", opf_xml),
         (
             "OEBPS/ch1.xhtml",
             b"<html><body><h1>Cap\xc3\xadtulo 1</h1><script>x()</script><p>In\xc3\xadcio</p></body></html>",
         ),
-        ("OEBPS/ch2.xhtml", b"<html><body><p>Fim</p></body></html>"),
+        ("OEBPS/ch2.xhtml", b"<html><body><p>Pr\xc3\xb3logo</p></body></html>"),
         ("OEBPS/../evil.xhtml", b"<p>traversal</p>"),
         ("__MACOSX/._ch1.xhtml", b"<p>junk</p>"),
     ]);
 
     let text = extract_epub_text(Cursor::new(&epub), ExtractLimits::default()).unwrap();
-    assert_eq!(text, "Capítulo 1 Início\nFim");
+    assert_eq!(text, "Prólogo\nCapítulo 1 Início");
     assert!(!text.contains("traversal"));
     assert!(!text.contains("junk"));
     assert!(!text.contains("x()"));
+
+    // Truncamento limpo retorna is_truncated = true
+    let trunc = extract_epub_text_truncating(
+        Cursor::new(&epub),
+        ExtractLimits {
+            max_text_bytes: 10,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(trunc.is_truncated);
+    assert!(trunc.text.len() <= 10);
+
+    // Razão de compressão > 100:1 bloqueada (200 KiB de 'a' comprime para ~250 bytes -> ~800:1)
+    let ratio_payload = vec![b'a'; 200 * 1024];
+    let ratio_bomb = build_epub(&[("OEBPS/bomb.xhtml", &ratio_payload)]);
+    assert!(matches!(
+        extract_epub_text(Cursor::new(&ratio_bomb), ExtractLimits::default()),
+        Err(ExtractError::CompressionRatioExceeded { .. })
+    ));
+
+    // max_entry_bytes = u64::MAX não faz overflow/panic.
+    assert!(
+        extract_epub_text(
+            Cursor::new(&epub),
+            ExtractLimits {
+                max_entry_bytes: u64::MAX,
+                ..Default::default()
+            }
+        )
+        .is_ok()
+    );
 
     // Orçamento global de bytes descomprimidos mesmo quando plain == "".
     let empty_text_bomb = build_epub(&[
@@ -98,7 +148,7 @@ fn epub_extract_reads_chapters_and_blocks_zip_bombs() {
                 ..Default::default()
             }
         ),
-        Err(ExtractError::TooManyEntries(5))
+        Err(ExtractError::TooManyEntries(7))
     ));
     assert!(matches!(
         extract_epub_text(
@@ -110,16 +160,4 @@ fn epub_extract_reads_chapters_and_blocks_zip_bombs() {
         ),
         Err(ExtractError::ArchiveTooLarge(_))
     ));
-
-    // max_entry_bytes = u64::MAX não faz overflow/panic.
-    assert!(
-        extract_epub_text(
-            Cursor::new(&epub),
-            ExtractLimits {
-                max_entry_bytes: u64::MAX,
-                ..Default::default()
-            }
-        )
-        .is_ok()
-    );
 }

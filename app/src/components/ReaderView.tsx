@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { LibraryDocument } from '../lib/cerneApi';
+import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 export type ReaderTheme = 'paper' | 'sepia' | 'dark' | 'amoled';
 
@@ -72,9 +73,8 @@ const READER_THEME_STYLES: Record<
   },
 };
 
-function loadPrefs(): ReaderPrefs {
+function parsePrefs(raw: string | null): ReaderPrefs {
   try {
-    const raw = localStorage.getItem('cerne-reader-prefs');
     if (raw) {
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object') {
@@ -99,6 +99,15 @@ function loadPrefs(): ReaderPrefs {
     // ignore
   }
   return DEFAULT_PREFS;
+}
+
+function loadPrefs(): ReaderPrefs {
+  if (isTauriRuntime()) return DEFAULT_PREFS;
+  try {
+    return parsePrefs(localStorage.getItem('cerne-reader-prefs'));
+  } catch {
+    return DEFAULT_PREFS;
+  }
 }
 
 function buildSamplePages(doc: LibraryDocument): string[] {
@@ -148,8 +157,26 @@ export function ReaderView({
   const [currentPage, setCurrentPage] = useState(initialPage);
 
   useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    void invokeCommand<string | null>('get_setting', { key: 'reader.prefs' })
+      .then((raw) => {
+        if (!cancelled && raw) setPrefs(parsePrefs(raw));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const serialized = JSON.stringify(prefs);
+    if (isTauriRuntime()) {
+      void invokeCommand('set_setting', { key: 'reader.prefs', value: serialized }).catch(() => {});
+      return;
+    }
     try {
-      localStorage.setItem('cerne-reader-prefs', JSON.stringify(prefs));
+      localStorage.setItem('cerne-reader-prefs', serialized);
     } catch {
       // ignore
     }
@@ -216,6 +243,27 @@ export function ReaderView({
     onUpdateProgress,
   ]);
 
+  const flushDraft = () => {
+    if (isEditable && mode === 'edit' && draft !== document.excerpt) {
+      onUpdateContent(document.id, draft);
+      setSavedLabel('Salvo');
+    }
+  };
+
+  const handleClose = () => {
+    flushDraft();
+    onClose();
+  };
+
+  const handleToggleMode = () => {
+    if (mode === 'edit') {
+      flushDraft();
+      setMode('read');
+    } else {
+      setMode('edit');
+    }
+  };
+
   const goToPage = (next: number) => {
     const clamped = Math.max(1, Math.min(totalPages, next));
     setCurrentPage(clamped);
@@ -241,7 +289,7 @@ export function ReaderView({
       >
         <div className="flex min-w-0 items-center gap-3">
           <button
-            onClick={onClose}
+            onClick={handleClose}
             className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition hover:opacity-75"
             style={{ color: t.muted }}
           >
@@ -268,7 +316,7 @@ export function ReaderView({
                 {mode === 'edit' ? savedLabel : ''}
               </span>
               <button
-                onClick={() => setMode((m) => (m === 'read' ? 'edit' : 'read'))}
+                onClick={handleToggleMode}
                 className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-80"
                 style={{ borderColor: t.border }}
               >

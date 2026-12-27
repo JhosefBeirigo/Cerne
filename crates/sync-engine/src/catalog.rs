@@ -180,6 +180,13 @@ pub enum SyncEngineError {
     InvalidPercent(u8),
     PayloadTooLarge,
     DeviceObjectIdMismatch,
+    ProviderUnauthorized,
+    ProviderInvalidGrant,
+    ProviderNotFound,
+    ProviderQuotaExceeded,
+    ProviderCursorExpired,
+    ProviderUploadSessionExpired,
+    ProviderRateLimited { retry_after_secs: Option<u64> },
     Provider(String),
 }
 
@@ -209,6 +216,16 @@ impl fmt::Display for SyncEngineError {
             Self::DeviceObjectIdMismatch => {
                 write!(f, "vault_device_id não corresponde ao object_id do cabeçalho")
             }
+            Self::ProviderUnauthorized => write!(f, "provedor remoto: token inválido ou expirado"),
+            Self::ProviderInvalidGrant => write!(f, "provedor remoto: grant OAuth revogado"),
+            Self::ProviderNotFound => write!(f, "provedor remoto: recurso não encontrado"),
+            Self::ProviderQuotaExceeded => write!(f, "provedor remoto: cota de armazenamento excedida"),
+            Self::ProviderCursorExpired => write!(f, "provedor remoto: cursor/token expirado"),
+            Self::ProviderUploadSessionExpired => write!(f, "provedor remoto: sessão de upload expirada"),
+            Self::ProviderRateLimited { retry_after_secs } => match retry_after_secs {
+                Some(s) => write!(f, "provedor remoto: rate limited (aguardar {s}s)"),
+                None => write!(f, "provedor remoto: rate limited"),
+            },
             Self::Provider(msg) => write!(f, "erro no provedor remoto: {msg}"),
         }
     }

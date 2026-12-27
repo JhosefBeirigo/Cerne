@@ -614,3 +614,10 @@ cerne/
 1. **Licença:** AGPLv3 (proposta) vs GPLv3 (em app local-first/BYOC sem servidor, a AGPL só protege contra reempacotamento do núcleo como SaaS fechado).
 2. **Plano OAuth (A/B/C)** após o Spike S7 (vale adquirir domínio?).
 3. **Orçamento da revisão criptográfica externa** antes de declarar o Cofre estável (sem orçamento, o Cofre pode permanecer com rótulo **"beta"** por tempo indeterminado até haver revisão independente voluntária ou financiada).
+
+---
+
+## ADRs de Implementação (v3.5 -> estado atual)
+
+- **ADR-01 — Frontend em React 18 (`app/`):** Em substituição ao esboço inicial `frontend/` em Svelte 5, a interface desktop/web foi implementada em **React 18 + TypeScript + Vite + Tailwind CSS** no diretório `app/`, preservando integralmente o shell Tauri v2, CSP restritiva, `incognito: true`, zero `localStorage` no runtime Tauri (preferências em `app_settings` no SQLite) e isolamento estrito entre Zona Pública e Cofre E2EE.
+- **ADR-02 — Gate `cargo tree` em `cerne-desktop`:** `cerne-desktop` (`src-tauri`) mantém **dependência zero** de `extractors`, `extractor-runtime`, `epub-sanitize`, `pdfium-render`, `calamine`, `zip` e `lightningcss`. A crate `quick-xml` aparece apenas transitivamente em `tauri-utils -> plist` (parsing de metadados de bundle do próprio Tauri, nunca em conteúdo de usuário); o gate de CI deve validar a ausência dos crates de extração/sanitização acima e permitir `quick-xml` exclusivamente sob `plist`.

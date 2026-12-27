@@ -8,7 +8,12 @@ interface NewNoteModalProps {
   vaultUnlocked: boolean;
   defaultFolderId: string;
   onClose: () => void;
-  onCreate: (payload: { title: string; content: string; folderId: string; zone: Zone }) => void;
+  onCreate: (payload: {
+    title: string;
+    content: string;
+    folderId: string;
+    zone: Zone;
+  }) => Promise<boolean> | boolean;
 }
 
 export function NewNoteModal({
@@ -22,6 +27,7 @@ export function NewNoteModal({
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [folderId, setFolderId] = useState(defaultFolderId);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -40,19 +46,26 @@ export function NewNoteModal({
     : (availableFolders[0]?.id ?? 'notas');
   const selectedFolder = availableFolders.find((f) => f.id === effectiveFolderId);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const cleanTitle = title.trim();
-    if (!cleanTitle) return;
-    onCreate({
-      title: cleanTitle,
-      content,
-      folderId: effectiveFolderId,
-      zone: selectedFolder?.zone ?? 'public',
-    });
-    setTitle('');
-    setContent('');
-    onClose();
+    if (!cleanTitle || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await onCreate({
+        title: cleanTitle,
+        content,
+        folderId: effectiveFolderId,
+        zone: selectedFolder?.zone ?? 'public',
+      });
+      if (ok) {
+        setTitle('');
+        setContent('');
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (

@@ -656,6 +656,80 @@ impl StorageDb {
         self.execute_fts_body_query(&query, limit)
     }
 
+    /// Busca literal combinada em `files_fts_body` e `files_fts_meta` (arquivos sem corpo
+    /// indexado ou ignorados por regra/orçamento continuam encontráveis por nome/caminho).
+    pub fn search_combined_literal(
+        &self,
+        user_input: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, StorageError> {
+        const MAX_LITERAL_TERMS: usize = 64;
+        if user_input.len() > MAX_QUERY_BYTES * 2 {
+            return Err(StorageError::InvalidQuery);
+        }
+        let trimmed = user_input.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_QUERY_BYTES {
+            return Err(StorageError::InvalidQuery);
+        }
+        if trimmed
+            .chars()
+            .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+        {
+            return Err(StorageError::InvalidQuery);
+        }
+        let mut terms = Vec::new();
+        for t in trimmed.split_whitespace() {
+            if terms.len() >= MAX_LITERAL_TERMS {
+                return Err(StorageError::InvalidQuery);
+            }
+            terms.push(format!("\"{}\"", t.replace('"', "\"\"")));
+        }
+        let query = terms.join(" ");
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut results = self.execute_fts_body_query(&query, limit)?;
+        if results.len() >= limit {
+            return Ok(results);
+        }
+        let remaining = i64::try_from((limit - results.len()).min(MAX_SEARCH_LIMIT))
+            .unwrap_or(MAX_SEARCH_LIMIT as i64);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.id, f.relative_path, f.filename,
+                    snippet(files_fts_meta, 1, ?1, ?2, '…', 12) AS snip
+               FROM files_fts_meta
+               JOIN files f ON f.seq = files_fts_meta.rowid
+              WHERE files_fts_meta MATCH ?3
+                AND f.is_deleted = 0
+              ORDER BY bm25(files_fts_meta), f.seq
+              LIMIT ?4;",
+        )?;
+        let meta_hits: Vec<SearchHit> = stmt
+            .query_map(
+                params![SNIPPET_OPEN_MARK, SNIPPET_CLOSE_MARK, query, remaining],
+                |row| {
+                    Ok(SearchHit {
+                        file_id: row.get(0)?,
+                        relative_path: row.get(1)?,
+                        filename: row.get(2)?,
+                        snippet: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(map_fts_err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(map_fts_err)?;
+        for hit in meta_hits {
+            if results.len() >= limit {
+                break;
+            }
+            if !results.iter().any(|existing| existing.file_id == hit.file_id) {
+                results.push(hit);
+            }
+        }
+        Ok(results)
+    }
+
     /// Busca full-text insensível a acentos (`unicode61 remove_diacritics 2`) apenas em itens ativos.
     /// `limit == 0` retorna vazio; `limit > MAX_SEARCH_LIMIT` é limitado (nunca wrap negativo).
     /// Aceita sintaxe FTS5 validada por `validate_fts_query` (para entrada livre, prefira `search_body_literal`).

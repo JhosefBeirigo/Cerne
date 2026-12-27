@@ -113,18 +113,29 @@ export function DetailPanel({
             <ImagePlus className="h-3.5 w-3.5" />
             Definir capa
           </button>
-          <button
-            onClick={() =>
-              window.alert(
-                'Quando conectado à internet no app Tauri, esta opção buscará capas (ex.: Open Library) mediante confirmação, preservando o modo offline-first.',
-              )
-            }
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
-            title="Buscar capa online (futuro: Open Library)"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            Buscar capa
-          </button>
+          {document.coverUrl && (
+            <button
+              onClick={() => onUpdateCover(document.id, '')}
+              className="rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-muted transition hover:bg-warn-soft hover:text-warn"
+              title="Remover capa"
+            >
+              Remover
+            </button>
+          )}
+          {document.zone === 'public' && (
+            <button
+              onClick={() =>
+                window.alert(
+                  'Quando conectado à internet no app Tauri, esta opção buscará capas (ex.: Open Library) mediante confirmação, preservando o modo offline-first.',
+                )
+              }
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              title="Buscar capa online (futuro: Open Library)"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Buscar capa
+            </button>
+          )}
         </div>
 
         {document.conflict && !document.deletedAt && (

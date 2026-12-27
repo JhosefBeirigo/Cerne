@@ -6,7 +6,7 @@
 //! Payload serializado com `postcard` dentro de `enum VaultStateEnvelope { V1(VaultStateV1) }`.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -157,6 +157,24 @@ impl VaultStateV1 {
 
     /// Valida invariantes estruturais de `hwms` (kind em `{2, 3}`, sem duplicatas) e `upload_queue` (`kind` em `{1, 2, 3}`).
     pub fn validate_invariants(&self) -> Result<(), VaultCryptoError> {
+        if self.device_label.len() > 256 || self.device_label.chars().any(|c| c.is_control()) {
+            return Err(VaultCryptoError::InvalidStateFormat);
+        }
+        for opt_id in [
+            self.vault_folder_id.as_deref(),
+            self.catalog_drive_id.as_deref(),
+            self.reading_drive_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if opt_id.is_empty()
+                || opt_id.len() > 256
+                || opt_id.chars().any(|c| c.is_control())
+            {
+                return Err(VaultCryptoError::InvalidStateFormat);
+            }
+        }
         for (i, h) in self.hwms.iter().enumerate() {
             if !matches!(h.kind, 2 | 3) {
                 return Err(VaultCryptoError::InvalidContainerKind(h.kind));
@@ -417,15 +435,22 @@ pub fn save_state_atomic(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
 
-    if !parent.exists() {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+    match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(VaultCryptoError::IoError);
+            }
         }
-        builder.create(parent).map_err(|_| VaultCryptoError::IoError)?;
+        Err(_) => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent).map_err(|_| VaultCryptoError::IoError)?;
+        }
     }
 
     let mut rand_suffix = [0u8; 8];
@@ -471,13 +496,18 @@ pub fn save_state_atomic(
 
     #[cfg(unix)]
     {
-        let dir = File::open(parent).map_err(|_| VaultCryptoError::IoError)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(parent)
+            .map_err(|_| VaultCryptoError::IoError)?;
         dir.sync_all().map_err(|_| VaultCryptoError::IoError)?;
     }
     Ok(())
 }
 
-/// Lê e decifra `vault_state.enc` abrindo uma única vez (`O_NOFOLLOW` em Unix),
+/// Lê e decifra `vault_state.enc` abrindo uma única vez (`libc::O_NOFOLLOW` em Unix),
 /// exigindo arquivo regular e limitando a leitura a `STATE_MAX_BYTES + 1` bytes.
 pub fn load_state(
     path: &Path,
@@ -488,7 +518,7 @@ pub fn load_state(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o400000); // O_NOFOLLOW em Linux
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
 
     let file = opts.open(path).map_err(|_| VaultCryptoError::IoError)?;

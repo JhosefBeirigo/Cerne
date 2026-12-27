@@ -32,7 +32,8 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Aplica sufixo determinístico ` (conflito-<tag>)` antes da última extensão (ou ao final em dotfiles/sem extensão),
-/// respeitando tanto `MAX_SEGMENT_BYTES` (255 B) quanto `MAX_PATH_BYTES` (4096 B).
+/// garantindo **sempre** `<= MAX_SEGMENT_BYTES` (255 B) e `<= MAX_PATH_BYTES` (4096 B).
+/// Se o diretório pai não deixar espaço suficiente para o nome + sufixo, rebaixa o conflito para a raiz.
 fn vault_conflict_path(logical_path: &str, tag: &str) -> String {
     let suffix = format!(" (conflito-{tag})");
     let (dir, name) = match logical_path.rsplit_once('/') {
@@ -40,34 +41,58 @@ fn vault_conflict_path(logical_path: &str, tag: &str) -> String {
         None => (None, logical_path),
     };
     let dir_overhead = dir.map_or(0, |d| d.len() + 1);
-    let max_total_name = MAX_SEGMENT_BYTES.min(MAX_PATH_BYTES.saturating_sub(dir_overhead));
+    let remaining_in_dir = MAX_PATH_BYTES.saturating_sub(dir_overhead);
+
+    // Se o diretório atual não comporta nem 1 byte de nome + sufixo, rebaixa para a raiz.
+    let (effective_dir, max_total_name) = if remaining_in_dir > suffix.len() {
+        (dir, MAX_SEGMENT_BYTES.min(remaining_in_dir))
+    } else {
+        (None, MAX_SEGMENT_BYTES)
+    };
 
     let renamed = match name.rsplit_once('.') {
         Some(("", _)) | Some((_, "")) | None => {
             let max_name = max_total_name.saturating_sub(suffix.len());
-            format!("{}{suffix}", truncate_utf8(name, max_name))
+            let base = truncate_utf8(name, max_name);
+            if base.is_empty() {
+                format!("conflito-{tag}")
+            } else {
+                format!("{base}{suffix}")
+            }
         }
         Some((stem, ext)) => {
             let tail_len = suffix.len() + 1 + ext.len();
             if tail_len >= max_total_name {
                 let max_name = max_total_name.saturating_sub(suffix.len());
-                format!("{}{suffix}", truncate_utf8(name, max_name))
+                let base = truncate_utf8(name, max_name);
+                if base.is_empty() {
+                    format!("conflito-{tag}")
+                } else {
+                    format!("{base}{suffix}")
+                }
             } else {
                 let max_stem = max_total_name - tail_len;
                 let trunc_stem = truncate_utf8(stem, max_stem);
                 if trunc_stem.is_empty() {
                     let max_name = max_total_name.saturating_sub(suffix.len());
-                    format!("{}{suffix}", truncate_utf8(name, max_name))
+                    let base = truncate_utf8(name, max_name);
+                    if base.is_empty() {
+                        format!("conflito-{tag}")
+                    } else {
+                        format!("{base}{suffix}")
+                    }
                 } else {
                     format!("{trunc_stem}{suffix}.{ext}")
                 }
             }
         }
     };
-    match dir {
+    let out = match effective_dir {
         Some(d) => format!("{d}/{renamed}"),
         None => renamed,
-    }
+    };
+    debug_assert!(out.len() <= MAX_PATH_BYTES);
+    out
 }
 
 /// Verifica se `x` descende de `y` (existe caminho dirigido `x -> ... -> y` no grafo de ancestralidade).

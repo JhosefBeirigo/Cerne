@@ -10,8 +10,9 @@
 //! - `changes.list` com `spaces=drive`, detecção de `410`/`400 invalidPageToken` e `get_start_page_token`
 //! - estimativa monotônica de `server_time_ms()` via cabeçalho HTTP `Date` (RFC 7231)
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::io::Read;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -355,10 +356,35 @@ pub struct RootLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveChange {
+    pub change_type: Option<String>,
     pub file_id: String,
     pub removed: bool,
     pub trashed: bool,
+    pub explicitly_trashed: bool,
     pub name: Option<String>,
+    pub mime_type: Option<String>,
+    pub size: Option<u64>,
+    pub parents: Vec<String>,
+    pub created_time_ms: Option<u64>,
+    pub modified_time_ms: Option<u64>,
+    pub head_revision_id: Option<String>,
+    pub sha256_checksum: Option<String>,
+    pub app_properties: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveRevision {
+    pub id: String,
+    pub modified_time_ms: Option<u64>,
+    pub keep_forever: bool,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UploadOptions<'a> {
+    pub app_properties: Option<&'a BTreeMap<String, String>>,
+    pub keep_revision_forever: bool,
+    pub resume_session_uri: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,6 +427,8 @@ struct DriveChangesDto {
 
 #[derive(Deserialize)]
 struct DriveChangeDto {
+    #[serde(rename = "changeType", default)]
+    change_type: Option<String>,
     #[serde(rename = "fileId")]
     file_id: String,
     #[serde(default)]
@@ -412,8 +440,26 @@ struct DriveChangeDto {
 struct DriveChangeFileDto {
     #[serde(default)]
     name: Option<String>,
+    #[serde(rename = "mimeType", default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    size: Option<String>,
+    #[serde(default)]
+    parents: Vec<String>,
+    #[serde(rename = "createdTime", default)]
+    created_time: Option<String>,
+    #[serde(rename = "modifiedTime", default)]
+    modified_time: Option<String>,
+    #[serde(rename = "headRevisionId", default)]
+    head_revision_id: Option<String>,
+    #[serde(rename = "sha256Checksum", default)]
+    sha256_checksum: Option<String>,
+    #[serde(rename = "appProperties", default)]
+    app_properties: BTreeMap<String, String>,
     #[serde(default)]
     trashed: bool,
+    #[serde(rename = "explicitlyTrashed", default)]
+    explicitly_trashed: bool,
 }
 
 #[derive(Deserialize)]
@@ -630,11 +676,20 @@ impl<T: HttpTransport> GDriveClient<T> {
     }
 
     /// Garante a existência de uma subpasta nomeada sob `parent_id` (ou raiz se `None`),
-    /// paginando todas as duplicatas concorrentes e elegendo a de menor `createdTime`.
+    /// gravando `appProperties.app_role` quando fornecido e elegendo a de menor `createdTime`.
     pub fn ensure_folder(
         &mut self,
         parent_id: Option<&str>,
         name: &str,
+    ) -> Result<String, GDriveError> {
+        self.ensure_folder_with_role(parent_id, name, None)
+    }
+
+    pub fn ensure_folder_with_role(
+        &mut self,
+        parent_id: Option<&str>,
+        name: &str,
+        app_role: Option<&str>,
     ) -> Result<String, GDriveError> {
         validate_no_control_chars(name, "nome de pasta inválido")?;
         if let Some(pid) = parent_id {
@@ -662,17 +717,27 @@ impl<T: HttpTransport> GDriveClient<T> {
             return Ok(candidates[0].id.clone());
         }
 
-        let meta_body = match parent_id {
-            Some(pid) => serde_json::json!({
-                "name": name,
-                "mimeType": FOLDER_MIME,
-                "parents": [pid],
-            }),
-            None => serde_json::json!({
-                "name": name,
-                "mimeType": FOLDER_MIME,
-            }),
-        };
+        let mut meta_obj = serde_json::Map::new();
+        meta_obj.insert("name".to_string(), serde_json::Value::String(name.to_string()));
+        meta_obj.insert(
+            "mimeType".to_string(),
+            serde_json::Value::String(FOLDER_MIME.to_string()),
+        );
+        if let Some(pid) = parent_id {
+            meta_obj.insert(
+                "parents".to_string(),
+                serde_json::Value::Array(vec![serde_json::Value::String(pid.to_string())]),
+            );
+        }
+        if let Some(role) = app_role {
+            let mut props = serde_json::Map::new();
+            props.insert(
+                "app_role".to_string(),
+                serde_json::Value::String(role.to_string()),
+            );
+            meta_obj.insert("appProperties".to_string(), serde_json::Value::Object(props));
+        }
+        let meta_body = serde_json::Value::Object(meta_obj);
         let mut create_url = build_file_url(DRIVE_API_BASE, None)?;
         create_url.query_pairs_mut().append_pair("fields", "id");
         let create_resp = self.send(HttpRequest {
@@ -696,18 +761,28 @@ impl<T: HttpTransport> GDriveClient<T> {
         Ok(created.id)
     }
 
-    /// Garante toda a árvore raiz do Cerne no Google Drive (`Cerne/public`, `Cerne/.meta/*`, `Cerne/vault/*`).
+    /// Garante toda a árvore raiz do Cerne no Google Drive (`Cerne/public`, `Cerne/.meta/*`, `Cerne/vault/*`)
+    /// marcando cada pasta estrutural com `appProperties.app_role`.
     pub fn ensure_root_layout(&mut self) -> Result<RootLayout, GDriveError> {
-        let root_id = self.ensure_folder(None, "Cerne")?;
-        let public_id = self.ensure_folder(Some(&root_id), "public")?;
-        let meta_id = self.ensure_folder(Some(&root_id), ".meta")?;
-        let meta_index_cache_id = self.ensure_folder(Some(&meta_id), "index_cache")?;
-        let meta_reading_state_id = self.ensure_folder(Some(&meta_id), "reading_state")?;
-        let vault_id = self.ensure_folder(Some(&root_id), "vault")?;
-        let vault_header_id = self.ensure_folder(Some(&vault_id), "header")?;
-        let vault_catalog_id = self.ensure_folder(Some(&vault_id), "catalog")?;
-        let vault_reading_id = self.ensure_folder(Some(&vault_id), "reading")?;
-        let vault_blobs_id = self.ensure_folder(Some(&vault_id), "blobs")?;
+        let root_id = self.ensure_folder_with_role(None, "Cerne", Some("ROOT"))?;
+        let public_id = self.ensure_folder_with_role(Some(&root_id), "public", Some("PUBLIC"))?;
+        let meta_id = self.ensure_folder_with_role(Some(&root_id), ".meta", Some("META"))?;
+        let meta_index_cache_id =
+            self.ensure_folder_with_role(Some(&meta_id), "index_cache", Some("META_INDEX_CACHE"))?;
+        let meta_reading_state_id = self.ensure_folder_with_role(
+            Some(&meta_id),
+            "reading_state",
+            Some("META_READING_STATE"),
+        )?;
+        let vault_id = self.ensure_folder_with_role(Some(&root_id), "vault", Some("VAULT"))?;
+        let vault_header_id =
+            self.ensure_folder_with_role(Some(&vault_id), "header", Some("VAULT_HEADER"))?;
+        let vault_catalog_id =
+            self.ensure_folder_with_role(Some(&vault_id), "catalog", Some("VAULT_CATALOG"))?;
+        let vault_reading_id =
+            self.ensure_folder_with_role(Some(&vault_id), "reading", Some("VAULT_READING"))?;
+        let vault_blobs_id =
+            self.ensure_folder_with_role(Some(&vault_id), "blobs", Some("VAULT_BLOBS"))?;
         Ok(RootLayout {
             root_id,
             public_id,
@@ -761,15 +836,18 @@ impl<T: HttpTransport> GDriveClient<T> {
         }
     }
 
-    /// Upload resumível em chunks de 256 KiB (`POST` para novo arquivo, `PATCH` para `existing_id`).
-    /// Valida `Location`, respeita `Range` no `308 Resume Incomplete` e detecta estagnação/expiração.
-    pub fn upload_resumable(
+    /// Upload resumível em streaming (lê chunks de 256 KiB sob demanda via `Read` sem carregar o arquivo todo em RAM),
+    /// suportando `appProperties`, `keepRevisionForever` e retomada via `resume_session_uri`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_resumable_streaming<R: Read>(
         &mut self,
         parent_id: &str,
         existing_id: Option<&str>,
         name: &str,
         mime_type: &str,
-        data: &[u8],
+        total_len: usize,
+        mut reader: R,
+        options: &UploadOptions<'_>,
     ) -> Result<RemoteFileMeta, GDriveError> {
         validate_drive_id(parent_id)?;
         validate_no_control_chars(name, "nome de arquivo inválido")?;
@@ -778,46 +856,60 @@ impl<T: HttpTransport> GDriveClient<T> {
             validate_drive_id(id)?;
         }
 
-        let (method, mut init_url, meta_json) = match existing_id {
-            Some(id) => (
-                HttpMethod::Patch,
-                build_file_url(DRIVE_UPLOAD_BASE, Some(id))?,
-                serde_json::json!({ "name": name }),
-            ),
-            None => (
-                HttpMethod::Post,
-                build_file_url(DRIVE_UPLOAD_BASE, None)?,
-                serde_json::json!({ "name": name, "parents": [parent_id] }),
-            ),
+        let session_uri = if let Some(resume_uri) = options.resume_session_uri {
+            validate_upload_session_uri(resume_uri)?
+        } else {
+            let mut meta_obj = serde_json::Map::new();
+            meta_obj.insert("name".to_string(), serde_json::Value::String(name.to_string()));
+            if existing_id.is_none() {
+                meta_obj.insert(
+                    "parents".to_string(),
+                    serde_json::Value::Array(vec![serde_json::Value::String(parent_id.to_string())]),
+                );
+            }
+            if let Some(props) = options.app_properties {
+                let map = props
+                    .iter()
+                    .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                    .collect();
+                meta_obj.insert("appProperties".to_string(), serde_json::Value::Object(map));
+            }
+            let (method, mut init_url) = match existing_id {
+                Some(id) => (HttpMethod::Patch, build_file_url(DRIVE_UPLOAD_BASE, Some(id))?),
+                None => (HttpMethod::Post, build_file_url(DRIVE_UPLOAD_BASE, None)?),
+            };
+            {
+                let mut pairs = init_url.query_pairs_mut();
+                pairs.append_pair("uploadType", "resumable");
+                pairs.append_pair("fields", "id,name,parents,size,trashed,createdTime");
+                if options.keep_revision_forever {
+                    pairs.append_pair("keepRevisionForever", "true");
+                }
+            }
+            let init_resp = self.send(HttpRequest {
+                method,
+                url: init_url.into(),
+                headers: vec![
+                    (
+                        "Content-Type".to_string(),
+                        "application/json; charset=UTF-8".to_string(),
+                    ),
+                    ("X-Upload-Content-Type".to_string(), mime_type.to_string()),
+                    ("X-Upload-Content-Length".to_string(), total_len.to_string()),
+                ],
+                body: serde_json::to_vec(&serde_json::Value::Object(meta_obj))
+                    .map_err(|_| GDriveError::InvalidResponse("falha ao serializar metadados"))?,
+            })?;
+            if init_resp.status != 200 {
+                return Err(GDriveError::HttpStatus(init_resp.status));
+            }
+            let raw_location = init_resp
+                .single_header("Location")?
+                .ok_or(GDriveError::InvalidResponse("Location ausente no init resumível"))?;
+            validate_upload_session_uri(raw_location)?
         };
-        init_url
-            .query_pairs_mut()
-            .append_pair("uploadType", "resumable")
-            .append_pair("fields", "id,name,parents,size,trashed,createdTime");
 
-        let init_resp = self.send(HttpRequest {
-            method,
-            url: init_url.into(),
-            headers: vec![
-                (
-                    "Content-Type".to_string(),
-                    "application/json; charset=UTF-8".to_string(),
-                ),
-                ("X-Upload-Content-Type".to_string(), mime_type.to_string()),
-                ("X-Upload-Content-Length".to_string(), data.len().to_string()),
-            ],
-            body: serde_json::to_vec(&meta_json)
-                .map_err(|_| GDriveError::InvalidResponse("falha ao serializar metadados"))?,
-        })?;
-        if init_resp.status != 200 {
-            return Err(GDriveError::HttpStatus(init_resp.status));
-        }
-        let raw_location = init_resp
-            .single_header("Location")?
-            .ok_or(GDriveError::InvalidResponse("Location ausente no init resumível"))?;
-        let session_uri = validate_upload_session_uri(raw_location)?;
-
-        if data.is_empty() {
+        if total_len == 0 {
             let final_resp = match self.send(HttpRequest {
                 method: HttpMethod::Put,
                 url: session_uri,
@@ -841,14 +933,33 @@ impl<T: HttpTransport> GDriveClient<T> {
             return dto_to_meta(dto, parent_id);
         }
 
-        let total = data.len();
         let mut offset = 0usize;
+        let mut buf = Vec::with_capacity(RESUMABLE_CHUNK_SIZE);
+        let mut buffered_start = 0usize;
         let mut no_progress_retries = 0usize;
 
-        while offset < total {
-            let end = (offset + RESUMABLE_CHUNK_SIZE).min(total);
-            let chunk = &data[offset..end];
-            let content_range = format!("bytes {offset}-{}/{total}", end - 1);
+        while offset < total_len {
+            let want = (total_len - offset).min(RESUMABLE_CHUNK_SIZE);
+            // Garante que `buf` contém a partir de `offset` com até `want` bytes.
+            if offset > buffered_start {
+                let drop_n = (offset - buffered_start).min(buf.len());
+                buf.drain(..drop_n);
+                buffered_start += drop_n;
+            }
+            while buf.len() < want {
+                let need = want - buf.len();
+                let mut tmp = vec![0u8; need];
+                let n = reader
+                    .read(&mut tmp)
+                    .map_err(|e| GDriveError::Transport(e.to_string()))?;
+                if n == 0 {
+                    return Err(GDriveError::InvalidConfig("leitor terminou antes de total_len"));
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+
+            let end = offset + want;
+            let content_range = format!("bytes {offset}-{}/{total_len}", end - 1);
             let resp = match self.send(HttpRequest {
                 method: HttpMethod::Put,
                 url: session_uri.clone(),
@@ -856,7 +967,7 @@ impl<T: HttpTransport> GDriveClient<T> {
                     ("Content-Type".to_string(), mime_type.to_string()),
                     ("Content-Range".to_string(), content_range),
                 ],
-                body: chunk.to_vec(),
+                body: buf[..want].to_vec(),
             }) {
                 Ok(r) => r,
                 Err(GDriveError::NotFound | GDriveError::TokenOrSessionExpired) => {
@@ -875,7 +986,7 @@ impl<T: HttpTransport> GDriveClient<T> {
                             let next = last.checked_add(1).ok_or(
                                 GDriveError::InvalidResponse("overflow de Range no 308"),
                             )?;
-                            if next > end || next > total {
+                            if next > end || next > total_len {
                                 return Err(GDriveError::InvalidResponse(
                                     "Range no 308 ultrapassa bytes enviados",
                                 ));
@@ -897,7 +1008,7 @@ impl<T: HttpTransport> GDriveClient<T> {
                     }
                 }
                 200 | 201 => {
-                    if end < total {
+                    if end < total_len {
                         return Err(GDriveError::InvalidResponse(
                             "servidor finalizou upload antes do último chunk",
                         ));
@@ -911,6 +1022,146 @@ impl<T: HttpTransport> GDriveClient<T> {
             }
         }
         Err(GDriveError::InvalidResponse("loop de upload encerrado sem 200/201"))
+    }
+
+    /// Upload resumível a partir de um slice em memória (delega para `upload_resumable_streaming`).
+    pub fn upload_resumable(
+        &mut self,
+        parent_id: &str,
+        existing_id: Option<&str>,
+        name: &str,
+        mime_type: &str,
+        data: &[u8],
+    ) -> Result<RemoteFileMeta, GDriveError> {
+        self.upload_resumable_streaming(
+            parent_id,
+            existing_id,
+            name,
+            mime_type,
+            data.len(),
+            std::io::Cursor::new(data),
+            &UploadOptions::default(),
+        )
+    }
+
+    pub fn get_file(&mut self, file_id: &str) -> Result<RemoteFileMeta, GDriveError> {
+        let mut url = build_file_url(DRIVE_API_BASE, Some(file_id))?;
+        url.query_pairs_mut()
+            .append_pair("fields", "id,name,parents,size,trashed,createdTime");
+        let resp = self.send(HttpRequest {
+            method: HttpMethod::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })?;
+        if resp.status != 200 {
+            return Err(GDriveError::HttpStatus(resp.status));
+        }
+        let dto: DriveFileDto = serde_json::from_slice(&resp.body)
+            .map_err(|_| GDriveError::InvalidResponse("JSON de files.get inválido"))?;
+        dto_to_meta(dto, "")
+    }
+
+    pub fn move_rename(
+        &mut self,
+        file_id: &str,
+        new_name: Option<&str>,
+        add_parent: Option<&str>,
+        remove_parent: Option<&str>,
+    ) -> Result<RemoteFileMeta, GDriveError> {
+        let mut url = build_file_url(DRIVE_API_BASE, Some(file_id))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("fields", "id,name,parents,size,trashed,createdTime");
+            if let Some(add) = add_parent {
+                validate_drive_id(add)?;
+                pairs.append_pair("addParents", add);
+            }
+            if let Some(rem) = remove_parent {
+                validate_drive_id(rem)?;
+                pairs.append_pair("removeParents", rem);
+            }
+        }
+        let mut body_obj = serde_json::Map::new();
+        if let Some(n) = new_name {
+            validate_no_control_chars(n, "novo nome inválido")?;
+            body_obj.insert("name".to_string(), serde_json::Value::String(n.to_string()));
+        }
+        let resp = self.send(HttpRequest {
+            method: HttpMethod::Patch,
+            url: url.into(),
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: serde_json::to_vec(&serde_json::Value::Object(body_obj))
+                .map_err(|_| GDriveError::InvalidResponse("falha ao serializar move_rename"))?,
+        })?;
+        if resp.status != 200 {
+            return Err(GDriveError::HttpStatus(resp.status));
+        }
+        let dto: DriveFileDto = serde_json::from_slice(&resp.body)
+            .map_err(|_| GDriveError::InvalidResponse("JSON de move_rename inválido"))?;
+        dto_to_meta(dto, add_parent.unwrap_or(""))
+    }
+
+    pub fn untrash_file(&mut self, file_id: &str) -> Result<(), GDriveError> {
+        let url = build_file_url(DRIVE_API_BASE, Some(file_id))?;
+        let resp = self.send(HttpRequest {
+            method: HttpMethod::Patch,
+            url: url.into(),
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: br#"{"trashed":false}"#.to_vec(),
+        })?;
+        if resp.status != 200 {
+            return Err(GDriveError::HttpStatus(resp.status));
+        }
+        Ok(())
+    }
+
+    pub fn list_revisions(&mut self, file_id: &str) -> Result<Vec<DriveRevision>, GDriveError> {
+        let mut url = build_file_url(DRIVE_API_BASE, Some(file_id))?;
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| GDriveError::InvalidConfig("URL base sem path"))?;
+            segs.push("revisions");
+        }
+        url.query_pairs_mut()
+            .append_pair("fields", "revisions(id,modifiedTime,keepForever,size)");
+        let resp = self.send(HttpRequest {
+            method: HttpMethod::Get,
+            url: url.into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })?;
+        if resp.status != 200 {
+            return Err(GDriveError::HttpStatus(resp.status));
+        }
+        #[derive(Deserialize)]
+        struct RevDto {
+            id: String,
+            #[serde(rename = "modifiedTime", default)]
+            modified_time: Option<String>,
+            #[serde(rename = "keepForever", default)]
+            keep_forever: bool,
+            #[serde(default)]
+            size: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct RevListDto {
+            #[serde(default)]
+            revisions: Vec<RevDto>,
+        }
+        let parsed: RevListDto = serde_json::from_slice(&resp.body)
+            .map_err(|_| GDriveError::InvalidResponse("JSON de revisões inválido"))?;
+        Ok(parsed
+            .revisions
+            .into_iter()
+            .map(|r| DriveRevision {
+                id: r.id,
+                modified_time_ms: r.modified_time.as_deref().and_then(parse_rfc3339_ms),
+                keep_forever: r.keep_forever,
+                size: r.size.as_deref().and_then(|s| s.parse::<u64>().ok()),
+            })
+            .collect())
     }
 
     pub fn download_bytes(&mut self, file_id: &str) -> Result<Vec<u8>, GDriveError> {
@@ -1060,7 +1311,7 @@ impl<T: HttpTransport> GDriveClient<T> {
                 .append_pair("pageSize", "1000")
                 .append_pair(
                     "fields",
-                    "nextPageToken,newStartPageToken,changes(fileId,removed,file(name,trashed))",
+                    "nextPageToken,newStartPageToken,changes(changeType,fileId,removed,file(id,name,mimeType,size,parents,createdTime,modifiedTime,headRevisionId,sha256Checksum,appProperties,trashed,explicitlyTrashed))",
                 );
             let resp = self.send(HttpRequest {
                 method: HttpMethod::Get,
@@ -1082,11 +1333,31 @@ impl<T: HttpTransport> GDriveClient<T> {
             let dto: DriveChangesDto = serde_json::from_slice(&resp.body)
                 .map_err(|_| GDriveError::InvalidResponse("JSON de changes inválido"))?;
             for c in dto.changes {
+                let file = c.file;
                 all_changes.push(DriveChange {
+                    change_type: c.change_type,
                     file_id: c.file_id,
                     removed: c.removed,
-                    trashed: c.file.as_ref().is_some_and(|f| f.trashed),
-                    name: c.file.and_then(|f| f.name),
+                    trashed: file.as_ref().is_some_and(|f| f.trashed),
+                    explicitly_trashed: file.as_ref().is_some_and(|f| f.explicitly_trashed),
+                    name: file.as_ref().and_then(|f| f.name.clone()),
+                    mime_type: file.as_ref().and_then(|f| f.mime_type.clone()),
+                    size: file
+                        .as_ref()
+                        .and_then(|f| f.size.as_deref())
+                        .and_then(|s| s.parse::<u64>().ok()),
+                    parents: file.as_ref().map(|f| f.parents.clone()).unwrap_or_default(),
+                    created_time_ms: file
+                        .as_ref()
+                        .and_then(|f| f.created_time.as_deref())
+                        .and_then(parse_rfc3339_ms),
+                    modified_time_ms: file
+                        .as_ref()
+                        .and_then(|f| f.modified_time.as_deref())
+                        .and_then(parse_rfc3339_ms),
+                    head_revision_id: file.as_ref().and_then(|f| f.head_revision_id.clone()),
+                    sha256_checksum: file.as_ref().and_then(|f| f.sha256_checksum.clone()),
+                    app_properties: file.map(|f| f.app_properties).unwrap_or_default(),
                 });
             }
             if let Some(next) = dto.next_page_token.filter(|s| !s.is_empty()) {
@@ -1139,17 +1410,32 @@ impl<T: HttpTransport> GDriveSyncAdapter<T> {
     }
 }
 
+fn map_gdrive_error(err: GDriveError) -> SyncEngineError {
+    match err {
+        GDriveError::Unauthorized => SyncEngineError::ProviderUnauthorized,
+        GDriveError::InvalidGrant => SyncEngineError::ProviderInvalidGrant,
+        GDriveError::NotFound => SyncEngineError::ProviderNotFound,
+        GDriveError::StorageQuotaExceeded => SyncEngineError::ProviderQuotaExceeded,
+        GDriveError::TokenOrSessionExpired => SyncEngineError::ProviderCursorExpired,
+        GDriveError::UploadSessionExpired => SyncEngineError::ProviderUploadSessionExpired,
+        GDriveError::RateLimited { retry_after_secs } => {
+            SyncEngineError::ProviderRateLimited { retry_after_secs }
+        }
+        other => SyncEngineError::Provider(other.to_string()),
+    }
+}
+
 impl<T: HttpTransport> SyncProvider for GDriveSyncAdapter<T> {
     fn list_children(&self, parent_id: &str) -> Result<Vec<RemoteFileMeta>, SyncEngineError> {
         self.lock_client()?
             .list_children_all_pages(parent_id)
-            .map_err(|e| SyncEngineError::Provider(e.to_string()))
+            .map_err(map_gdrive_error)
     }
 
     fn download_bytes(&self, file_id: &str) -> Result<Vec<u8>, SyncEngineError> {
         self.lock_client()?
             .download_bytes(file_id)
-            .map_err(|e| SyncEngineError::Provider(e.to_string()))
+            .map_err(map_gdrive_error)
     }
 
     fn upload_bytes(
@@ -1161,13 +1447,13 @@ impl<T: HttpTransport> SyncProvider for GDriveSyncAdapter<T> {
     ) -> Result<RemoteFileMeta, SyncEngineError> {
         self.lock_client()?
             .upload_resumable(parent_id, existing_id, name, "application/octet-stream", data)
-            .map_err(|e| SyncEngineError::Provider(e.to_string()))
+            .map_err(map_gdrive_error)
     }
 
     fn trash_file(&mut self, file_id: &str) -> Result<(), SyncEngineError> {
         self.lock_client()?
             .trash_file(file_id)
-            .map_err(|e| SyncEngineError::Provider(e.to_string()))
+            .map_err(map_gdrive_error)
     }
 
     fn server_time_ms(&self) -> Result<u64, SyncEngineError> {

@@ -18,13 +18,40 @@ pub const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/
 pub const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 pub const DRIVE_FILE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OAuthConfig {
     pub client_id: String,
     pub redirect_uri: String,
+    /// Segredo opcional para clientes Desktop (Plano C do Google OAuth); nunca logado em `Debug`.
+    pub client_secret: Option<Zeroizing<String>>,
+    /// Host HTTPS explicitamente permitido para Android App Links (`assetlinks.json`), se usado.
+    pub allowed_https_app_link_host: Option<String>,
+}
+
+impl fmt::Debug for OAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthConfig")
+            .field("client_id", &self.client_id)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("has_client_secret", &self.client_secret.is_some())
+            .field(
+                "allowed_https_app_link_host",
+                &self.allowed_https_app_link_host,
+            )
+            .finish()
+    }
 }
 
 impl OAuthConfig {
+    pub fn new(client_id: impl Into<String>, redirect_uri: impl Into<String>) -> Self {
+        Self {
+            client_id: client_id.into(),
+            redirect_uri: redirect_uri.into(),
+            client_secret: None,
+            allowed_https_app_link_host: None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), GDriveError> {
         if self.client_id.is_empty() || self.client_id != self.client_id.trim() {
             return Err(GDriveError::InvalidConfig(
@@ -48,6 +75,11 @@ impl OAuthConfig {
         let scheme = parsed.scheme();
         let is_loopback = scheme == "http"
             && matches!(parsed.host_str(), Some("127.0.0.1" | "[::1]"));
+        let is_allowed_app_link = scheme == "https"
+            && self
+                .allowed_https_app_link_host
+                .as_deref()
+                .is_some_and(|allowed| !allowed.is_empty() && parsed.host_str() == Some(allowed));
         // RFC 8252 §7.1: custom scheme nativo no formato reverse-DNS (contém '.' e apenas [a-z0-9.+-]).
         let is_reverse_dns_scheme = scheme.contains('.')
             && scheme
@@ -57,9 +89,9 @@ impl OAuthConfig {
             && scheme
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'));
-        if !is_loopback && !is_reverse_dns_scheme {
+        if !is_loopback && !is_reverse_dns_scheme && !is_allowed_app_link {
             return Err(GDriveError::InvalidConfig(
-                "redirect_uri deve ser loopback (127.0.0.1/[::1]) ou custom scheme reverse-DNS",
+                "redirect_uri deve ser loopback (127.0.0.1/[::1]), custom scheme reverse-DNS ou App Link HTTPS autorizado",
             ));
         }
         Ok(())
@@ -351,13 +383,16 @@ pub fn exchange_code<T: HttpTransport>(
     if code.is_empty() {
         return Err(GDriveError::InvalidConfig("authorization code vazio"));
     }
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("client_id", &config.client_id)
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    form.append_pair("client_id", &config.client_id)
         .append_pair("redirect_uri", &config.redirect_uri)
         .append_pair("grant_type", "authorization_code")
         .append_pair("code", code)
-        .append_pair("code_verifier", pkce.verifier())
-        .finish();
+        .append_pair("code_verifier", pkce.verifier());
+    if let Some(ref secret) = config.client_secret {
+        form.append_pair("client_secret", secret.as_str());
+    }
+    let body = form.finish();
     let resp = transport.execute(HttpRequest {
         method: HttpMethod::Post,
         url: GOOGLE_TOKEN_ENDPOINT.to_string(),
@@ -381,11 +416,14 @@ pub fn refresh_access_token<T: HttpTransport>(
     if refresh_token.is_empty() {
         return Err(GDriveError::InvalidConfig("refresh_token vazio"));
     }
-    let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("client_id", &config.client_id)
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    form.append_pair("client_id", &config.client_id)
         .append_pair("grant_type", "refresh_token")
-        .append_pair("refresh_token", refresh_token)
-        .finish();
+        .append_pair("refresh_token", refresh_token);
+    if let Some(ref secret) = config.client_secret {
+        form.append_pair("client_secret", secret.as_str());
+    }
+    let body = form.finish();
     let resp = transport.execute(HttpRequest {
         method: HttpMethod::Post,
         url: GOOGLE_TOKEN_ENDPOINT.to_string(),
