@@ -162,11 +162,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   }, []);
 
   const handlePrev = useCallback(() => {
-    void viewRef.current?.prev?.();
+    const view = viewRef.current;
+    if (!view) return;
+    const dist =
+      layoutModeRef.current === 'scroll' ? Math.max(200, window.innerHeight * 0.85) : undefined;
+    void (view.prev as (d?: number) => Promise<void> | void)?.(dist);
   }, []);
 
   const handleNext = useCallback(() => {
-    void viewRef.current?.next?.();
+    const view = viewRef.current;
+    if (!view) return;
+    const dist =
+      layoutModeRef.current === 'scroll' ? Math.max(200, window.innerHeight * 0.85) : undefined;
+    void (view.next as (d?: number) => Promise<void> | void)?.(dist);
   }, []);
 
   const handleSelectTocItem = useCallback((item: FlatTocItem) => {

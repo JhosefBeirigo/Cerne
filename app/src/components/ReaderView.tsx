@@ -898,7 +898,7 @@ export function ReaderView({
       style={{
         backgroundColor: t.bg,
         color: t.text,
-        paddingTop: 'env(safe-area-inset-top)',
+        paddingTop: 'var(--cerne-cutout-top, env(safe-area-inset-top))',
         paddingBottom: 'env(safe-area-inset-bottom)',
         paddingLeft: 'env(safe-area-inset-left)',
         paddingRight: 'env(safe-area-inset-right)',
@@ -908,10 +908,15 @@ export function ReaderView({
       <header
         className={`${
           isEpub ? 'absolute inset-x-0 top-0 z-30 shadow-lg backdrop-blur-md' : 'relative'
-        } flex h-11 shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-all duration-200 sm:h-12 sm:gap-3 sm:px-4 ${
+        } flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-all duration-200 sm:gap-3 sm:px-4 ${
           chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0'
         }`}
-        style={{ backgroundColor: t.panel, borderColor: t.border }}
+        style={{
+          backgroundColor: t.panel,
+          borderColor: t.border,
+          paddingTop: isEpub ? 'var(--cerne-cutout-top, 0px)' : undefined,
+          minHeight: isEpub ? 'calc(2.75rem + var(--cerne-cutout-top, 0px))' : '2.75rem',
+        }}
       >
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-3">
           <button
