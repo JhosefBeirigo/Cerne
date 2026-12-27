@@ -23,6 +23,7 @@ import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 interface GDriveStatusDto {
   connected: boolean;
+  keyring_available: boolean;
   keyring_backend: string;
   client_id: string;
   root_folder_id: string | null;
@@ -87,7 +88,12 @@ export function SettingsModal({
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open || !isTauriRuntime()) return;
+    if (!open) {
+      setClientSecretInput('');
+      setDriveMsg(null);
+      return;
+    }
+    if (!isTauriRuntime()) return;
     let cancelled = false;
     void invokeCommand<GDriveStatusDto>('gdrive_status')
       .then((status) => {
@@ -95,7 +101,11 @@ export function SettingsModal({
         setDriveStatus(status);
         if (status.client_id) setClientIdInput(status.client_id);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setDriveMsg('Falha ao consultar status do keyring local.');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -128,8 +138,8 @@ export function SettingsModal({
       await invokeCommand('gdrive_disconnect');
       setDriveStatus((prev) => (prev ? { ...prev, connected: false, root_folder_id: null } : null));
       setDriveMsg('Conta desconectada e token removido do keyring.');
-    } catch {
-      setDriveMsg('Falha ao desconectar conta.');
+    } catch (err) {
+      setDriveMsg(typeof err === 'string' ? err : 'Falha ao desconectar conta.');
     } finally {
       setDriveBusy(false);
     }
@@ -328,6 +338,8 @@ export function SettingsModal({
                         <div className="space-y-2 pt-1">
                           <input
                             type="text"
+                            autoComplete="off"
+                            spellCheck={false}
                             value={clientIdInput}
                             onChange={(e) => setClientIdInput(e.target.value)}
                             placeholder="OAuth Client ID (.apps.googleusercontent.com)"
@@ -335,13 +347,19 @@ export function SettingsModal({
                           />
                           <input
                             type="password"
+                            autoComplete="off"
+                            spellCheck={false}
                             value={clientSecretInput}
                             onChange={(e) => setClientSecretInput(e.target.value)}
-                            placeholder="Client Secret (opcional para app Desktop)"
+                            placeholder="Client Secret (obrigatório para app Desktop)"
                             className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
                           />
                           <button
-                            disabled={driveBusy || !clientIdInput.trim()}
+                            disabled={
+                              driveBusy ||
+                              !clientIdInput.trim() ||
+                              driveStatus?.keyring_available === false
+                            }
                             onClick={() => void handleDriveConnect()}
                             className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
                           >

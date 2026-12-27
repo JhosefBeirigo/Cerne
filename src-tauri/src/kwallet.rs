@@ -2,15 +2,20 @@
 //! (ideal para Arch Linux + Sway sem GNOME Keyring).
 //!
 //! Ordem de preferência:
-//! 1. **KWallet** via `kwallet-query` (`kdewallet`, pasta `Cerne`, entrada `gdrive-oauth-tokens`).
-//! 2. Fallback: **FreeDesktop Secret Service** via `secret-tool` (D-Bus `org.freedesktop.secrets`,
+//! 1. **KWallet** via `/usr/bin/kwallet-query` (`kdewallet`, pasta `Cerne`, entrada `gdrive-oauth-tokens`).
+//! 2. Fallback: **FreeDesktop Secret Service** via `/usr/bin/secret-tool` (D-Bus `org.freedesktop.secrets`,
 //!    ex.: KeePassXC ou ponte Secret Service do KWallet).
 //!
-//! Invariante: **nunca** grava tokens OAuth em arquivo de texto claro em disco.
+//! Invariantes:
+//! - Nunca grava tokens OAuth em arquivo de texto claro em disco.
+//! - Verifica caminhos absolutos confiáveis (não segue diretórios relativos ou graváveis por terceiros).
+//! - Todos os subprocessos rodam com timeout de 15 s e limpeza garantida (`kill` + `wait`).
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -21,6 +26,9 @@ const KWALLET_ENTRY: &str = "gdrive-oauth-tokens";
 const SECRET_LABEL: &str = "Cerne — Google Drive OAuth";
 const SECRET_ATTR_SERVICE: &str = "org.cerne.library";
 const SECRET_ATTR_ACCOUNT: &str = "gdrive-oauth";
+
+const KEYRING_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_SECRET_BYTES: usize = 64 * 1024; // 64 KiB
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyringBackend {
@@ -37,13 +45,38 @@ impl KeyringBackend {
             Self::Unavailable => "Indisponível (instale kwallet ou secret-service)",
         }
     }
+
+    pub fn is_available(self) -> bool {
+        self != Self::Unavailable
+    }
 }
 
-fn find_in_path(bin: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if candidate.is_file() {
+fn is_safe_executable(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        // Exige bit de execução e rejeita binários graváveis por grupo/outros.
+        if (mode & 0o111) == 0 || (mode & 0o022) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn find_trusted_bin(name: &str) -> Option<PathBuf> {
+    for prefix in ["/usr/bin", "/usr/local/bin", "/bin"] {
+        let candidate = Path::new(prefix).join(name);
+        if is_safe_executable(&candidate) {
             return Some(candidate);
         }
     }
@@ -51,79 +84,122 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
 }
 
 pub fn detect_backend() -> (KeyringBackend, Option<PathBuf>) {
-    if let Some(p) = find_in_path("kwallet-query") {
+    if let Some(p) = find_trusted_bin("kwallet-query") {
         return (KeyringBackend::KWallet, Some(p));
     }
-    if let Some(p) = find_in_path("secret-tool") {
+    if let Some(p) = find_trusted_bin("secret-tool") {
         return (KeyringBackend::SecretService, Some(p));
     }
     (KeyringBackend::Unavailable, None)
 }
 
-fn kwallet_write(bin: &Path, secret: &str) -> Result<(), String> {
-    let mut child = Command::new(bin)
-        .args([
-            "-w",
-            KWALLET_ENTRY,
-            "-f",
-            KWALLET_FOLDER,
-            KWALLET_WALLET,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+fn run_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    stdin_data: Option<&str>,
+) -> Result<(bool, Zeroizing<Vec<u8>>), String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd
         .spawn()
-        .map_err(|_| "falha ao iniciar kwallet-query".to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(secret.as_bytes())
-            .and_then(|_| stdin.flush())
-            .map_err(|_| "falha ao gravar segredo no KWallet".to_string())?;
-    }
+        .map_err(|_| "falha ao executar utilitário do keyring".to_string())?;
+
+    let stdin_payload = stdin_data.map(|s| Zeroizing::new(s.as_bytes().to_vec()));
+    let mut stdin_pipe = child.stdin.take();
+    let mut stdout_pipe = child.stdout.take();
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let write_ok = match (stdin_pipe.take(), stdin_payload) {
+            (Some(mut s), Some(data)) => s.write_all(&data).and_then(|_| s.flush()).is_ok(),
+            _ => true,
+        };
+        let mut out = Zeroizing::new(Vec::new());
+        let read_ok = match stdout_pipe.take() {
+            Some(s) => s
+                .take(MAX_SECRET_BYTES as u64 + 1)
+                .read_to_end(&mut out)
+                .is_ok(),
+            None => true,
+        };
+        let _ = tx.send((write_ok && read_ok, out));
+    });
+
+    let (io_ok, out) = match rx.recv_timeout(KEYRING_TIMEOUT) {
+        Ok(res) => res,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("timeout aguardando resposta do keyring (verifique se o wallet está desbloqueado)".to_string());
+        }
+    };
     let status = child
         .wait()
-        .map_err(|_| "falha ao aguardar kwallet-query".to_string())?;
-    if !status.success() {
-        return Err("KWallet recusou a gravação do token (verifique se o wallet está aberto)".to_string());
+        .map_err(|_| "falha ao aguardar utilitário do keyring".to_string())?;
+    if !io_ok || out.len() > MAX_SECRET_BYTES {
+        return Err("falha de I/O ao comunicar com o keyring".to_string());
+    }
+    Ok((status.success(), out))
+}
+
+fn kwallet_write(bin: &Path, secret: &str) -> Result<(), String> {
+    let (ok, _) = run_with_timeout(
+        bin,
+        &["-w", KWALLET_ENTRY, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+        Some(secret),
+    )?;
+    if !ok {
+        return Err(
+            "KWallet recusou a gravação (verifique se o wallet está aberto e a pasta 'Cerne' existe)"
+                .to_string(),
+        );
     }
     Ok(())
 }
 
 fn kwallet_read(bin: &Path) -> Result<Option<Zeroizing<String>>, String> {
-    let output = Command::new(bin)
-        .args([
-            "-r",
-            KWALLET_ENTRY,
-            "-f",
-            KWALLET_FOLDER,
-            KWALLET_WALLET,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| "falha ao consultar kwallet-query".to_string())?;
-    if !output.status.success() {
+    let (ok, out) = run_with_timeout(
+        bin,
+        &["-r", KWALLET_ENTRY, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+        None,
+    )?;
+    if !ok {
         return Ok(None);
     }
-    let text = String::from_utf8(output.stdout)
+    let mut text = String::from_utf8(out.to_vec())
         .map_err(|_| "conteúdo inválido retornado pelo KWallet".to_string())?;
-    let trimmed = text.trim_end_matches(['\r', '\n']);
-    if trimmed.is_empty() {
+    while text.ends_with(['\r', '\n']) {
+        text.pop();
+    }
+    if text.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Zeroizing::new(trimmed.to_string())))
+    Ok(Some(Zeroizing::new(text)))
 }
 
 fn kwallet_delete(bin: &Path) -> Result<(), String> {
-    // Sobrescreve a entrada com vazio para remover o segredo com segurança.
-    let _ = kwallet_write(bin, "");
+    let (ok, _) = run_with_timeout(
+        bin,
+        &["-w", KWALLET_ENTRY, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+        Some(""),
+    )?;
+    if !ok {
+        return Err("KWallet falhou ao remover o token OAuth".to_string());
+    }
     Ok(())
 }
 
 fn secret_tool_write(bin: &Path, secret: &str) -> Result<(), String> {
-    let mut child = Command::new(bin)
-        .args([
+    let (ok, _) = run_with_timeout(
+        bin,
+        &[
             "store",
             "--label",
             SECRET_LABEL,
@@ -131,66 +207,56 @@ fn secret_tool_write(bin: &Path, secret: &str) -> Result<(), String> {
             SECRET_ATTR_SERVICE,
             "account",
             SECRET_ATTR_ACCOUNT,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "falha ao iniciar secret-tool".to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(secret.as_bytes())
-            .and_then(|_| stdin.flush())
-            .map_err(|_| "falha ao gravar segredo no Secret Service".to_string())?;
-    }
-    let status = child
-        .wait()
-        .map_err(|_| "falha ao aguardar secret-tool".to_string())?;
-    if !status.success() {
+        ],
+        Some(secret),
+    )?;
+    if !ok {
         return Err("Secret Service recusou a gravação do token".to_string());
     }
     Ok(())
 }
 
 fn secret_tool_read(bin: &Path) -> Result<Option<Zeroizing<String>>, String> {
-    let output = Command::new(bin)
-        .args([
+    let (ok, out) = run_with_timeout(
+        bin,
+        &[
             "lookup",
             "service",
             SECRET_ATTR_SERVICE,
             "account",
             SECRET_ATTR_ACCOUNT,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|_| "falha ao consultar secret-tool".to_string())?;
-    if !output.status.success() {
+        ],
+        None,
+    )?;
+    if !ok {
         return Ok(None);
     }
-    let text = String::from_utf8(output.stdout)
+    let mut text = String::from_utf8(out.to_vec())
         .map_err(|_| "conteúdo inválido retornado pelo Secret Service".to_string())?;
-    let trimmed = text.trim_end_matches(['\r', '\n']);
-    if trimmed.is_empty() {
+    while text.ends_with(['\r', '\n']) {
+        text.pop();
+    }
+    if text.is_empty() {
         return Ok(None);
     }
-    Ok(Some(Zeroizing::new(trimmed.to_string())))
+    Ok(Some(Zeroizing::new(text)))
 }
 
 fn secret_tool_delete(bin: &Path) -> Result<(), String> {
-    let _ = Command::new(bin)
-        .args([
+    let (ok, _) = run_with_timeout(
+        bin,
+        &[
             "clear",
             "service",
             SECRET_ATTR_SERVICE,
             "account",
             SECRET_ATTR_ACCOUNT,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        ],
+        None,
+    )?;
+    if !ok {
+        return Err("Secret Service falhou ao limpar o token OAuth".to_string());
+    }
     Ok(())
 }
 
@@ -223,13 +289,19 @@ pub fn load_secret() -> Result<Option<Zeroizing<String>>, String> {
 }
 
 pub fn delete_secret() -> Result<(), String> {
-    let (backend, bin) = detect_backend();
-    let Some(path) = bin else {
-        return Ok(());
-    };
-    match backend {
-        KeyringBackend::KWallet => kwallet_delete(&path),
-        KeyringBackend::SecretService => secret_tool_delete(&path),
-        KeyringBackend::Unavailable => Ok(()),
+    let mut first_err: Option<String> = None;
+    if let Some(kw) = find_trusted_bin("kwallet-query") {
+        if let Err(e) = kwallet_delete(&kw) {
+            first_err.get_or_insert(e);
+        }
+    }
+    if let Some(st) = find_trusted_bin("secret-tool") {
+        if let Err(e) = secret_tool_delete(&st) {
+            first_err.get_or_insert(e);
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }

@@ -57,6 +57,7 @@ struct AppState {
     db: Mutex<StorageDb>,
     vault: Mutex<VaultSlot>,
     vault_setup_lock: Mutex<()>,
+    gdrive_epoch: Mutex<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1556,6 +1557,7 @@ pub fn run() {
             session: None,
         }),
         vault_setup_lock: Mutex::new(()),
+        gdrive_epoch: Mutex::new(0),
     };
 
     if let Err(err) = tauri::Builder::default()

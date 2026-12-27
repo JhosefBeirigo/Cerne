@@ -302,7 +302,7 @@ pub fn validate_callback(
     Ok(auth_code)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 struct TokenEndpointSuccess {
     access_token: String,
     token_type: String,
@@ -336,7 +336,7 @@ fn parse_token_response(
         return Err(GDriveError::HttpStatus(status));
     }
 
-    let dto: TokenEndpointSuccess = serde_json::from_slice(body)
+    let mut dto: TokenEndpointSuccess = serde_json::from_slice(body)
         .map_err(|_| GDriveError::InvalidResponse("JSON de token inválido"))?;
     if dto.access_token.is_empty() {
         return Err(GDriveError::InvalidResponse("access_token vazio"));
@@ -365,10 +365,12 @@ fn parse_token_response(
 
     let refresh = dto
         .refresh_token
+        .take()
         .filter(|s| !s.is_empty())
         .or_else(|| fallback_refresh_token.map(ToString::to_string));
+    let access_token = std::mem::take(&mut dto.access_token);
     let expires_at_ms = now_ms.saturating_add(dto.expires_in.saturating_mul(1_000));
-    Ok(TokenSet::new(dto.access_token, refresh, expires_at_ms))
+    Ok(TokenSet::new(access_token, refresh, expires_at_ms))
 }
 
 /// Troca `authorization_code` + `code_verifier` PKCE por um `TokenSet`.

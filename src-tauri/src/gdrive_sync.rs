@@ -1,7 +1,8 @@
 //! Integração Google Drive BYOC (`drive.file`) no `src-tauri`:
 //! - OAuth 2.0 PKCE via `LoopbackOAuthServer` (`127.0.0.1:0`) + `xdg-open`
 //! - Transporte HTTP `ReqwestTransport` (`rustls-tls`, sem follow-redirects)
-//! - Tokens persistidos exclusivamente no **KWallet** (via `crate::kwallet`, nunca em texto claro)
+//! - Tokens (+ `client_secret` Desktop) persistidos exclusivamente no **KWallet** (nunca em texto claro)
+//! - Todos os comandos rodam em `spawn_blocking` com guarda `gdrive_epoch` contra corridas.
 
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -18,11 +19,14 @@ use crate::{AppState, kwallet, now_ms};
 
 const SETTING_CLIENT_ID: &str = "gdrive.client_id";
 const SETTING_ROOT_FOLDER_ID: &str = "gdrive.root_folder_id";
+const REFRESH_DUMMY_REDIRECT: &str = "http://127.0.0.1:0/callback";
 const OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 struct StoredOAuthPayload {
     client_id: String,
+    #[serde(default)]
+    client_secret: Option<String>,
     access_token: String,
     refresh_token: Option<String>,
     expires_at_ms: u64,
@@ -31,24 +35,29 @@ struct StoredOAuthPayload {
 #[derive(Debug, Clone, Serialize)]
 pub struct GDriveStatusDto {
     pub connected: bool,
+    pub keyring_available: bool,
     pub keyring_backend: String,
     pub client_id: String,
     pub root_folder_id: Option<String>,
 }
 
 fn open_browser_url(url: &str) -> Result<(), String> {
-    if !url.starts_with("https://accounts.google.com/") {
+    if !url.starts_with("https://accounts.google.com/o/oauth2/") {
         return Err("URL de autorização inválida".to_string());
     }
     #[cfg(target_os = "linux")]
     {
-        Command::new("xdg-open")
+        let mut child = Command::new("xdg-open")
             .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "falha ao abrir navegador (xdg-open)".to_string())?;
+        // Colhe o processo filho em background para evitar zumbi.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
@@ -58,10 +67,7 @@ fn open_browser_url(url: &str) -> Result<(), String> {
     }
 }
 
-fn load_valid_access_token(
-    transport: &mut ReqwestTransport,
-    client_secret: Option<Zeroizing<String>>,
-) -> Result<Zeroizing<String>, String> {
+fn load_valid_access_token(expected_epoch: u64, state: &AppState) -> Result<Zeroizing<String>, String> {
     let raw = kwallet::load_secret()?
         .ok_or_else(|| "Google Drive não conectado (nenhum token no KWallet)".to_string())?;
     let stored: StoredOAuthPayload =
@@ -78,12 +84,15 @@ fn load_valid_access_token(
     let refresh = current
         .refresh_token()
         .ok_or_else(|| "sessão expirada sem refresh_token; reconecte o Google Drive".to_string())?;
-    let mut cfg = OAuthConfig::new(&stored.client_id, "http://127.0.0.1:0/callback");
-    cfg.client_secret = client_secret;
-    let refreshed = refresh_access_token(transport, &cfg, refresh, now)
+    let mut cfg = OAuthConfig::new(&stored.client_id, REFRESH_DUMMY_REDIRECT);
+    cfg.client_secret = stored.client_secret.clone().map(Zeroizing::new);
+    let mut oauth_transport = ReqwestTransport::default_oauth().map_err(|e| e.to_string())?;
+    let refreshed = refresh_access_token(&mut oauth_transport, &cfg, refresh, now)
         .map_err(|e| format!("falha ao renovar token OAuth: {e}"))?;
+
     let updated = StoredOAuthPayload {
         client_id: stored.client_id.clone(),
+        client_secret: stored.client_secret.clone(),
         access_token: refreshed.access_token().to_string(),
         refresh_token: refreshed.refresh_token().map(ToString::to_string),
         expires_at_ms: refreshed.expires_at_ms(),
@@ -91,25 +100,47 @@ fn load_valid_access_token(
     let json = Zeroizing::new(
         serde_json::to_string(&updated).map_err(|_| "falha ao serializar token renovado")?,
     );
+    let cur_epoch = *state
+        .gdrive_epoch
+        .lock()
+        .map_err(|_| "erro de lock no sync".to_string())?;
+    if cur_epoch != expected_epoch {
+        return Err("operação cancelada porque a conta foi desconectada".to_string());
+    }
     kwallet::store_secret(&json)?;
     Ok(Zeroizing::new(refreshed.access_token().to_string()))
 }
 
 #[tauri::command]
-pub fn gdrive_status(state: State<'_, AppState>) -> Result<GDriveStatusDto, String> {
-    let (backend, _) = kwallet::detect_backend();
-    let connected = kwallet::load_secret().unwrap_or(None).is_some();
+pub async fn gdrive_status(state: State<'_, AppState>) -> Result<GDriveStatusDto, String> {
+    let (backend, connected) = tauri::async_runtime::spawn_blocking(|| {
+        let (backend, _) = kwallet::detect_backend();
+        let connected = kwallet::load_secret()
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<StoredOAuthPayload>(&raw).ok())
+            .is_some();
+        (backend, connected)
+    })
+    .await
+    .map_err(|_| "falha ao consultar status do keyring".to_string())?;
+
     let (client_id, root_folder_id) = {
         let db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
         let cid = db.get_setting(SETTING_CLIENT_ID).ok().flatten().unwrap_or_default();
-        let root = db.get_setting(SETTING_ROOT_FOLDER_ID).ok().flatten();
+        let root = db
+            .get_setting(SETTING_ROOT_FOLDER_ID)
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty());
         (cid, root)
     };
     Ok(GDriveStatusDto {
         connected,
+        keyring_available: backend.is_available(),
         keyring_backend: backend.as_label().to_string(),
         client_id,
         root_folder_id,
@@ -127,70 +158,125 @@ pub async fn gdrive_connect(
         return Err("informe o OAuth Client ID do Google Cloud".to_string());
     }
     let secret = client_secret
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(Zeroizing::new);
+        .map(Zeroizing::new)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| Zeroizing::new(s.trim().to_string()));
 
+    // Fail-fast: não abre navegador nem emite refresh_token antes de confirmar keyring disponível.
     let (backend, _) = kwallet::detect_backend();
+    if !backend.is_available() {
+        return Err(
+            "nenhum keyring disponível (instale `kwallet` no Arch Linux antes de conectar)".to_string(),
+        );
+    }
+
+    let expected_epoch = {
+        let mut g = state
+            .gdrive_epoch
+            .lock()
+            .map_err(|_| "erro de lock no sync".to_string())?;
+        *g = g.wrapping_add(1);
+        *g
+    };
+
     let secret_for_task = secret.clone();
     let cid_for_task = clean_id.clone();
 
-    let stored_json = tauri::async_runtime::spawn_blocking(move || -> Result<Zeroizing<String>, String> {
-        let server = LoopbackOAuthServer::bind().map_err(|e| e.to_string())?;
-        let mut cfg = OAuthConfig::new(&cid_for_task, server.redirect_uri());
-        cfg.client_secret = secret_for_task;
-        let pkce = PkceChallenge::generate().map_err(|e| e.to_string())?;
-        let auth_url = build_authorization_url(&cfg, &pkce).map_err(|e| e.to_string())?;
-        open_browser_url(&auth_url)?;
+    let json_secret = tauri::async_runtime::spawn_blocking(
+        move || -> Result<Zeroizing<String>, String> {
+            let server = LoopbackOAuthServer::bind().map_err(|e| e.to_string())?;
+            let mut cfg = OAuthConfig::new(&cid_for_task, server.redirect_uri());
+            cfg.client_secret = secret_for_task.clone();
+            let pkce = PkceChallenge::generate().map_err(|e| e.to_string())?;
+            let auth_url = build_authorization_url(&cfg, &pkce).map_err(|e| e.to_string())?;
+            open_browser_url(&auth_url)?;
 
-        let code = server
-            .wait_for_code(&cfg, pkce.state(), OAUTH_TIMEOUT)
-            .map_err(|e| e.to_string())?;
-        let mut transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
-        let now = u64::try_from(now_ms()).unwrap_or(0);
-        let tokens = exchange_code(&mut transport, &cfg, &pkce, &code, now)
-            .map_err(|e| format!("falha ao trocar código OAuth: {e}"))?;
+            let code = server
+                .wait_for_code(&cfg, pkce.state(), OAUTH_TIMEOUT)
+                .map_err(|e| e.to_string())?;
+            let mut oauth_transport = ReqwestTransport::default_oauth().map_err(|e| e.to_string())?;
+            let now = u64::try_from(now_ms()).unwrap_or(0);
+            let tokens = exchange_code(&mut oauth_transport, &cfg, &pkce, &code, now)
+                .map_err(|e| format!("falha ao trocar código OAuth: {e}"))?;
 
-        let payload = StoredOAuthPayload {
-            client_id: cid_for_task,
-            access_token: tokens.access_token().to_string(),
-            refresh_token: tokens.refresh_token().map(ToString::to_string),
-            expires_at_ms: tokens.expires_at_ms(),
-        };
-        let json = serde_json::to_string(&payload).map_err(|_| "falha ao serializar token OAuth")?;
-        Ok(Zeroizing::new(json))
-    })
+            let payload = StoredOAuthPayload {
+                client_id: cid_for_task,
+                client_secret: secret_for_task.map(|s| s.as_str().to_string()),
+                access_token: tokens.access_token().to_string(),
+                refresh_token: tokens.refresh_token().map(ToString::to_string),
+                expires_at_ms: tokens.expires_at_ms(),
+            };
+            let json = serde_json::to_string(&payload)
+                .map_err(|_| "falha ao serializar token OAuth")?;
+            Ok(Zeroizing::new(json))
+        },
+    )
     .await
     .map_err(|_| "falha na tarefa OAuth".to_string())??;
 
-    kwallet::store_secret(&stored_json)?;
+    let cur_epoch = *state
+        .gdrive_epoch
+        .lock()
+        .map_err(|_| "erro de lock no sync".to_string())?;
+    if cur_epoch != expected_epoch {
+        return Err("conexão cancelada por outra operação OAuth".to_string());
+    }
+
+    let used_backend = tauri::async_runtime::spawn_blocking(move || kwallet::store_secret(&json_secret))
+        .await
+        .map_err(|_| "falha na tarefa de keyring".to_string())??;
 
     {
         let mut db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        let _ = db.set_setting(SETTING_CLIENT_ID, &clean_id);
+        db.set_setting(SETTING_CLIENT_ID, &clean_id)
+            .map_err(|_| "falha ao salvar client_id".to_string())?;
+        db.set_setting(SETTING_ROOT_FOLDER_ID, "")
+            .map_err(|_| "falha ao limpar root_folder_id anterior".to_string())?;
     }
 
     Ok(GDriveStatusDto {
         connected: true,
-        keyring_backend: backend.as_label().to_string(),
+        keyring_available: used_backend.is_available(),
+        keyring_backend: used_backend.as_label().to_string(),
         client_id: clean_id,
         root_folder_id: None,
     })
 }
 
 #[tauri::command]
-pub fn gdrive_disconnect() -> Result<(), String> {
-    kwallet::delete_secret()
+pub async fn gdrive_disconnect(state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut g = state
+            .gdrive_epoch
+            .lock()
+            .map_err(|_| "erro de lock no sync".to_string())?;
+        *g = g.wrapping_add(1);
+    }
+    tauri::async_runtime::spawn_blocking(kwallet::delete_secret)
+        .await
+        .map_err(|_| "falha na tarefa de desconexão".to_string())??;
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| "erro de lock no banco".to_string())?;
+    db.set_setting(SETTING_ROOT_FOLDER_ID, "")
+        .map_err(|_| "falha ao limpar estado do Drive".to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn gdrive_ensure_layout(state: State<'_, AppState>) -> Result<String, String> {
+    let expected_epoch = *state
+        .gdrive_epoch
+        .lock()
+        .map_err(|_| "erro de lock no sync".to_string())?;
+
+    let access_token = load_valid_access_token(expected_epoch, &state)?;
     let root_id = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
-        let mut transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
-        let access_token = load_valid_access_token(&mut transport, None)?;
+        let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
         let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
         let layout = client
             .ensure_root_layout()
@@ -204,6 +290,7 @@ pub async fn gdrive_ensure_layout(state: State<'_, AppState>) -> Result<String, 
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    let _ = db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id);
+    db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id)
+        .map_err(|_| "falha ao salvar root_folder_id".to_string())?;
     Ok(root_id)
 }

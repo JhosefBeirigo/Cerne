@@ -1,7 +1,7 @@
 //! Servidor loopback OAuth 2.0 temporário (`127.0.0.1:0`, RFC 8252 §7.3).
 //!
-//! Escuta apenas em `127.0.0.1` numa porta efêmera, aceita uma única requisição GET `/callback?...`,
-//! responde com página HTML limpa de confirmação e valida o `state` em tempo constante.
+//! Escuta apenas em `127.0.0.1` numa porta efêmera, ignora requisições acessórias (ex.: `/favicon.ico`)
+//! até o deadline, responde com página HTML endurecida e valida `state` em tempo constante.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -13,7 +13,9 @@ use crate::GDriveError;
 use crate::oauth::{OAuthConfig, validate_callback};
 
 const MAX_HTTP_REQ_BYTES: usize = 8 * 1024;
+const MAX_ACCEPT_ATTEMPTS: usize = 32;
 const SUCCESS_HTML: &str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cerne</title></head><body style=\"font-family:system-ui;padding:2rem;text-align:center\"><h2>Conexão concluída</h2><p>Você já pode fechar esta aba e voltar ao Cerne.</p></body></html>";
+const SECURITY_HEADERS: &str = "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\n";
 
 pub struct LoopbackOAuthServer {
     listener: TcpListener,
@@ -43,7 +45,7 @@ impl LoopbackOAuthServer {
         &self.redirect_uri
     }
 
-    /// Aguarda uma única requisição de callback até `timeout`, responde HTML e valida `state`/`code`.
+    /// Aguarda o callback OAuth válido até `timeout` (ignorando `/favicon.ico` e conexões vazias).
     pub fn wait_for_code(
         self,
         config: &OAuthConfig,
@@ -51,65 +53,93 @@ impl LoopbackOAuthServer {
         timeout: Duration,
     ) -> Result<Zeroizing<String>, GDriveError> {
         let deadline = Instant::now() + timeout;
-        let mut stream = loop {
-            match self.listener.accept() {
-                Ok((s, _peer)) => break s,
+        let base = self
+            .redirect_uri
+            .strip_suffix("/callback")
+            .unwrap_or(&self.redirect_uri);
+        let mut attempts = 0usize;
+
+        loop {
+            if Instant::now() >= deadline || attempts >= MAX_ACCEPT_ATTEMPTS {
+                return Err(GDriveError::OAuthError(
+                    "tempo limite aguardando autorização no navegador".to_string(),
+                ));
+            }
+            let mut stream = match self.listener.accept() {
+                Ok((s, _peer)) => s,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(GDriveError::OAuthError(
-                            "tempo limite aguardando autorização no navegador".to_string(),
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
                 }
                 Err(e) => {
                     return Err(GDriveError::Transport(format!(
                         "falha ao aceitar callback OAuth: {e}"
                     )));
                 }
+            };
+            attempts += 1;
+
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+            let mut buf = Zeroizing::new(Vec::with_capacity(1024));
+            let mut tmp = [0u8; 1024];
+            while buf.len() < MAX_HTTP_REQ_BYTES {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let take = n.min(MAX_HTTP_REQ_BYTES - buf.len());
+                        buf.extend_from_slice(&tmp[..take]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
             }
-        };
+            if buf.is_empty() {
+                continue;
+            }
+            let Ok(req_str) = std::str::from_utf8(&buf) else {
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
+            let Some(request_line) = req_str.lines().next() else {
+                continue;
+            };
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("");
+            if method != "GET" || !target.starts_with('/') {
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            // Ignora requisições acessórias do navegador (ex.: /favicon.ico) sem abortar o OAuth.
+            if target == "/favicon.ico" || !target.starts_with("/callback") {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
 
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let full_url = Zeroizing::new(format!("{base}{target}"));
+            let result = validate_callback(config, &full_url, expected_state);
 
-        let mut buf = vec![0u8; MAX_HTTP_REQ_BYTES];
-        let n = stream
-            .read(&mut buf)
-            .map_err(|_| GDriveError::OAuthError("falha ao ler callback HTTP".to_string()))?;
-        let req_str = std::str::from_utf8(&buf[..n])
-            .map_err(|_| GDriveError::OAuthError("requisição callback não é UTF-8".to_string()))?;
-        let request_line = req_str
-            .lines()
-            .next()
-            .ok_or_else(|| GDriveError::OAuthError("linha HTTP vazia no callback".to_string()))?;
-        let mut parts = request_line.split_whitespace();
-        let method = parts.next().unwrap_or("");
-        let target = parts.next().unwrap_or("");
-        if method != "GET" || !target.starts_with('/') {
-            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-            return Err(GDriveError::OAuthError("método ou alvo HTTP inválido no callback".to_string()));
+            let response = if result.is_ok() {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{SECURITY_HEADERS}\r\n{SUCCESS_HTML}",
+                    SUCCESS_HTML.len()
+                )
+            } else {
+                let body = "Falha na autenticacao OAuth.";
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{SECURITY_HEADERS}\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            return result;
         }
-
-        let base = self
-            .redirect_uri
-            .strip_suffix("/callback")
-            .unwrap_or(&self.redirect_uri);
-        let full_url = format!("{base}{target}");
-        let result = validate_callback(config, &full_url, expected_state);
-
-        let response = if result.is_ok() {
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SUCCESS_HTML}",
-                SUCCESS_HTML.len()
-            )
-        } else {
-            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nFalha na autenticacao OAuth."
-                .to_string()
-        };
-        let _ = stream.write_all(response.as_bytes());
-        let _ = stream.flush();
-        result
     }
 }

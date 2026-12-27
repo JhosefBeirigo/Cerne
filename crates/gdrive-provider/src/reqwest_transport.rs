@@ -18,6 +18,8 @@ use crate::drive::{
     DEFAULT_MAX_DOWNLOAD_BYTES, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
 };
 
+pub const DEFAULT_MAX_OAUTH_RESPONSE_BYTES: usize = 64 * 1024; // 64 KiB
+
 pub struct ReqwestTransport {
     client: Client,
     max_response_bytes: usize,
@@ -30,7 +32,7 @@ impl ReqwestTransport {
             .https_only(true)
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
-            .user_agent("Cerne/0.1.0")
+            .user_agent(concat!("Cerne/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| GDriveError::Transport(format!("falha ao criar cliente HTTP: {e}")))?;
         Ok(Self {
@@ -42,10 +44,15 @@ impl ReqwestTransport {
     pub fn default_drive() -> Result<Self, GDriveError> {
         Self::new(Duration::from_secs(60), DEFAULT_MAX_DOWNLOAD_BYTES)
     }
+
+    /// Cliente restrito para chamadas OAuth `/token` (timeout 20s, resposta máx. 64 KiB).
+    pub fn default_oauth() -> Result<Self, GDriveError> {
+        Self::new(Duration::from_secs(20), DEFAULT_MAX_OAUTH_RESPONSE_BYTES)
+    }
 }
 
 impl HttpTransport for ReqwestTransport {
-    fn execute(&mut self, request: HttpRequest) -> Result<HttpResponse, GDriveError> {
+    fn execute(&mut self, mut request: HttpRequest) -> Result<HttpResponse, GDriveError> {
         let method = match request.method {
             HttpMethod::Get => reqwest::Method::GET,
             HttpMethod::Post => reqwest::Method::POST,
@@ -63,12 +70,21 @@ impl HttpTransport for ReqwestTransport {
 
         let mut builder = self.client.request(method, &request.url).headers(header_map);
         if !request.body.is_empty() {
-            builder = builder.body(request.body.clone());
+            // Move o body sem clonar (evita cópia extra de segredos OAuth no heap).
+            let body = std::mem::take(&mut request.body);
+            builder = builder.body(body);
         }
 
-        let resp = builder
-            .send()
-            .map_err(|_| GDriveError::Transport("falha de rede ao contactar Google Drive".to_string()))?;
+        let resp = builder.send().map_err(|e| {
+            let kind = if e.is_timeout() {
+                "timeout na requisição HTTPS"
+            } else if e.is_connect() {
+                "falha de conexão HTTPS"
+            } else {
+                "falha de transporte HTTPS"
+            };
+            GDriveError::Transport(kind.to_string())
+        })?;
         let status = resp.status().as_u16();
         let headers: Vec<(String, String)> = resp
             .headers()
