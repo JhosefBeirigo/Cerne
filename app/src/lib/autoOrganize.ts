@@ -81,7 +81,7 @@ export function suggestByRules(
   const suggestions: MoveSuggestion[] = [];
 
   for (const doc of documents) {
-    if (doc.zone !== 'public') continue;
+    if (doc.zone !== 'public' || doc.deletedAt) continue;
     const normTitle = normalizeText(doc.title);
     const normContent = normalizeText(doc.excerpt);
 
@@ -133,7 +133,7 @@ export function suggestByMetadata(
 ): MoveSuggestion[] {
   const suggestions: MoveSuggestion[] = [];
   for (const doc of documents) {
-    if (doc.zone !== 'public' || !doc.author) continue;
+    if (doc.zone !== 'public' || doc.deletedAt || !doc.author) continue;
     const authorFolderName = doc.author.trim();
     const existing = folders.find(
       (f) => f.zone === 'public' && f.name.toLowerCase() === authorFolderName.toLowerCase(),
@@ -157,7 +157,7 @@ export function suggestByFtsTerms(documents: LibraryDocument[]): TermCluster[] {
   const termToDocs = new Map<string, Map<string, string>>();
 
   for (const doc of documents) {
-    if (doc.zone !== 'public') continue;
+    if (doc.zone !== 'public' || doc.deletedAt) continue;
     const tokens = `${doc.title} ${doc.excerpt}`
       .toLowerCase()
       .normalize('NFD')

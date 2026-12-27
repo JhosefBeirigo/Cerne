@@ -1,5 +1,5 @@
 import { FilePlus2, X } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { FolderItem, Zone } from '../lib/cerneApi';
 
 interface NewNoteModalProps {
@@ -23,6 +23,15 @@ export function NewNoteModal({
   const [content, setContent] = useState('');
   const [folderId, setFolderId] = useState(defaultFolderId);
 
+  useEffect(() => {
+    if (open) {
+      setFolderId(defaultFolderId);
+    } else {
+      setTitle('');
+      setContent('');
+    }
+  }, [open, defaultFolderId]);
+
   if (!open) return null;
 
   const availableFolders = folders.filter((f) => f.zone === 'public' || vaultUnlocked);
@@ -37,7 +46,7 @@ export function NewNoteModal({
     if (!cleanTitle) return;
     onCreate({
       title: cleanTitle,
-      content: content.trim(),
+      content,
       folderId: effectiveFolderId,
       zone: selectedFolder?.zone ?? 'public',
     });

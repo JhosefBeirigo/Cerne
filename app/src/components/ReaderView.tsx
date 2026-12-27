@@ -76,7 +76,24 @@ function loadPrefs(): ReaderPrefs {
   try {
     const raw = localStorage.getItem('cerne-reader-prefs');
     if (raw) {
-      return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<ReaderPrefs>) };
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        const theme =
+          typeof parsed.theme === 'string' && parsed.theme in READER_THEME_STYLES
+            ? (parsed.theme as ReaderTheme)
+            : DEFAULT_PREFS.theme;
+        const fontFamily = parsed.fontFamily === 'sans' ? 'sans' : 'serif';
+        const clamp = (v: unknown, min: number, max: number, fallback: number) =>
+          typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+        return {
+          theme,
+          fontFamily,
+          fontSize: clamp(parsed.fontSize, 14, 26, DEFAULT_PREFS.fontSize),
+          maxWidth: clamp(parsed.maxWidth, 520, 960, DEFAULT_PREFS.maxWidth),
+          lineHeight: clamp(parsed.lineHeight, 1.4, 2.1, DEFAULT_PREFS.lineHeight),
+          marginX: clamp(parsed.marginX, 16, 80, DEFAULT_PREFS.marginX),
+        };
+      }
     }
   } catch {
     // ignore
@@ -145,34 +162,59 @@ export function ReaderView({
     setChromeVisible(true);
   }, [document.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-save local para notas Markdown/TXT.
+  // Auto-save local para notas Markdown/TXT (só dispara quando draft diverge do conteúdo salvo).
   useEffect(() => {
-    if (!isEditable || mode !== 'edit') return;
+    if (!isEditable || mode !== 'edit' || draft === document.excerpt) return;
     setSavedLabel('Salvando...');
     const timer = window.setTimeout(() => {
       onUpdateContent(document.id, draft);
       setSavedLabel('Salvo');
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [draft, isEditable, mode, document.id, onUpdateContent]);
+  }, [draft, document.excerpt, isEditable, mode, document.id, onUpdateContent]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (mode === 'edit') {
-        if (e.key === 'Escape') setMode('read');
+        if (e.key === 'Escape') {
+          if (draft !== document.excerpt) {
+            onUpdateContent(document.id, draft);
+          }
+          setMode('read');
+        }
         return;
       }
       if (e.key === 'Escape') {
-        onClose();
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else {
+          onClose();
+        }
       } else if (e.key === 'ArrowRight' && !isEditable) {
-        goToPage(currentPage + 1);
+        const clamped = Math.max(1, Math.min(totalPages, currentPage + 1));
+        setCurrentPage(clamped);
+        onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
       } else if (e.key === 'ArrowLeft' && !isEditable) {
-        goToPage(currentPage - 1);
+        const clamped = Math.max(1, Math.min(totalPages, currentPage - 1));
+        setCurrentPage(clamped);
+        onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [
+    mode,
+    draft,
+    document.excerpt,
+    document.id,
+    settingsOpen,
+    isEditable,
+    currentPage,
+    totalPages,
+    onClose,
+    onUpdateContent,
+    onUpdateProgress,
+  ]);
 
   const goToPage = (next: number) => {
     const clamped = Math.max(1, Math.min(totalPages, next));
@@ -359,6 +401,8 @@ export function ReaderView({
         className="flex-1 overflow-y-auto py-10"
         style={{ paddingLeft: prefs.marginX, paddingRight: prefs.marginX }}
         onClick={() => {
+          const selection = window.getSelection()?.toString();
+          if (selection && selection.length > 0) return;
           if (mode === 'read' && !settingsOpen) {
             setChromeVisible((v) => !v);
           } else if (settingsOpen) {

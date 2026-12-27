@@ -48,11 +48,13 @@ interface SettingsModalProps {
   settings: AppSettings;
   syncState: SyncState;
   vaultUnlocked: boolean;
+  hasVaultHeader: boolean;
   onClose: () => void;
   onChangeTheme: (theme: ThemeId) => void;
   onUpdateSettings: (next: AppSettings) => void;
   onToggleSync: () => void;
   onToggleVault: () => void;
+  onOpenVaultSetup: () => void;
 }
 
 export function SettingsModal({
@@ -61,11 +63,13 @@ export function SettingsModal({
   settings,
   syncState,
   vaultUnlocked,
+  hasVaultHeader,
   onClose,
   onChangeTheme,
   onUpdateSettings,
   onToggleSync,
   onToggleVault,
+  onOpenVaultSetup,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>('appearance');
 
@@ -289,7 +293,7 @@ export function SettingsModal({
                   <div>
                     <div className="font-medium text-ink-primary">Limite de texto por arquivo</div>
                     <div className="text-[11px] text-ink-muted">
-                      Protege o tamanho do banco local (`library.db`)
+                      Protege o tamanho do banco local (<code>library.db</code>)
                     </div>
                   </div>
                   <select
@@ -331,12 +335,16 @@ export function SettingsModal({
                   </div>
                   <button
                     onClick={() => {
-                      onToggleVault();
                       onClose();
+                      if (!hasVaultHeader) {
+                        onOpenVaultSetup();
+                      } else {
+                        onToggleVault();
+                      }
                     }}
                     className="rounded-lg bg-vault px-3 py-1.5 font-medium text-white hover:opacity-90"
                   >
-                    {vaultUnlocked ? 'Trancar' : 'Destrancar'}
+                    {!hasVaultHeader ? 'Criar Cofre' : vaultUnlocked ? 'Trancar' : 'Destrancar'}
                   </button>
                 </div>
 

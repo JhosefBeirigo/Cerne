@@ -4,6 +4,7 @@ import {
   Globe,
   ImagePlus,
   Lock,
+  RotateCcw,
   Star,
   Trash2,
   X,
@@ -15,25 +16,36 @@ interface DetailPanelProps {
   document: LibraryDocument;
   onClose: () => void;
   onOpenReader: (id: string) => void;
+  onOpenConflict: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onUpdateCover: (id: string, coverUrl: string) => void;
+  onDelete: (id: string) => void;
+  onRestore: (id: string) => void;
 }
 
 export function DetailPanel({
   document,
   onClose,
   onOpenReader,
+  onOpenConflict,
   onToggleFavorite,
   onUpdateCover,
+  onDelete,
+  onRestore,
 }: DetailPanelProps) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleCoverFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!allowed.includes(file.type) || file.size > 4 * 1024 * 1024) {
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
         onUpdateCover(document.id, reader.result);
       }
     };
@@ -90,7 +102,7 @@ export function DetailPanel({
           <input
             ref={fileRef}
             type="file"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp"
             onChange={handleCoverFile}
             className="hidden"
           />
@@ -115,7 +127,7 @@ export function DetailPanel({
           </button>
         </div>
 
-        {document.conflict && (
+        {document.conflict && !document.deletedAt && (
           <div className="rounded-xl border border-warn/30 bg-warn-soft p-3 text-xs text-warn">
             <div className="flex items-center gap-1.5 font-semibold">
               <AlertTriangle className="h-3.5 w-3.5" />
@@ -124,6 +136,12 @@ export function DetailPanel({
             <p className="mt-1 text-ink-secondary">
               Duas versões divergiram offline. Ambas estão preservadas até você escolher qual manter.
             </p>
+            <button
+              onClick={() => onOpenConflict(document.id)}
+              className="mt-2.5 w-full rounded-lg bg-warn px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90"
+            >
+              Comparar e resolver
+            </button>
           </div>
         )}
 
@@ -163,25 +181,51 @@ export function DetailPanel({
       </div>
 
       <div className="space-y-2 border-t border-surface-border p-4">
-        <button
-          onClick={() => onOpenReader(document.id)}
-          className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-ink transition hover:opacity-90"
-        >
-          <BookOpen className="h-4 w-4" />
-          Abrir documento
-        </button>
-        <div className="flex gap-2">
-          <button
-            onClick={() => onToggleFavorite(document.id)}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
-          >
-            <Star className={`h-3.5 w-3.5 ${document.favorite ? 'fill-vault text-vault' : ''}`} />
-            {document.favorite ? 'Favorito' : 'Favoritar'}
-          </button>
-          <button className="flex items-center justify-center rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-xs text-ink-muted transition hover:bg-warn-soft hover:text-warn">
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        {document.deletedAt ? (
+          <>
+            <button
+              onClick={() => onRestore(document.id)}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-ink transition hover:opacity-90"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Restaurar item
+            </button>
+            <button
+              onClick={() => onDelete(document.id)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-xs font-medium text-warn transition hover:opacity-90"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Excluir permanentemente
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={() => onOpenReader(document.id)}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-ink transition hover:opacity-90"
+            >
+              <BookOpen className="h-4 w-4" />
+              Abrir documento
+            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={() => onToggleFavorite(document.id)}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              >
+                <Star className={`h-3.5 w-3.5 ${document.favorite ? 'fill-vault text-vault' : ''}`} />
+                {document.favorite ? 'Favorito' : 'Favoritar'}
+              </button>
+              <button
+                onClick={() => onDelete(document.id)}
+                title="Mover para a Lixeira"
+                aria-label="Mover para a Lixeira"
+                className="flex items-center justify-center rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-xs text-ink-muted transition hover:bg-warn-soft hover:text-warn"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </aside>
   );

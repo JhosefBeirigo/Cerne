@@ -47,6 +47,8 @@ export interface LibraryDocument {
   downloaded: boolean;
   favorite?: boolean;
   conflict?: 'EDIT_VS_EDIT' | 'EDIT_VS_DELETE' | 'CREATE_VS_CREATE';
+  conflictRemoteExcerpt?: string;
+  deletedAt?: string;
   excerpt: string;
   /** Data URL / caminho local da capa (extraída do EPUB, 1ª página do PDF ou adicionada manualmente). */
   coverUrl?: string;
@@ -229,12 +231,12 @@ export function formatBytes(bytes: number): string {
 export function normalizeRecoveryKey(input: string): string {
   const cleaned = input
     .toUpperCase()
-    .replace(/[^0-9A-Z]/g, '')
+    .replace(/[^0-9A-HJKMNP-TV-ZILO]/g, '')
     .slice(0, 55);
   return cleaned.match(/.{1,5}/g)?.join('-') ?? '';
 }
 
 export function isValidRecoveryKeyFormat(input: string): boolean {
   const raw = input.replace(/[-\s]/g, '').toUpperCase();
-  return raw.length === 55 && /^[0-9A-HJKMNP-TV-ZOL]+$/.test(raw);
+  return raw.length === 55 && /^[0-9A-HJKMNP-TV-ZILO]+$/.test(raw);
 }

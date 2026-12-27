@@ -1,45 +1,85 @@
 import { KeyRound, Lock, ShieldAlert, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { isValidRecoveryKeyFormat, normalizeRecoveryKey } from '../lib/cerneApi';
+import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 interface VaultUnlockModalProps {
   open: boolean;
+  hasVaultHeader: boolean;
   onClose: () => void;
   onUnlock: () => void;
+  onOpenSetup: () => void;
 }
 
-export function VaultUnlockModal({ open, onClose, onUnlock }: VaultUnlockModalProps) {
+export function VaultUnlockModal({
+  open,
+  hasVaultHeader,
+  onClose,
+  onUnlock,
+  onOpenSetup,
+}: VaultUnlockModalProps) {
   const [tab, setTab] = useState<'password' | 'recovery'>('password');
   const [password, setPassword] = useState('');
   const [recoveryKey, setRecoveryKey] = useState('');
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const resetAndClose = () => {
+    setPassword('');
+    setRecoveryKey('');
+    setError(null);
+    setLoading(false);
+    onClose();
+  };
 
   if (!open) return null;
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (tab === 'password') {
-      if (password.trim().length < 4) {
-        setError('Informe a senha-mestra para desbloquear (protótipo: mín. 4 caracteres).');
+      if ([...password].length === 0 || new Blob([password]).size > 1024) {
+        setError('Informe uma senha-mestra válida (até 1024 bytes).');
         return;
       }
     } else if (!isValidRecoveryKeyFormat(recoveryKey)) {
       setError('A Recovery Key deve conter 55 caracteres em Crockford Base32 (11 grupos de 5).');
       return;
     }
+
+    if (isTauriRuntime()) {
+      setLoading(true);
+      try {
+        if (tab === 'password') {
+          await invokeCommand<void>('vault_unlock_password', { password });
+        } else {
+          await invokeCommand<void>('vault_unlock_recovery', { recoveryKey });
+        }
+      } catch (err) {
+        setError(typeof err === 'string' ? err : 'Falha ao destrancar o Cofre.');
+        setLoading(false);
+        return;
+      }
+      setLoading(false);
+    }
+
     setPassword('');
     setRecoveryKey('');
     onUnlock();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Destrancar Cofre E2EE"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+    >
       <div className="w-full max-w-md rounded-2xl border border-surface-border bg-surface-card p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-vault-soft text-vault">
-              <Lock className="h-4.5 w-4.5" />
+              <Lock className="h-4 w-4" />
             </div>
             <div>
               <h2 className="text-base font-semibold text-ink-primary">Destrancar Cofre E2EE</h2>
@@ -47,7 +87,7 @@ export function VaultUnlockModal({ open, onClose, onUnlock }: VaultUnlockModalPr
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={resetAndClose}
             className="rounded-md p-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
             aria-label="Fechar"
           >
@@ -130,20 +170,37 @@ export function VaultUnlockModal({ open, onClose, onUnlock }: VaultUnlockModalPr
             </span>
           </div>
 
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-surface-border px-3.5 py-2 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              className="rounded-lg bg-vault px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90"
-            >
-              Destrancar
-            </button>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            {!hasVaultHeader ? (
+              <button
+                type="button"
+                onClick={() => {
+                  resetAndClose();
+                  onOpenSetup();
+                }}
+                className="text-xs font-medium text-vault underline-offset-2 hover:underline"
+              >
+                Criar Cofre pela 1ª vez
+              </button>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={resetAndClose}
+                className="rounded-lg border border-surface-border px-3.5 py-2 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-lg bg-vault px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+              >
+                {loading ? 'Destrancando...' : 'Destrancar'}
+              </button>
+            </div>
           </div>
         </form>
       </div>

@@ -31,6 +31,7 @@ export type NavFilter =
   | { kind: 'recent' }
   | { kind: 'favorites' }
   | { kind: 'conflicts' }
+  | { kind: 'trash' }
   | { kind: 'format'; format: DocFormat }
   | { kind: 'folder'; folderId: string };
 
@@ -76,7 +77,10 @@ export function Sidebar({
   const [themeOpen, setThemeOpen] = useState(false);
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
 
-  const publicDocs = documents.filter((d) => d.zone === 'public');
+  const publicDocs = documents.filter((d) => d.zone === 'public' && !d.deletedAt);
+  const trashedCount = documents.filter(
+    (d) => d.deletedAt && (d.zone === 'public' || vaultUnlocked),
+  ).length;
   const publicFolders = folders.filter((f) => f.zone === 'public');
   const vaultFolders = folders.filter((f) => f.zone === 'vault');
   const conflictCount = publicDocs.filter((d) => d.conflict).length;
@@ -103,7 +107,7 @@ export function Sidebar({
   };
 
   const renderFolderRow = (folder: FolderItem, isVault: boolean) => {
-    const count = documents.filter((d) => d.folder === folder.id).length;
+    const count = documents.filter((d) => d.folder === folder.id && !d.deletedAt).length;
     if (editingId === folder.id) {
       return (
         <div key={folder.id} className="flex items-center gap-1 px-1 py-0.5">
@@ -168,7 +172,7 @@ export function Sidebar({
           </span>
           <span className="text-[11px] text-ink-muted group-hover:hidden">{count}</span>
         </button>
-        <div className="hidden shrink-0 items-center group-hover:flex">
+        <div className="hidden shrink-0 items-center group-hover:flex group-focus-within:flex">
           <button
             onClick={() => {
               setEditingId(folder.id);
@@ -277,6 +281,16 @@ export function Sidebar({
               <span className="text-[11px] font-medium text-warn">{conflictCount}</span>
             </button>
           )}
+          <button
+            className={navBtn(isSelected({ kind: 'trash' }))}
+            onClick={() => onSelectFilter({ kind: 'trash' })}
+          >
+            <span className="flex items-center gap-2">
+              <Trash2 className="h-3.5 w-3.5" />
+              Lixeira
+            </span>
+            {trashedCount > 0 && <span className="text-[11px] text-ink-muted">{trashedCount}</span>}
+          </button>
         </section>
 
         {/* Pastas */}
