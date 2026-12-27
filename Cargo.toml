@@ -8,6 +8,7 @@ members = [
     "crates/sync-engine",
     "crates/epub-sanitize",
     "crates/extractors",
+    "src-tauri",
 ]
 
 [workspace.package]

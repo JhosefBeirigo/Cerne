@@ -9,6 +9,9 @@ use std::path::Path;
 use core_domain::validate_logical_path;
 use rusqlite::{Connection, DatabaseName, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
+pub mod library;
+pub use library::{FileRecord, FolderRecord, NewLocalFile};
+
 /// Versão atual do schema (`PRAGMA user_version`).
 pub const SCHEMA_VERSION: u32 = 1;
 
