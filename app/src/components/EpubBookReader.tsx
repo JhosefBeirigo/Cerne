@@ -11,6 +11,7 @@ export interface EpubBookHandle {
 export interface EpubBookReaderProps {
   data: ArrayBuffer;
   initialCfi?: string | null;
+  layoutMode?: 'paged' | 'scroll';
   bgColor: string;
   textColor: string;
   fontFamily: string;
@@ -30,6 +31,18 @@ interface EpubChapter {
   index: number;
   path: string;
   label: string;
+}
+
+interface LoadedChapter {
+  chapter: EpubChapter;
+  title: string;
+  html: string;
+}
+
+interface ZipIndex {
+  files: Record<string, ZipEntry>;
+  byLower: Map<string, ZipEntry>;
+  byTail: Map<string, ZipEntry>;
 }
 
 function parseXmlAttributes(tag: string): Record<string, string> {
@@ -62,11 +75,19 @@ function resolveRelativePath(baseFilePath: string, href: string): string {
   return baseParts.join('/');
 }
 
-function detectImageMime(bytes: Uint8Array): 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif' | null {
+function detectImageMime(
+  bytes: Uint8Array,
+): 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif' | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'image/jpeg';
   }
-  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
     return 'image/png';
   }
   if (
@@ -110,14 +131,26 @@ function humanChapterLabel(path: string, idx: number): string {
   return clean ? `${idx + 1}. ${clean}` : `Capítulo ${idx + 1}`;
 }
 
+function lookupEntry(idx: ZipIndex | null, targetPath: string): ZipEntry | null {
+  if (!idx) return null;
+  const clean = targetPath.replace(/^\/+/, '');
+  const direct = idx.files[clean] ?? idx.byLower.get(clean.toLowerCase());
+  if (direct && !direct.dir) return direct;
+  const tail = clean.split('/').pop()?.toLowerCase();
+  if (!tail) return null;
+  return idx.byTail.get(tail) ?? null;
+}
+
 /**
- * Leitor EPUB leve e rápido baseado em `JSZip` + `DOMPurify` (sem `epubjs`, sem `<iframe>` e sem leaks `blob:`).
- * Abre em poucos milissegundos e aplica temas/fontes do Cerne nativamente.
+ * Leitor EPUB ultraleve (`JSZip` + `DOMPurify`):
+ * - Suporta modo **Capítulo / Página** (`paged`) e modo **Rolagem contínua** (`scroll`).
+ * - Indexa o ZIP em O(1) uma única vez por arquivo (evita travamentos ao trocar de capítulo).
  */
 const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function EpubBookReader(
   {
     data,
     initialCfi,
+    layoutMode = 'scroll',
     bgColor,
     textColor,
     fontFamily,
@@ -129,131 +162,132 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   },
   ref,
 ) {
-  const zipRef = useRef<{
-    files: Record<string, ZipEntry>;
-    byLower: Map<string, ZipEntry>;
-  } | null>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
+  const zipRef = useRef<ZipIndex | null>(null);
+  const initialCfiRef = useRef(initialCfi);
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
+  const renderTokenRef = useRef(0);
+  const loadingNextRef = useRef(false);
+  const chapterCacheRef = useRef<Map<number, LoadedChapter>>(new Map());
+  const contentRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   const [chapters, setChapters] = useState<EpubChapter[]>([]);
   const [chapterIndex, setChapterIndex] = useState(0);
-  const [chapterHtml, setChapterHtml] = useState('');
-  const [chapterTitle, setChapterTitle] = useState('');
+  const [renderedChapters, setRenderedChapters] = useState<LoadedChapter[]>([]);
   const [tocOpen, setTocOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingChapter, setLoadingChapter] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const findEntry = useCallback((targetPath: string): ZipEntry | null => {
-    const z = zipRef.current;
-    if (!z) return null;
-    const clean = targetPath.replace(/^\/+/, '');
-    const direct = z.files[clean] ?? z.byLower.get(clean.toLowerCase());
-    if (direct && !direct.dir) return direct;
-    const tail = clean.split('/').pop()?.toLowerCase();
-    if (!tail) return null;
-    for (const [k, entry] of Object.entries(z.files)) {
-      if (entry.dir) continue;
-      const lower = k.toLowerCase();
-      if (lower === tail || lower.endsWith(`/${tail}`)) return entry;
+  const parseChapter = useCallback(async (chap: EpubChapter): Promise<LoadedChapter> => {
+    const cached = chapterCacheRef.current.get(chap.index);
+    if (cached) return cached;
+
+    const entry = lookupEntry(zipRef.current, chap.path);
+    if (!entry) {
+      return {
+        chapter: chap,
+        title: chap.label,
+        html: '<p>Não foi possível carregar este capítulo.</p>',
+      };
     }
-    return null;
+
+    const rawHtml = (await entry.async('string')) as string;
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(rawHtml, 'text/html');
+    const titleFromDom = parsed.querySelector('h1, h2, title')?.textContent?.trim() ?? '';
+    const body = parsed.body;
+    if (!body) {
+      const empty = { chapter: chap, title: titleFromDom.slice(0, 120) || chap.label, html: '' };
+      chapterCacheRef.current.set(chap.index, empty);
+      return empty;
+    }
+
+    const imgs = Array.from(body.querySelectorAll('img'));
+    for (const img of imgs.slice(0, 16)) {
+      const src = (img.getAttribute('src') ?? '').trim();
+      if (!src || src.startsWith('data:')) continue;
+      if (/^(https?|javascript|vbscript|file):/i.test(src)) {
+        img.remove();
+        continue;
+      }
+      const imgPath = resolveRelativePath(chap.path, src);
+      const imgEntry = lookupEntry(zipRef.current, imgPath);
+      if (!imgEntry) {
+        img.remove();
+        continue;
+      }
+      try {
+        const bytes = (await imgEntry.async('uint8array')) as Uint8Array;
+        if (bytes.byteLength === 0 || bytes.byteLength > 2 * 1024 * 1024) {
+          img.remove();
+          continue;
+        }
+        const mime = detectImageMime(bytes);
+        if (!mime) {
+          img.remove();
+          continue;
+        }
+        img.setAttribute('src', `data:${mime};base64,${bytesToBase64(bytes)}`);
+        img.removeAttribute('srcset');
+      } catch {
+        img.remove();
+      }
+    }
+
+    const cleanHtml = DOMPurify.sanitize(body.innerHTML, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: [
+        'script',
+        'style',
+        'iframe',
+        'object',
+        'embed',
+        'applet',
+        'form',
+        'input',
+        'textarea',
+        'button',
+        'select',
+        'meta',
+        'link',
+        'base',
+        'svg',
+        'math',
+      ],
+      FORBID_ATTR: ['style', 'srcset', 'formaction', 'xlink:href'],
+      ALLOW_UNKNOWN_PROTOCOLS: false,
+    });
+
+    const result: LoadedChapter = {
+      chapter: chap,
+      title: titleFromDom.slice(0, 120) || chap.label,
+      html: cleanHtml,
+    };
+    chapterCacheRef.current.set(chap.index, result);
+    if (chapterCacheRef.current.size > 20) {
+      const oldest = chapterCacheRef.current.keys().next().value;
+      if (oldest !== undefined) chapterCacheRef.current.delete(oldest);
+    }
+    return result;
   }, []);
 
-  const renderChapter = useCallback(
-    async (chap: EpubChapter, total: number) => {
-      const entry = findEntry(chap.path);
-      if (!entry) {
-        setChapterHtml('<p>Não foi possível carregar este capítulo.</p>');
-        return;
-      }
-      const rawHtml = (await entry.async('string')) as string;
-      const parser = new DOMParser();
-      const parsed = parser.parseFromString(rawHtml, 'text/html');
-      const titleFromDom =
-        parsed.querySelector('h1, h2, title')?.textContent?.trim() ?? '';
-      setChapterTitle(titleFromDom.slice(0, 120) || chap.label);
+  const reportProgress = useCallback((idx: number, total: number) => {
+    const pct = Math.round(((idx + 1) / Math.max(1, total)) * 100);
+    onProgressRef.current(pct, idx + 1, Math.max(1, total), `chap:${idx}`);
+  }, []);
 
-      // Remove scripts, estilos e elementos perigosos antes da sanitização.
-      const body = parsed.body;
-      if (!body) {
-        setChapterHtml('');
-        return;
-      }
-
-      // Converte imagens locais relativas para `data:` URI seguro (magic-byte check).
-      const imgs = Array.from(body.querySelectorAll('img'));
-      for (const img of imgs.slice(0, 24)) {
-        const src = (img.getAttribute('src') ?? '').trim();
-        if (!src || src.startsWith('data:')) continue;
-        if (/^(https?|javascript|vbscript|file):/i.test(src)) {
-          img.remove();
-          continue;
-        }
-        const imgPath = resolveRelativePath(chap.path, src);
-        const imgEntry = findEntry(imgPath);
-        if (!imgEntry) {
-          img.remove();
-          continue;
-        }
-        try {
-          const bytes = (await imgEntry.async('uint8array')) as Uint8Array;
-          if (bytes.byteLength === 0 || bytes.byteLength > 3 * 1024 * 1024) {
-            img.remove();
-            continue;
-          }
-          const mime = detectImageMime(bytes);
-          if (!mime) {
-            img.remove();
-            continue;
-          }
-          img.setAttribute('src', `data:${mime};base64,${bytesToBase64(bytes)}`);
-          img.removeAttribute('srcset');
-        } catch {
-          img.remove();
-        }
-      }
-
-      const cleanHtml = DOMPurify.sanitize(body.innerHTML, {
-        USE_PROFILES: { html: true },
-        FORBID_TAGS: [
-          'script',
-          'style',
-          'iframe',
-          'object',
-          'embed',
-          'applet',
-          'form',
-          'input',
-          'textarea',
-          'button',
-          'select',
-          'meta',
-          'link',
-          'base',
-          'svg',
-          'math',
-        ],
-        FORBID_ATTR: ['style', 'srcset', 'formaction', 'xlink:href'],
-        ALLOW_UNKNOWN_PROTOCOLS: false,
-      });
-
-      setChapterHtml(cleanHtml);
-      const pct = Math.round(((chap.index + 1) / Math.max(1, total)) * 100);
-      onProgressRef.current(pct, chap.index + 1, Math.max(1, total), `chap:${chap.index}`);
-      contentRef.current?.closest('.overflow-y-auto')?.scrollTo({ top: 0, behavior: 'auto' });
-    },
-    [findEntry],
-  );
-
-  // Carrega o ZIP e extrai a ordem de capítulos (spine) do OPF.
+  // Carrega e indexa o ZIP exatamente UMA vez por `data`.
   useEffect(() => {
     let cancelled = false;
+    renderTokenRef.current += 1;
+    const myToken = renderTokenRef.current;
+    chapterCacheRef.current.clear();
     setLoading(true);
     setError(null);
     setChapters([]);
-    setChapterHtml('');
+    setRenderedChapters([]);
     setTocOpen(false);
 
     void (async () => {
@@ -262,14 +296,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         const JSZip =
           (JSZipModule as unknown as { default?: typeof JSZipModule }).default ?? JSZipModule;
         const loaded = await JSZip.loadAsync(data.slice(0));
-        if (cancelled) return;
+        if (cancelled || renderTokenRef.current !== myToken) return;
 
         const files = loaded.files as unknown as Record<string, ZipEntry>;
         const byLower = new Map<string, ZipEntry>();
+        const byTail = new Map<string, ZipEntry>();
         for (const [k, v] of Object.entries(files)) {
-          if (!v.dir) byLower.set(k.toLowerCase(), v);
+          if (v.dir) continue;
+          const lower = k.toLowerCase();
+          byLower.set(lower, v);
+          const tail = lower.split('/').pop();
+          if (tail && !byTail.has(tail)) byTail.set(tail, v);
         }
-        zipRef.current = { files, byLower };
+        zipRef.current = { files, byLower, byTail };
 
         // 1) Localiza OPF
         let opfPath: string | null = null;
@@ -287,7 +326,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
         const chapList: EpubChapter[] = [];
         if (opfPath) {
-          const opfEntry = findEntry(opfPath);
+          const opfEntry = lookupEntry(zipRef.current, opfPath);
           if (opfEntry) {
             const opfText = (await opfEntry.async('string')) as string;
             const manifest = new Map<string, string>();
@@ -317,7 +356,6 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           }
         }
 
-        // Fallback: se o spine estava vazio, lista XHTML/HTML em ordem alfabética.
         if (chapList.length === 0) {
           const htmlPaths = Object.keys(files)
             .filter((k) => !files[k].dir && /\.(xhtml|html|htm)$/i.test(k))
@@ -335,13 +373,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           return;
         }
 
-        const startIdx = Math.min(chapList.length - 1, parseInitialChapter(initialCfi));
-        if (!cancelled) {
-          setChapters(chapList);
-          setChapterIndex(startIdx);
-          await renderChapter(chapList[startIdx], chapList.length);
-          if (!cancelled) setLoading(false);
-        }
+        const startIdx = Math.min(chapList.length - 1, parseInitialChapter(initialCfiRef.current));
+        const firstLoaded = await parseChapter(chapList[startIdx]);
+        if (cancelled || renderTokenRef.current !== myToken) return;
+
+        setChapters(chapList);
+        setChapterIndex(startIdx);
+        setRenderedChapters([firstLoaded]);
+        reportProgress(startIdx, chapList.length);
+        setLoading(false);
       } catch (err) {
         console.warn('[cerne] erro ao abrir EPUB:', err);
         if (!cancelled) {
@@ -353,20 +393,86 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
     return () => {
       cancelled = true;
+      renderTokenRef.current += 1;
       zipRef.current = null;
     };
-  }, [data, findEntry, initialCfi, renderChapter]);
+  }, [data, parseChapter, reportProgress]);
 
   const goToChapter = useCallback(
     (idx: number) => {
       if (chapters.length === 0) return;
       const clamped = Math.max(0, Math.min(chapters.length - 1, idx));
-      setChapterIndex(clamped);
+      renderTokenRef.current += 1;
+      const myToken = renderTokenRef.current;
+
       setTocOpen(false);
-      void renderChapter(chapters[clamped], chapters.length);
+      setChapterIndex(clamped);
+      setLoadingChapter(true);
+
+      // Cede um frame antes de decodificar/sanitizar para nunca travar o clique.
+      window.setTimeout(() => {
+        void parseChapter(chapters[clamped])
+          .then((loaded) => {
+            if (renderTokenRef.current !== myToken) return;
+            setRenderedChapters([loaded]);
+            setLoadingChapter(false);
+            reportProgress(clamped, chapters.length);
+            contentRef.current?.closest('.overflow-y-auto')?.scrollTo({ top: 0, behavior: 'auto' });
+          })
+          .catch(() => {
+            if (renderTokenRef.current === myToken) setLoadingChapter(false);
+          });
+      }, 0);
     },
-    [chapters, renderChapter],
+    [chapters, parseChapter, reportProgress],
   );
+
+  // Modo rolagem contínua: carrega automaticamente o próximo capítulo ao se aproximar do fim.
+  const appendNextChapter = useCallback(() => {
+    if (layoutMode !== 'scroll' || loadingNextRef.current || chapters.length === 0) return;
+    const lastIdx = renderedChapters[renderedChapters.length - 1]?.chapter.index ?? chapterIndex;
+    const nextIdx = lastIdx + 1;
+    if (nextIdx >= chapters.length) return;
+
+    loadingNextRef.current = true;
+    const myToken = renderTokenRef.current;
+    void parseChapter(chapters[nextIdx])
+      .then((loaded) => {
+        if (renderTokenRef.current !== myToken) return;
+        setRenderedChapters((prev) =>
+          prev.some((p) => p.chapter.index === nextIdx) ? prev : [...prev, loaded],
+        );
+        setChapterIndex(nextIdx);
+        reportProgress(nextIdx, chapters.length);
+      })
+      .finally(() => {
+        loadingNextRef.current = false;
+      });
+  }, [layoutMode, chapters, renderedChapters, chapterIndex, parseChapter, reportProgress]);
+
+  useEffect(() => {
+    if (layoutMode !== 'scroll' || loading) return;
+    const sentinel = sentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          appendNextChapter();
+        }
+      },
+      { rootMargin: '500px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [layoutMode, loading, appendNextChapter]);
+
+  // Ao alternar de rolagem -> páginas, mantém apenas o capítulo atual visível.
+  useEffect(() => {
+    if (layoutMode === 'paged' && renderedChapters.length > 1) {
+      const current = renderedChapters.find((r) => r.chapter.index === chapterIndex) ?? renderedChapters[0];
+      if (current) setRenderedChapters([current]);
+    }
+  }, [layoutMode, renderedChapters, chapterIndex]);
 
   useImperativeHandle(
     ref,
@@ -375,7 +481,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       next: () => goToChapter(chapterIndex + 1),
       goToPercent: (percent: number) => {
         if (chapters.length === 0) return;
-        const target = Math.round((Math.min(100, Math.max(0, percent)) / 100) * (chapters.length - 1));
+        const target = Math.round(
+          (Math.min(100, Math.max(0, percent)) / 100) * (chapters.length - 1),
+        );
         goToChapter(target);
       },
     }),
@@ -394,20 +502,27 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     return <div className="py-20 text-center text-xs opacity-65">Abrindo EPUB...</div>;
   }
 
+  const lastLoadedIndex =
+    renderedChapters[renderedChapters.length - 1]?.chapter.index ?? chapterIndex;
+  const hasMore = lastLoadedIndex < chapters.length - 1;
+  const activeTitle =
+    renderedChapters.find((r) => r.chapter.index === chapterIndex)?.title ??
+    `Capítulo ${chapterIndex + 1}`;
+
   return (
     <div ref={contentRef} className="mx-auto w-full" style={{ maxWidth }}>
       {/* Barra compacta do capítulo + sumário */}
-      <div className="mb-6 flex items-center justify-between gap-2 border-b border-current/10 pb-2 text-xs opacity-75">
+      <div className="mb-6 flex items-center justify-between gap-2 border-b border-current/10 pb-2 text-xs opacity-80">
         <button
           onClick={(e) => {
             e.stopPropagation();
             setTocOpen((o) => !o);
           }}
-          className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 transition hover:opacity-100"
+          className="flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 transition hover:bg-current/10"
           title="Abrir lista de capítulos"
         >
           <List className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{chapterTitle || `Capítulo ${chapterIndex + 1}`}</span>
+          <span className="truncate">{activeTitle}</span>
         </button>
         <span className="shrink-0 tabular-nums text-[11px]">
           {chapterIndex + 1} / {chapters.length}
@@ -417,15 +532,21 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       {tocOpen && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="mb-6 max-h-64 overflow-y-auto rounded-xl border border-current/15 p-2 text-xs"
+          className="mb-6 max-h-64 overflow-y-auto rounded-xl border border-current/15 p-2 text-xs shadow-lg"
           style={{ backgroundColor: bgColor }}
         >
           {chapters.map((c) => (
             <button
               key={c.index}
-              onClick={() => goToChapter(c.index)}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                goToChapter(c.index);
+              }}
               className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left transition ${
-                c.index === chapterIndex ? 'bg-current/10 font-semibold' : 'opacity-75 hover:opacity-100'
+                c.index === chapterIndex
+                  ? 'bg-current/10 font-semibold'
+                  : 'opacity-75 hover:bg-current/5 hover:opacity-100'
               }`}
             >
               {c.label}
@@ -434,44 +555,81 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         </div>
       )}
 
-      {/* Conteúdo sanitizado do capítulo */}
-      <article
-        onClick={onToggleChrome}
-        className="cerne-epub-body select-text space-y-4 break-words [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-current/30 [&_blockquote]:pl-4 [&_blockquote]:italic [&_h1]:mb-4 [&_h1]:text-2xl [&_h1]:font-bold [&_h2]:mb-3 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:mx-auto [&_img]:my-4 [&_img]:max-h-[70vh] [&_img]:max-w-full [&_img]:rounded [&_p]:mb-3 [&_p]:text-justify"
-        style={{
-          color: textColor,
-          fontFamily,
-          fontSize,
-          lineHeight,
-        }}
-        dangerouslySetInnerHTML={{ __html: chapterHtml }}
-      />
+      {loadingChapter ? (
+        <div className="py-16 text-center text-xs opacity-60">Carregando capítulo...</div>
+      ) : (
+        <div className="space-y-12">
+          {renderedChapters.map((item, pos) => (
+            <section key={item.chapter.index}>
+              {pos > 0 && (
+                <div className="mb-6 flex items-center gap-3 text-[11px] uppercase tracking-wider opacity-45">
+                  <div className="h-px flex-1 bg-current/20" />
+                  <span className="truncate">{item.title}</span>
+                  <div className="h-px flex-1 bg-current/20" />
+                </div>
+              )}
+              <article
+                onClick={onToggleChrome}
+                className="cerne-epub-body select-text space-y-4 break-words [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-current/30 [&_blockquote]:pl-4 [&_blockquote]:italic [&_h1]:mb-4 [&_h1]:text-2xl [&_h1]:font-bold [&_h2]:mb-3 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:mx-auto [&_img]:my-4 [&_img]:max-h-[70vh] [&_img]:max-w-full [&_img]:rounded [&_p]:mb-3 [&_p]:text-justify"
+                style={{
+                  color: textColor,
+                  fontFamily,
+                  fontSize,
+                  lineHeight,
+                }}
+                dangerouslySetInnerHTML={{ __html: item.html }}
+              />
+            </section>
+          ))}
+        </div>
+      )}
 
-      {/* Navegação rápida ao final do capítulo */}
-      <div className="mt-10 flex items-center justify-between border-t border-current/10 pt-4 text-xs">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            goToChapter(chapterIndex - 1);
-          }}
-          disabled={chapterIndex <= 0}
-          className="flex items-center gap-1 rounded-lg border border-current/20 px-3 py-1.5 transition hover:bg-current/10 disabled:opacity-30"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-          Capítulo anterior
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            goToChapter(chapterIndex + 1);
-          }}
-          disabled={chapterIndex >= chapters.length - 1}
-          className="flex items-center gap-1 rounded-lg border border-current/20 px-3 py-1.5 transition hover:bg-current/10 disabled:opacity-30"
-        >
-          Próximo capítulo
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      {layoutMode === 'scroll' ? (
+        <div className="mt-10 text-center text-xs">
+          <div ref={sentinelRef} className="h-4 w-full" />
+          {hasMore ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                appendNextChapter();
+              }}
+              className="rounded-lg border border-current/20 px-4 py-1.5 opacity-75 transition hover:bg-current/10 hover:opacity-100"
+            >
+              Carregar próximo capítulo ({lastLoadedIndex + 2}/{chapters.length})
+            </button>
+          ) : (
+            <div className="py-4 opacity-45">Fim do livro</div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-10 flex items-center justify-between border-t border-current/10 pt-4 text-xs">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              goToChapter(chapterIndex - 1);
+            }}
+            disabled={chapterIndex <= 0}
+            className="flex items-center gap-1 rounded-lg border border-current/20 px-3 py-1.5 transition hover:bg-current/10 disabled:opacity-30"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            Capítulo anterior
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              goToChapter(chapterIndex + 1);
+            }}
+            disabled={chapterIndex >= chapters.length - 1}
+            className="flex items-center gap-1 rounded-lg border border-current/20 px-3 py-1.5 transition hover:bg-current/10 disabled:opacity-30"
+          >
+            Próximo capítulo
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 });

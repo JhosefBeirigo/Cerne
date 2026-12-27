@@ -1,10 +1,12 @@
 import {
   ArrowLeft,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Edit3,
   Eye,
   Lock,
+  ScrollText,
   Settings2,
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -25,6 +27,7 @@ interface ReaderPrefs {
   maxWidth: number;
   lineHeight: number;
   marginX: number;
+  layoutMode: 'paged' | 'scroll';
 }
 
 const DEFAULT_PREFS: ReaderPrefs = {
@@ -34,6 +37,7 @@ const DEFAULT_PREFS: ReaderPrefs = {
   maxWidth: 700,
   lineHeight: 1.75,
   marginX: 32,
+  layoutMode: 'scroll',
 };
 
 const READER_THEME_STYLES: Record<
@@ -97,6 +101,7 @@ function parsePrefs(raw: string | null): ReaderPrefs {
           maxWidth: clamp(parsed.maxWidth, 520, 960, DEFAULT_PREFS.maxWidth),
           lineHeight: clamp(parsed.lineHeight, 1.4, 2.1, DEFAULT_PREFS.lineHeight),
           marginX: clamp(parsed.marginX, 16, 80, DEFAULT_PREFS.marginX),
+          layoutMode: parsed.layoutMode === 'paged' ? 'paged' : 'scroll',
         };
       }
     }
@@ -509,6 +514,35 @@ export function ReaderView({
               </button>
             </>
           )}
+          {!isEditable && (
+            <button
+              onClick={() =>
+                setPrefs((p) => ({
+                  ...p,
+                  layoutMode: p.layoutMode === 'scroll' ? 'paged' : 'scroll',
+                }))
+              }
+              className="mr-1 flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-80"
+              style={{ borderColor: t.border }}
+              title={
+                prefs.layoutMode === 'scroll'
+                  ? 'Mudar para leitura por páginas/capítulos'
+                  : 'Mudar para leitura em rolagem contínua'
+              }
+            >
+              {prefs.layoutMode === 'scroll' ? (
+                <>
+                  <ScrollText className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Rolagem</span>
+                </>
+              ) : (
+                <>
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Páginas</span>
+                </>
+              )}
+            </button>
+          )}
           <div
             className="mr-1 flex items-center overflow-hidden rounded-lg border"
             style={{ borderColor: t.border }}
@@ -713,7 +747,9 @@ export function ReaderView({
                 currentPage={currentPage}
                 maxWidth={prefs.maxWidth}
                 theme={prefs.theme}
+                layoutMode={prefs.layoutMode}
                 onLoadedPages={handleLoadedPdfPages}
+                onVisiblePageChange={(p) => setCurrentPage(p)}
               />
             </Suspense>
           ) : document.format === 'EPUB' && binaryData && cfiLoaded ? (
@@ -724,6 +760,7 @@ export function ReaderView({
                 ref={epubRef}
                 data={binaryData}
                 initialCfi={initialCfi}
+                layoutMode={prefs.layoutMode}
                 bgColor={t.bg}
                 textColor={t.text}
                 fontFamily={getReaderFontCss(prefs.fontFamily)}

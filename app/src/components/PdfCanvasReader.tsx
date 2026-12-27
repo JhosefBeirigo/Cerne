@@ -20,7 +20,9 @@ interface PdfCanvasReaderProps {
   currentPage: number;
   maxWidth: number;
   theme: ReaderTheme;
+  layoutMode?: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
+  onVisiblePageChange?: (page: number) => void;
 }
 
 function toPngBlob(raw: ArrayBuffer | Uint8Array | number[]): Blob {
@@ -47,7 +49,9 @@ export default function PdfCanvasReader({
   currentPage: page,
   maxWidth,
   theme,
+  layoutMode = 'paged',
   onLoadedPages,
+  onVisiblePageChange,
 }: PdfCanvasReaderProps) {
   const useNative = Boolean(isTauriRuntime() && fileId && zone === 'public');
   const [nativeFailed, setNativeFailed] = useState(false);
@@ -59,7 +63,9 @@ export default function PdfCanvasReader({
         page={page}
         maxWidth={maxWidth}
         theme={theme}
+        layoutMode={layoutMode}
         onLoadedPages={onLoadedPages}
+        onVisiblePageChange={onVisiblePageChange}
         onFallback={() => setNativeFailed(true)}
       />
     );
@@ -87,14 +93,18 @@ function NativeMuPdfReader({
   page,
   maxWidth,
   theme,
+  layoutMode,
   onLoadedPages,
+  onVisiblePageChange,
   onFallback,
 }: {
   fileId: string;
   page: number;
   maxWidth: number;
   theme: ReaderTheme;
+  layoutMode: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
+  onVisiblePageChange?: (page: number) => void;
   onFallback: () => void;
 }) {
   const [imgUrl, setImgUrl] = useState<string | null>(null);
@@ -197,6 +207,24 @@ function NativeMuPdfReader({
           ? 'sepia(0.28) brightness(0.98)'
           : 'none';
 
+  if (layoutMode === 'scroll') {
+    const pages = Array.from({ length: Math.max(1, totalPages) }, (_, i) => i + 1);
+    return (
+      <div className="flex w-full flex-col items-center gap-6">
+        {pages.map((p) => (
+          <LazyNativePdfPage
+            key={p}
+            page={p}
+            maxWidth={maxWidth}
+            imgFilter={imgFilter}
+            fetchPage={fetchPage}
+            onVisible={onVisiblePageChange}
+          />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="flex w-full flex-col items-center">
       {loading && !imgUrl && (
@@ -213,6 +241,76 @@ function NativeMuPdfReader({
             opacity: loading ? 0.7 : 1,
           }}
         />
+      )}
+    </div>
+  );
+}
+
+function LazyNativePdfPage({
+  page,
+  maxWidth,
+  imgFilter,
+  fetchPage,
+  onVisible,
+}: {
+  page: number;
+  maxWidth: number;
+  imgFilter: string;
+  fetchPage: (p: number) => Promise<string>;
+  onVisible?: (p: number) => void;
+}) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    let cancelled = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          if (!url && !error) {
+            void fetchPage(page)
+              .then((u) => {
+                if (!cancelled) setUrl(u);
+              })
+              .catch(() => {
+                if (!cancelled) setError(true);
+              });
+          }
+          if (entry.intersectionRatio >= 0.35) {
+            onVisible?.(page);
+          }
+        }
+      },
+      { rootMargin: '450px', threshold: [0, 0.35] },
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [page, url, error, fetchPage, onVisible]);
+
+  return (
+    <div
+      ref={hostRef}
+      className="flex w-full items-center justify-center rounded-lg bg-black/5 shadow-lg"
+      style={{ maxWidth, minHeight: url ? undefined : Math.round(maxWidth * 1.38) }}
+    >
+      {url ? (
+        <img
+          src={url}
+          alt={`Página ${page}`}
+          className="h-auto w-full rounded-lg"
+          style={{ filter: imgFilter }}
+        />
+      ) : error ? (
+        <span className="py-12 text-xs opacity-60">Falha ao renderizar página {page}</span>
+      ) : (
+        <span className="py-12 text-xs opacity-50">Página {page}...</span>
       )}
     </div>
   );
