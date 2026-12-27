@@ -58,17 +58,26 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
 
   return (
     <div
-      className="cerne-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="cerne-pop flex h-[540px] max-h-[88vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-surface-border bg-surface-card shadow-2xl"
+        className="cerne-pop flex h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:h-[540px] sm:max-h-[88vh] sm:flex-row sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Navegação lateral */}
-        <nav className="flex w-44 shrink-0 flex-col border-r border-surface-border bg-surface-panel p-3">
-          <div className="px-2 pb-3 text-xs font-semibold text-ink-primary">Ajuda</div>
-          <div className="space-y-0.5">
+        {/* Navegação responsiva: horizontal no mobile, lateral no desktop */}
+        <nav className="flex shrink-0 flex-col border-b border-surface-border bg-surface-panel sm:w-44 sm:border-b-0 sm:border-r sm:p-3">
+          <div className="flex items-center justify-between px-4 pb-2 pt-3 sm:px-2 sm:pb-3 sm:pt-0">
+            <div className="text-xs font-semibold text-ink-primary">Ajuda</div>
+            <button
+              onClick={onClose}
+              className="rounded-md p-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary sm:hidden"
+              aria-label="Fechar ajuda"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="flex gap-1 overflow-x-auto px-3 pb-2.5 sm:flex-col sm:gap-0.5 sm:overflow-visible sm:px-0 sm:pb-0">
             {tabs.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -76,7 +85,7 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                 <button
                   key={item.id}
                   onClick={() => setTab(item.id)}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                  className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-left text-xs transition sm:w-full sm:gap-2 ${
                     active
                       ? 'bg-accent-soft font-medium text-accent'
                       : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
@@ -91,8 +100,8 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
         </nav>
 
         {/* Conteúdo */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-surface-border px-5 py-3.5">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="hidden items-center justify-between border-b border-surface-border px-5 py-3.5 sm:flex">
             <h2 className="text-sm font-semibold text-ink-primary">
               {tabs.find((t) => t.id === tab)?.label}
             </h2>
@@ -327,10 +336,10 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                       </li>
                       <li>
                         Autorize o acesso. O Cerne salvará o token no chaveiro nativo (
-                        <strong>KWallet / Secret Service</strong> no Linux ou{' '}
-                        <strong>Android Keystore</strong> no celular) e criará automaticamente a
-                        pasta <code>Cerne/</code> com <code>public/</code>, <code>.meta/</code> e{' '}
-                        <code>vault/</code>.
+                        <strong>KWallet / Secret Service</strong> no Linux; ponte{' '}
+                        <strong>Android Keystore</strong> planejada para o celular) e criará
+                        automaticamente a pasta <code>Cerne/</code> com <code>public/</code>,{' '}
+                        <code>.meta/</code> e <code>vault/</code>.
                       </li>
                     </ol>
                   </div>

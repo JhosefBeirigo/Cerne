@@ -109,8 +109,17 @@ export function SanitizeLibraryModal({
 
   useEffect(() => {
     if (!open) return;
-    setSelectedIds(new Set(renameSuggestions.map((s) => s.id)));
-  }, [open, renameSuggestions.length]);
+    setSelectedIds((prev) => {
+      if (prev.size === 0) {
+        return new Set(renameSuggestions.map((s) => s.id));
+      }
+      const next = new Set(prev);
+      for (const s of renameSuggestions) {
+        if (!next.has(s.id)) next.add(s.id);
+      }
+      return next;
+    });
+  }, [open, renameSuggestions.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open) return null;
 
@@ -256,6 +265,14 @@ export function SanitizeLibraryModal({
     const fileIds = dupGroups?.flatMap((g) => g.duplicates.map((d) => d.id)) ?? [];
     if (fileIds.length === 0) {
       setDupMsg('Nenhum duplicado para remover.');
+      return;
+    }
+    if (
+      permanent &&
+      !window.confirm(
+        `Excluir permanentemente ${fileIds.length} cópia(s) duplicada(s)? A cópia original de cada grupo será mantida.`,
+      )
+    ) {
       return;
     }
     setDupBusy(true);

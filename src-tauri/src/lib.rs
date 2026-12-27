@@ -1171,25 +1171,41 @@ fn restore_document(state: State<'_, AppState>, file_id: String) -> Result<bool,
 #[tauri::command]
 fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), String> {
     let target_file = safe_local_file_path(&state.data_dir, &file_id)?;
-    let purged = {
+    let (found, remove_local) = {
         let mut db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        let ok = db
-            .purge_file(&file_id)
-            .map_err(|_| "não foi possível excluir o documento".to_string())?;
-        if ok {
-            let _ = db.enqueue_outbox_file("TRASH", &file_id, None, now_ms());
+        let has_remote = db
+            .get_file_sync_info(&file_id)
+            .ok()
+            .flatten()
+            .and_then(|info| info.drive_file_id)
+            .is_some();
+        if has_remote {
+            // Mantém a linha em soft-delete para que a FK de `outbox` preserve a operação TRASH até sincronizar.
+            let trashed = db
+                .soft_delete_file(&file_id, now_ms())
+                .map_err(|_| "não foi possível excluir o documento".to_string())?;
+            if trashed {
+                let _ = db.enqueue_outbox_file("TRASH", &file_id, None, now_ms());
+            }
+            (trashed, true)
+        } else {
+            let ok = db
+                .purge_file(&file_id)
+                .map_err(|_| "não foi possível excluir o documento".to_string())?;
+            (ok, ok)
         }
-        ok
     };
-    if !purged {
+    if !found {
         return Err("documento não encontrado".to_string());
     }
-    let _ = fs::remove_file(&target_file);
-    if let Ok(cover_path) = safe_cover_file_path(&state.data_dir, &file_id) {
-        let _ = fs::remove_file(&cover_path);
+    if remove_local {
+        let _ = fs::remove_file(&target_file);
+        if let Ok(cover_path) = safe_cover_file_path(&state.data_dir, &file_id) {
+            let _ = fs::remove_file(&cover_path);
+        }
     }
     Ok(())
 }
@@ -1296,10 +1312,26 @@ fn remove_duplicates(
             };
             if permanent {
                 let target_file = safe_local_file_path(&state.data_dir, id)?;
-                let purged = db
-                    .purge_file(id)
-                    .map_err(|_| "não foi possível excluir duplicado".to_string())?;
-                if purged {
+                let has_remote = db
+                    .get_file_sync_info(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|info| info.drive_file_id)
+                    .is_some();
+                let removed = if has_remote {
+                    // Preserva a linha em soft-delete para que a FK de `outbox` propague TRASH ao Drive.
+                    let trashed = db
+                        .soft_delete_file(id, now)
+                        .map_err(|_| "não foi possível excluir duplicado".to_string())?;
+                    if trashed {
+                        let _ = db.enqueue_outbox_file("TRASH", id, None, now);
+                    }
+                    trashed
+                } else {
+                    db.purge_file(id)
+                        .map_err(|_| "não foi possível excluir duplicado".to_string())?
+                };
+                if removed {
                     let cover = safe_cover_file_path(&state.data_dir, id).ok();
                     files_to_unlink.push((target_file, cover));
                     removed_count += 1;
@@ -1566,13 +1598,19 @@ async fn import_folder_dialog(
 
             let mut ok = false;
             if !clean_name.is_empty() {
-                if let (Ok(bytes), Ok(id)) = (
-                    read_file_bounded(&src_path, MAX_IMPORT_BYTES),
-                    random_hex_id(16),
-                ) {
-                    let doc_id = format!("doc-{id}");
-                    let relative_path = format!("{}/{}", folder_for_task.logical_path, clean_name);
-                    if validate_logical_path(&relative_path).is_ok() {
+                let relative_path = format!("{}/{}", folder_for_task.logical_path, clean_name);
+                let already_exists = app_state
+                    .db
+                    .lock()
+                    .ok()
+                    .and_then(|db| db.has_active_path(&relative_path).ok())
+                    .unwrap_or(false);
+                if !already_exists && validate_logical_path(&relative_path).is_ok() {
+                    if let (Ok(bytes), Ok(id)) = (
+                        read_file_bounded(&src_path, MAX_IMPORT_BYTES),
+                        random_hex_id(16),
+                    ) {
+                        let doc_id = format!("doc-{id}");
                         if let Ok(target_file) = safe_local_file_path(&data_dir, &doc_id) {
                             if write_private_file_atomic(&target_file, &bytes).is_ok() {
                                 let size_bytes = i64::try_from(bytes.len()).unwrap_or(0);

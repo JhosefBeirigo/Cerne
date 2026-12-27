@@ -179,6 +179,11 @@ export default function SpreadsheetPreviewReader({
             Exibindo primeiras {MAX_PREVIEW_ROWS} linhas
           </span>
         )}
+        {summary.totalCols > MAX_PREVIEW_COLS && (
+          <span className="text-[11px] opacity-65">
+            Exibindo primeiras {MAX_PREVIEW_COLS} colunas
+          </span>
+        )}
       </div>
 
       {summary.totalRows === 0 ? (

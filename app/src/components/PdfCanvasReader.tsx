@@ -92,17 +92,16 @@ export default function PdfCanvasReader({
   }
 
   return (
-    <div style={rotateStyle} className="transition-transform duration-200">
-      <PdfJsFallbackReader
-        data={data}
-        page={page}
-        maxWidth={maxWidth}
-        theme={theme}
+    <PdfJsFallbackReader
+      data={data}
+      page={page}
+      maxWidth={maxWidth}
+      rotation={rotation}
+      theme={theme}
         layoutMode={layoutMode}
         onLoadedPages={onLoadedPages}
         onVisiblePageChange={onVisiblePageChange}
       />
-    </div>
   );
 }
 
@@ -418,6 +417,7 @@ function PdfJsFallbackReader({
   data,
   page,
   maxWidth,
+  rotation = 0,
   theme,
   layoutMode = 'paged',
   onLoadedPages,
@@ -426,12 +426,15 @@ function PdfJsFallbackReader({
   data: ArrayBuffer;
   page: number;
   maxWidth: number;
+  rotation?: number;
   theme: ReaderTheme;
   layoutMode?: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
   onVisiblePageChange?: (page: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const scrollRootRef = useRef<HTMLDivElement>(null);
+  const lastProgrammaticPageRef = useRef<number>(page);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rendering, setRendering] = useState(true);
@@ -489,7 +492,7 @@ function PdfJsFallbackReader({
       .getPage(clampedPage)
       .then((pdfPage) => {
         if (cancelled || !canvasRef.current) return;
-        const baseViewport = pdfPage.getViewport({ scale: 1 });
+        const baseViewport = pdfPage.getViewport({ scale: 1, rotation });
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const cssWidth = Math.max(240, Math.min(maxWidth, window.innerWidth - 32));
         let scale = (cssWidth / Math.max(1, baseViewport.width)) * dpr;
@@ -499,7 +502,7 @@ function PdfJsFallbackReader({
           scale *= Math.sqrt(MAX_CANVAS_PIXELS / targetPixels);
         }
 
-        const viewport = pdfPage.getViewport({ scale });
+        const viewport = pdfPage.getViewport({ scale, rotation });
         const canvas = canvasRef.current;
         canvas.width = Math.max(1, Math.floor(viewport.width));
         canvas.height = Math.max(1, Math.floor(viewport.height));
@@ -523,7 +526,16 @@ function PdfJsFallbackReader({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [pdfDoc, page, maxWidth]);
+  }, [pdfDoc, page, maxWidth, rotation, layoutMode]);
+
+  useEffect(() => {
+    if (layoutMode !== 'scroll' || !pdfDoc) return;
+    if (lastProgrammaticPageRef.current === page) return;
+    const target = scrollRootRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
+    if (!target) return;
+    lastProgrammaticPageRef.current = page;
+    target.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }, [layoutMode, page, pdfDoc]);
 
   if (error) {
     return (
@@ -542,18 +554,6 @@ function PdfJsFallbackReader({
           ? 'sepia(0.28) brightness(0.98)'
           : 'none';
 
-  const scrollRootRef = useRef<HTMLDivElement>(null);
-  const lastProgrammaticPageRef = useRef<number>(page);
-
-  useEffect(() => {
-    if (layoutMode !== 'scroll' || !pdfDoc) return;
-    if (lastProgrammaticPageRef.current === page) return;
-    const target = scrollRootRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${page}"]`);
-    if (!target) return;
-    lastProgrammaticPageRef.current = page;
-    target.scrollIntoView({ behavior: 'auto', block: 'start' });
-  }, [layoutMode, page, pdfDoc]);
-
   if (layoutMode === 'scroll' && pdfDoc) {
     const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
     return (
@@ -564,6 +564,7 @@ function PdfJsFallbackReader({
             pdfDoc={pdfDoc}
             page={p}
             maxWidth={maxWidth}
+            rotation={rotation}
             canvasFilter={canvasFilter}
             onVisible={(vp) => {
               lastProgrammaticPageRef.current = vp;
@@ -596,12 +597,14 @@ function LazyPdfJsPage({
   pdfDoc,
   page,
   maxWidth,
+  rotation = 0,
   canvasFilter,
   onVisible,
 }: {
   pdfDoc: PDFDocumentProxy;
   page: number;
   maxWidth: number;
+  rotation?: number;
   canvasFilter: string;
   onVisible?: (p: number) => void;
 }) {
@@ -652,7 +655,7 @@ function LazyPdfJsPage({
       .getPage(page)
       .then((pdfPage) => {
         if (cancelled || !canvasRef.current) return;
-        const baseViewport = pdfPage.getViewport({ scale: 1 });
+        const baseViewport = pdfPage.getViewport({ scale: 1, rotation });
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const cssWidth = Math.max(240, Math.min(maxWidth, window.innerWidth - 16));
         let scale = (cssWidth / Math.max(1, baseViewport.width)) * dpr;
@@ -660,7 +663,7 @@ function LazyPdfJsPage({
         if (targetPixels > MAX_CANVAS_PIXELS) {
           scale *= Math.sqrt(MAX_CANVAS_PIXELS / targetPixels);
         }
-        const viewport = pdfPage.getViewport({ scale });
+        const viewport = pdfPage.getViewport({ scale, rotation });
         const canvas = canvasRef.current;
         canvas.width = Math.max(1, Math.floor(viewport.width));
         canvas.height = Math.max(1, Math.floor(viewport.height));
@@ -679,7 +682,7 @@ function LazyPdfJsPage({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [visible, pdfDoc, page, maxWidth]);
+  }, [visible, pdfDoc, page, maxWidth, rotation]);
 
   return (
     <div

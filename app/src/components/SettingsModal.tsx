@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import cerneIcon from '../assets/cerne-icon.png';
+import pkg from '../../package.json';
+const APP_VERSION = `v${pkg.version}`;
 import {
   ALL_FORMATS,
   THEMES,
@@ -296,7 +298,7 @@ export function SettingsModal({
   };
 
   const handleCheckUpdates = async () => {
-    const CURRENT_VERSION = 'v1.1.0';
+    const CURRENT_VERSION = APP_VERSION;
     setUpdateBusy(true);
     setUpdateInfo(null);
     try {
@@ -712,7 +714,7 @@ export function SettingsModal({
                           <strong>WebDAV:</strong> funciona com <strong>Koofr (10 GB grátis)</strong>,{' '}
                           <strong>InfiniCLOUD (20 GB)</strong> e <strong>Nextcloud</strong> usando
                           apenas URL + Usuário + Senha de app. O transporte nativo WebDAV em Rust
-                          será ativado na próxima release (<code>v1.1.0</code>).
+                          está planejado para a próxima versão.
                         </>
                       )}
                       {settings.syncProvider === 'syncthing' && (
@@ -728,8 +730,8 @@ export function SettingsModal({
                           <strong>S3-compatível:</strong> ideal para{' '}
                           <strong>Cloudflare R2 (10 GB grátis)</strong> ou{' '}
                           <strong>Backblaze B2 (10 GB grátis)</strong> com Endpoint + Bucket +
-                          Access Key. O cliente nativo S3 em Rust será ativado na{' '}
-                          <code>v1.1.0</code>.
+                          Access Key. O cliente nativo S3 em Rust está planejado para a próxima
+                          versão.
                         </>
                       )}
                     </div>
@@ -1125,7 +1127,7 @@ export function SettingsModal({
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
                     <div className="text-ink-muted">Versão</div>
-                    <div className="mt-0.5 font-semibold text-ink-primary">v1.1.0</div>
+                    <div className="mt-0.5 font-semibold text-ink-primary">{APP_VERSION}</div>
                   </div>
                   <div className="rounded-lg border border-surface-border bg-surface-bg px-3 py-2">
                     <div className="text-ink-muted">Plataformas</div>

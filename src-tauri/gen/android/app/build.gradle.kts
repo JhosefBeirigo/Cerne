@@ -49,6 +49,8 @@ android {
                     keyPassword = props.getProperty("keyPassword")
                 }
                 signingConfig = releaseSigning
+            } else if (System.getenv("CI") == "true") {
+                throw GradleException("keystore.properties ausente em build release de CI")
             } else {
                 signingConfig = signingConfigs.getByName("debug")
             }

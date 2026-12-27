@@ -35,7 +35,7 @@ class MainActivity : TauriActivity() {
           }
         }
       }
-      handler.postDelayed(this, 200L)
+      handler.postDelayed(this, 600L)
     }
   }
 
