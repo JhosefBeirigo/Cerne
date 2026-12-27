@@ -30,6 +30,7 @@ interface GDriveStatusDto {
   keyring_backend: string;
   client_id: string;
   root_folder_id: string | null;
+  builtin_oauth_configured?: boolean;
 }
 
 export interface AppSettings {
@@ -127,6 +128,7 @@ export function SettingsModal({
   const [clientSecretInput, setClientSecretInput] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
+  const [showCustomOAuth, setShowCustomOAuth] = useState(false);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
   const [dupMsg, setDupMsg] = useState<string | null>(null);
@@ -605,35 +607,74 @@ export function SettingsModal({
 
                       {!driveStatus?.connected ? (
                         <div className="space-y-2 pt-1">
-                          <input
-                            type="text"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={clientIdInput}
-                            onChange={(e) => setClientIdInput(e.target.value)}
-                            placeholder="OAuth Client ID (.apps.googleusercontent.com)"
-                            className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
-                          />
-                          <input
-                            type="password"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={clientSecretInput}
-                            onChange={(e) => setClientSecretInput(e.target.value)}
-                            placeholder="Client Secret (obrigatório para app Desktop)"
-                            className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
-                          />
-                          <button
-                            disabled={
-                              driveBusy ||
-                              !clientIdInput.trim() ||
-                              driveStatus?.keyring_available === false
-                            }
-                            onClick={() => void handleDriveConnect()}
-                            className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
-                          >
-                            {driveBusy ? 'Aguardando navegador...' : 'Conectar Google Drive'}
-                          </button>
+                          {driveStatus?.builtin_oauth_configured && !showCustomOAuth ? (
+                            <>
+                              <button
+                                disabled={driveBusy || driveStatus?.keyring_available === false}
+                                onClick={() => void handleDriveConnect()}
+                                className="w-full rounded-lg bg-accent px-3 py-2 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                              >
+                                {driveBusy
+                                  ? 'Aguardando navegador...'
+                                  : 'Entrar com Google (1 clique)'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowCustomOAuth(true)}
+                                className="w-full text-center text-[10px] text-ink-muted hover:text-ink-primary hover:underline"
+                              >
+                                Usar minhas próprias credenciais (avançado)
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {driveStatus?.builtin_oauth_configured && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowCustomOAuth(false)}
+                                  className="text-[10px] text-accent hover:underline"
+                                >
+                                  ← Voltar para Entrar com Google (1 clique)
+                                </button>
+                              )}
+                              <input
+                                type="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={clientIdInput}
+                                onChange={(e) => setClientIdInput(e.target.value)}
+                                placeholder="OAuth Client ID (.apps.googleusercontent.com)"
+                                className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                              />
+                              <input
+                                type="password"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={clientSecretInput}
+                                onChange={(e) => setClientSecretInput(e.target.value)}
+                                placeholder="Client Secret (obrigatório para app Desktop)"
+                                className="w-full rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                              />
+                              <button
+                                disabled={
+                                  driveBusy ||
+                                  !clientIdInput.trim() ||
+                                  driveStatus?.keyring_available === false
+                                }
+                                onClick={() => void handleDriveConnect()}
+                                className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                              >
+                                {driveBusy ? 'Aguardando navegador...' : 'Conectar Google Drive'}
+                              </button>
+                              {!driveStatus?.builtin_oauth_configured && (
+                                <p className="text-[10px] leading-snug text-ink-muted">
+                                  Para ativar o login em 1 clique neste build, compile com{' '}
+                                  <code>CERNE_GDRIVE_CLIENT_ID</code>. Veja{' '}
+                                  <strong>Ajuda (F1) → Google Drive</strong>.
+                                </p>
+                              )}
+                            </>
+                          )}
                         </div>
                       ) : (
                         <div className="flex flex-wrap gap-2 pt-1">

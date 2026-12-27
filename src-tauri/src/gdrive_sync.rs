@@ -44,6 +44,19 @@ pub struct GDriveStatusDto {
     pub keyring_backend: String,
     pub client_id: String,
     pub root_folder_id: Option<String>,
+    pub builtin_oauth_configured: bool,
+}
+
+fn builtin_client_id() -> Option<&'static str> {
+    option_env!("CERNE_GDRIVE_CLIENT_ID")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn builtin_client_secret() -> Option<&'static str> {
+    option_env!("CERNE_GDRIVE_CLIENT_SECRET")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn open_browser_url(url: &str) -> Result<(), String> {
@@ -169,6 +182,7 @@ pub async fn gdrive_status(state: State<'_, AppState>) -> Result<GDriveStatusDto
         keyring_backend: backend.as_label().to_string(),
         client_id,
         root_folder_id,
+        builtin_oauth_configured: builtin_client_id().is_some(),
     })
 }
 
@@ -178,14 +192,28 @@ pub async fn gdrive_connect(
     client_id: String,
     client_secret: Option<String>,
 ) -> Result<GDriveStatusDto, String> {
-    let clean_id = client_id.trim().to_string();
-    if clean_id.is_empty() {
-        return Err("informe o OAuth Client ID do Google Cloud".to_string());
-    }
+    let provided_id = client_id.trim();
+    let (clean_id, use_builtin) = if !provided_id.is_empty() {
+        (provided_id.to_string(), false)
+    } else if let Some(bid) = builtin_client_id() {
+        (bid.to_string(), true)
+    } else {
+        return Err(
+            "informe o OAuth Client ID do Google Cloud (ou compile com CERNE_GDRIVE_CLIENT_ID)"
+                .to_string(),
+        );
+    };
     let secret = client_secret
         .map(Zeroizing::new)
         .filter(|s| !s.trim().is_empty())
-        .map(|s| Zeroizing::new(s.trim().to_string()));
+        .map(|s| Zeroizing::new(s.trim().to_string()))
+        .or_else(|| {
+            if use_builtin {
+                builtin_client_secret().map(|s| Zeroizing::new(s.to_string()))
+            } else {
+                None
+            }
+        });
 
     // Fail-fast: não abre navegador nem emite refresh_token antes de confirmar keyring disponível.
     let (backend, _) = kwallet::detect_backend();
@@ -273,6 +301,7 @@ pub async fn gdrive_connect(
         keyring_backend: used_backend.as_label().to_string(),
         client_id: clean_id,
         root_folder_id: None,
+        builtin_oauth_configured: builtin_client_id().is_some(),
     })
 }
 
