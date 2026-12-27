@@ -305,6 +305,8 @@ pub async fn gdrive_disconnect(state: State<'_, AppState>) -> Result<(), String>
 pub struct SyncReportDto {
     pub uploaded_count: usize,
     pub pulled_changes: usize,
+    pub applied_changes: usize,
+    pub conflict_count: usize,
     pub pending_outbox: usize,
     pub last_sync_ms: i64,
     pub cursor_reset: bool,
@@ -411,204 +413,215 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
     };
 
     let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
-    let (root_id, outcomes, new_token_to_save, pulled_changes, cursor_reset, changes_err) =
-        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
-            let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
-            let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
-            let layout = client
-                .ensure_root_layout()
-                .map_err(|e| format!("falha ao preparar árvore Cerne no Drive: {e}"))?;
-            let root_id = layout.root_id;
-            let public_id = layout.public_id;
+    let (
+        root_id,
+        outcomes,
+        remote_changes,
+        new_token_to_save,
+        pulled_changes,
+        cursor_reset,
+        changes_err,
+    ) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
+        let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
+        let layout = client
+            .ensure_root_layout()
+            .map_err(|e| format!("falha ao preparar árvore Cerne no Drive: {e}"))?;
+        let root_id = layout.root_id;
+        let public_id = layout.public_id;
 
-            let mut live_drive_ids: HashMap<String, String> = HashMap::new();
-            let mut failed_uploads: HashSet<String> = HashSet::new();
-            let mut outcomes = Vec::with_capacity(jobs.len());
+        let mut live_drive_ids: HashMap<String, String> = HashMap::new();
+        let mut failed_uploads: HashSet<String> = HashSet::new();
+        let mut outcomes = Vec::with_capacity(jobs.len());
 
-            for job in jobs {
-                match job.op.as_str() {
-                    "UPLOAD" => {
-                        if job.is_deleted {
-                            outcomes.push(OutboxExecOutcome::Done {
+        for job in jobs {
+            match job.op.as_str() {
+                "UPLOAD" => {
+                    if job.is_deleted {
+                        outcomes.push(OutboxExecOutcome::Done {
+                            outbox_id: job.outbox_id,
+                        });
+                        continue;
+                    }
+                    let mut opts = OpenOptions::new();
+                    opts.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+                    }
+                    let file = match opts.open(&job.local_path) {
+                        Ok(f) => f,
+                        Err(_) => {
+                            failed_uploads.insert(job.file_id.clone());
+                            outcomes.push(OutboxExecOutcome::Failed {
                                 outbox_id: job.outbox_id,
+                                error: "arquivo local ausente ou inválido".to_string(),
                             });
                             continue;
                         }
-                        let mut opts = OpenOptions::new();
-                        opts.read(true);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::OpenOptionsExt;
-                            opts.custom_flags(
-                                libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-                            );
-                        }
-                        let file = match opts.open(&job.local_path) {
-                            Ok(f) => f,
+                    };
+                    let len = match file.metadata() {
+                        Ok(m) if m.is_file() => match usize::try_from(m.len()) {
+                            Ok(n) => n,
                             Err(_) => {
                                 failed_uploads.insert(job.file_id.clone());
                                 outcomes.push(OutboxExecOutcome::Failed {
                                     outbox_id: job.outbox_id,
-                                    error: "arquivo local ausente ou inválido".to_string(),
+                                    error: "tamanho de arquivo excede limite".to_string(),
                                 });
                                 continue;
                             }
-                        };
-                        let len = match file.metadata() {
-                            Ok(m) if m.is_file() => match usize::try_from(m.len()) {
-                                Ok(n) => n,
-                                Err(_) => {
-                                    failed_uploads.insert(job.file_id.clone());
-                                    outcomes.push(OutboxExecOutcome::Failed {
-                                        outbox_id: job.outbox_id,
-                                        error: "tamanho de arquivo excede limite".to_string(),
-                                    });
-                                    continue;
-                                }
-                            },
-                            _ => {
-                                failed_uploads.insert(job.file_id.clone());
-                                outcomes.push(OutboxExecOutcome::Failed {
-                                    outbox_id: job.outbox_id,
-                                    error: "entrada local não é arquivo regular".to_string(),
-                                });
-                                continue;
-                            }
-                        };
-                        let existing_did = live_drive_ids
-                            .get(&job.file_id)
-                            .cloned()
-                            .or_else(|| job.drive_file_id.clone());
-                        let is_md = job.filename.to_ascii_lowercase().ends_with(".md");
-                        let upload_opts = UploadOptions {
-                            app_properties: None,
-                            keep_revision_forever: is_md,
-                            resume_session_uri: None,
-                        };
-                        match client.upload_resumable_streaming(
-                            &public_id,
-                            existing_did.as_deref(),
-                            &job.filename,
-                            &job.mime_type,
-                            len,
-                            file,
-                            &upload_opts,
-                        ) {
-                            Ok(meta) => {
-                                live_drive_ids.insert(job.file_id.clone(), meta.id.clone());
-                                outcomes.push(OutboxExecOutcome::Uploaded {
-                                    outbox_id: job.outbox_id,
-                                    file_id: job.file_id,
-                                    drive_file_id: meta.id,
-                                    remote_sha256: None,
-                                });
-                            }
-                            Err(e) => {
-                                failed_uploads.insert(job.file_id.clone());
-                                outcomes.push(OutboxExecOutcome::Failed {
-                                    outbox_id: job.outbox_id,
-                                    error: format!("upload falhou: {e}"),
-                                });
-                            }
-                        }
-                    }
-                    "TRASH" => {
-                        let resolved_did = live_drive_ids
-                            .get(&job.file_id)
-                            .cloned()
-                            .or_else(|| job.drive_file_id.clone());
-                        if let Some(did) = resolved_did {
-                            match client.trash_file(&did) {
-                                Ok(()) => outcomes.push(OutboxExecOutcome::Done {
-                                    outbox_id: job.outbox_id,
-                                }),
-                                Err(e) => outcomes.push(OutboxExecOutcome::Failed {
-                                    outbox_id: job.outbox_id,
-                                    error: format!("lixeira remota falhou: {e}"),
-                                }),
-                            }
-                        } else if failed_uploads.contains(&job.file_id) {
+                        },
+                        _ => {
+                            failed_uploads.insert(job.file_id.clone());
                             outcomes.push(OutboxExecOutcome::Failed {
                                 outbox_id: job.outbox_id,
-                                error: "aguardando upload anterior".to_string(),
+                                error: "entrada local não é arquivo regular".to_string(),
                             });
-                        } else {
-                            outcomes.push(OutboxExecOutcome::Done {
+                            continue;
+                        }
+                    };
+                    let existing_did = live_drive_ids
+                        .get(&job.file_id)
+                        .cloned()
+                        .or_else(|| job.drive_file_id.clone());
+                    let is_md = job.filename.to_ascii_lowercase().ends_with(".md");
+                    let upload_opts = UploadOptions {
+                        app_properties: None,
+                        keep_revision_forever: is_md,
+                        resume_session_uri: None,
+                    };
+                    match client.upload_resumable_streaming(
+                        &public_id,
+                        existing_did.as_deref(),
+                        &job.filename,
+                        &job.mime_type,
+                        len,
+                        file,
+                        &upload_opts,
+                    ) {
+                        Ok(meta) => {
+                            live_drive_ids.insert(job.file_id.clone(), meta.id.clone());
+                            outcomes.push(OutboxExecOutcome::Uploaded {
                                 outbox_id: job.outbox_id,
+                                file_id: job.file_id,
+                                drive_file_id: meta.id,
+                                remote_sha256: None,
                             });
                         }
-                    }
-                    "MOVE_RENAME" => {
-                        let resolved_did = live_drive_ids
-                            .get(&job.file_id)
-                            .cloned()
-                            .or_else(|| job.drive_file_id.clone());
-                        if let Some(did) = resolved_did {
-                            match client.move_rename(&did, Some(&job.filename), None, None) {
-                                Ok(_) => outcomes.push(OutboxExecOutcome::Done {
-                                    outbox_id: job.outbox_id,
-                                }),
-                                Err(e) => outcomes.push(OutboxExecOutcome::Failed {
-                                    outbox_id: job.outbox_id,
-                                    error: format!("renomeação remota falhou: {e}"),
-                                }),
-                            }
-                        } else if failed_uploads.contains(&job.file_id) {
+                        Err(e) => {
+                            failed_uploads.insert(job.file_id.clone());
                             outcomes.push(OutboxExecOutcome::Failed {
                                 outbox_id: job.outbox_id,
-                                error: "aguardando upload anterior".to_string(),
-                            });
-                        } else {
-                            outcomes.push(OutboxExecOutcome::Done {
-                                outbox_id: job.outbox_id,
+                                error: format!("upload falhou: {e}"),
                             });
                         }
                     }
-                    other => outcomes.push(OutboxExecOutcome::Failed {
-                        outbox_id: job.outbox_id,
-                        error: format!("operação de outbox ainda não suportada: {other}"),
-                    }),
                 }
+                "TRASH" => {
+                    let resolved_did = live_drive_ids
+                        .get(&job.file_id)
+                        .cloned()
+                        .or_else(|| job.drive_file_id.clone());
+                    if let Some(did) = resolved_did {
+                        match client.trash_file(&did) {
+                            Ok(()) => outcomes.push(OutboxExecOutcome::Done {
+                                outbox_id: job.outbox_id,
+                            }),
+                            Err(e) => outcomes.push(OutboxExecOutcome::Failed {
+                                outbox_id: job.outbox_id,
+                                error: format!("lixeira remota falhou: {e}"),
+                            }),
+                        }
+                    } else if failed_uploads.contains(&job.file_id) {
+                        outcomes.push(OutboxExecOutcome::Failed {
+                            outbox_id: job.outbox_id,
+                            error: "aguardando upload anterior".to_string(),
+                        });
+                    } else {
+                        outcomes.push(OutboxExecOutcome::Done {
+                            outbox_id: job.outbox_id,
+                        });
+                    }
+                }
+                "MOVE_RENAME" => {
+                    let resolved_did = live_drive_ids
+                        .get(&job.file_id)
+                        .cloned()
+                        .or_else(|| job.drive_file_id.clone());
+                    if let Some(did) = resolved_did {
+                        match client.move_rename(&did, Some(&job.filename), None, None) {
+                            Ok(_) => outcomes.push(OutboxExecOutcome::Done {
+                                outbox_id: job.outbox_id,
+                            }),
+                            Err(e) => outcomes.push(OutboxExecOutcome::Failed {
+                                outbox_id: job.outbox_id,
+                                error: format!("renomeação remota falhou: {e}"),
+                            }),
+                        }
+                    } else if failed_uploads.contains(&job.file_id) {
+                        outcomes.push(OutboxExecOutcome::Failed {
+                            outbox_id: job.outbox_id,
+                            error: "aguardando upload anterior".to_string(),
+                        });
+                    } else {
+                        outcomes.push(OutboxExecOutcome::Done {
+                            outbox_id: job.outbox_id,
+                        });
+                    }
+                }
+                other => outcomes.push(OutboxExecOutcome::Failed {
+                    outbox_id: job.outbox_id,
+                    error: format!("operação de outbox ainda não suportada: {other}"),
+                }),
             }
+        }
 
-            // Nunca descarta `outcomes` já concluídos caso `list_changes` ou `get_start_page_token` falhe.
-            let (new_tok, pulled, reset, changes_err) = if let Some(cursor) = stored_token {
-                match client.list_changes(&cursor) {
-                    Ok(page) => {
-                        let count = page.changes.len();
-                        let next_tok = if count == 0 {
-                            Some(page.new_start_page_token)
-                        } else {
-                            None
-                        };
-                        (next_tok, count, false, None)
-                    }
-                    Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => {
-                        (None, 0, true, None)
-                    }
-                    Err(e) => (
-                        None,
-                        0,
-                        false,
-                        Some(format!("falha ao listar alterações do Drive: {e}")),
-                    ),
+        // Nunca descarta `outcomes` já concluídos caso `list_changes` ou `get_start_page_token` falhe.
+        let (changes, new_tok, pulled, reset, changes_err) = if let Some(cursor) = stored_token {
+            match client.list_changes(&cursor) {
+                Ok(page) => {
+                    let count = page.changes.len();
+                    let next_tok = Some(page.new_start_page_token);
+                    (page.changes, next_tok, count, false, None)
                 }
-            } else {
-                match client.get_start_page_token() {
-                    Ok(fresh) => (Some(fresh), 0, false, None),
-                    Err(e) => (
-                        None,
-                        0,
-                        false,
-                        Some(format!("falha ao obter startPageToken inicial: {e}")),
-                    ),
+                Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => {
+                    (Vec::new(), None, 0, true, None)
                 }
-            };
+                Err(e) => (
+                    Vec::new(),
+                    None,
+                    0,
+                    false,
+                    Some(format!("falha ao listar alterações do Drive: {e}")),
+                ),
+            }
+        } else {
+            match client.get_start_page_token() {
+                Ok(fresh) => (Vec::new(), Some(fresh), 0, false, None),
+                Err(e) => (
+                    Vec::new(),
+                    None,
+                    0,
+                    false,
+                    Some(format!("falha ao obter startPageToken inicial: {e}")),
+                ),
+            }
+        };
 
-            Ok((root_id, outcomes, new_tok, pulled, reset, changes_err))
-        })
-        .await
-        .map_err(|_| "falha na tarefa de sincronização".to_string())??;
+        Ok((
+            root_id,
+            outcomes,
+            changes,
+            new_tok,
+            pulled,
+            reset,
+            changes_err,
+        ))
+    })
+    .await
+    .map_err(|_| "falha na tarefa de sincronização".to_string())??;
 
     let cur_epoch = *state
         .gdrive_epoch
@@ -620,6 +633,8 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
 
     let sync_ts = now_ms();
     let mut uploaded_count = 0usize;
+    let mut applied_changes = 0usize;
+    let mut conflict_count = 0usize;
     let pending_outbox = {
         let mut db = state
             .db
@@ -659,6 +674,31 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                 }
             }
         }
+        // Reconcilia alterações remotas (`changes.list`) no SQLite local.
+        for change in &remote_changes {
+            if change.removed || change.trashed || change.explicitly_trashed {
+                if matches!(
+                    db.apply_remote_trash_by_drive_id(&change.file_id, sync_ts),
+                    Ok(true)
+                ) {
+                    applied_changes += 1;
+                }
+                continue;
+            }
+            let remote_size = change.size.and_then(|s| i64::try_from(s).ok());
+            let remote_mtime = change.modified_time_ms.and_then(|m| i64::try_from(m).ok());
+            if let Ok(Some(is_conflict)) = db.apply_remote_metadata_by_drive_id(
+                &change.file_id,
+                change.sha256_checksum.as_deref(),
+                remote_size,
+                remote_mtime,
+            ) {
+                applied_changes += 1;
+                if is_conflict {
+                    conflict_count += 1;
+                }
+            }
+        }
         db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id)
             .map_err(|_| "falha ao salvar root_folder_id".to_string())?;
         if let Some(new_token) = new_token_to_save {
@@ -679,6 +719,8 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
     Ok(SyncReportDto {
         uploaded_count,
         pulled_changes,
+        applied_changes,
+        conflict_count,
         pending_outbox,
         last_sync_ms: sync_ts,
         cursor_reset,

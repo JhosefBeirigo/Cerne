@@ -203,6 +203,93 @@ impl StorageDb {
         Ok(())
     }
 
+    /// Encontra um arquivo local vinculado ao `drive_file_id` remoto.
+    pub fn find_file_id_by_drive_id(
+        &self,
+        drive_file_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        if drive_file_id.is_empty() || drive_file_id.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("drive_file_id inválido"));
+        }
+        self.conn
+            .query_row(
+                "SELECT id FROM files WHERE drive_file_id = ?1;",
+                params![drive_file_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Aplica uma remoção/lixeira remota vinda de `changes.list` ao arquivo local vinculado.
+    pub fn apply_remote_trash_by_drive_id(
+        &mut self,
+        drive_file_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        self.ensure_writable()?;
+        let Some(file_id) = self.find_file_id_by_drive_id(drive_file_id)? else {
+            return Ok(false);
+        };
+        self.soft_delete_file(&file_id, now_ms)
+    }
+
+    /// Reconcilia metadados remotos (`sha256`, `mtime`, `size`) vindos de `changes.list`.
+    /// Retorna `Ok(Some(is_conflict))` se o arquivo local existir e tiver sido atualizado.
+    pub fn apply_remote_metadata_by_drive_id(
+        &mut self,
+        drive_file_id: &str,
+        remote_sha256: Option<&str>,
+        remote_size: Option<i64>,
+        remote_mtime_ms: Option<i64>,
+    ) -> Result<Option<bool>, StorageError> {
+        self.ensure_writable()?;
+        let row: Option<(String, Option<String>, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, local_sha256, sync_status, is_deleted
+                   FROM files
+                  WHERE drive_file_id = ?1;",
+                params![drive_file_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((file_id, local_sha, sync_status, is_deleted)) = row else {
+            return Ok(None);
+        };
+        if is_deleted != 0 {
+            return Ok(None);
+        }
+        let hash_differs = match (local_sha.as_deref(), remote_sha256) {
+            (Some(l), Some(r)) if !l.is_empty() && !r.is_empty() => l != r,
+            _ => false,
+        };
+        let is_conflict = hash_differs && sync_status == "PENDING_UPLOAD";
+        let next_status = if is_conflict {
+            "CONFLICT"
+        } else if hash_differs {
+            "REMOTE_UPDATED"
+        } else {
+            "SYNCED"
+        };
+        self.conn.execute(
+            "UPDATE files
+                SET remote_sha256 = COALESCE(?1, remote_sha256),
+                    remote_mtime_ms = COALESCE(?2, remote_mtime_ms),
+                    size_bytes = COALESCE(?3, size_bytes),
+                    sync_status = ?4
+              WHERE id = ?5;",
+            params![
+                remote_sha256,
+                remote_mtime_ms,
+                remote_size,
+                next_status,
+                file_id
+            ],
+        )?;
+        Ok(Some(is_conflict))
+    }
+
     /// Limpa o estado de sincronização local (cursores e fila `outbox`).
     pub fn clear_sync_state(&mut self) -> Result<(), StorageError> {
         self.ensure_writable()?;
@@ -269,6 +356,27 @@ mod tests {
         assert!(db.mark_file_synced("doc-1", "drv-123", None).unwrap());
         let info2 = db.get_file_sync_info("doc-1").unwrap().unwrap();
         assert_eq!(info2.drive_file_id.as_deref(), Some("drv-123"));
+
+        // Conflito remoto quando local está pendente de upload e sha256 remoto difere.
+        db.conn
+            .execute(
+                "UPDATE files SET sync_status = 'PENDING_UPLOAD' WHERE id = 'doc-1';",
+                [],
+            )
+            .unwrap();
+        let conflict = db
+            .apply_remote_metadata_by_drive_id(
+                "drv-123",
+                Some("sha-remote-new"),
+                Some(99),
+                Some(5000),
+            )
+            .unwrap();
+        assert_eq!(conflict, Some(true));
+
+        // Remoção remota move para Lixeira local.
+        assert!(db.apply_remote_trash_by_drive_id("drv-123", 6000).unwrap());
+        assert!(!db.has_active_file("doc-1").unwrap());
 
         db.clear_sync_state().unwrap();
         assert_eq!(db.get_sync_cursor("gdrive").unwrap(), None);

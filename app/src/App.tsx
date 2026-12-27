@@ -1569,6 +1569,8 @@ export function App() {
     void invokeCommand<{
       uploaded_count: number;
       pulled_changes: number;
+      applied_changes: number;
+      conflict_count: number;
       pending_outbox: number;
       cursor_reset: boolean;
     }>('gdrive_sync_now')
@@ -1578,9 +1580,13 @@ export function App() {
           showToast(
             `Cursor do Drive expirou · ${res.uploaded_count} enviados · reconciliação necessária`,
           );
+        } else if (res.conflict_count > 0) {
+          showToast(
+            `Sync · ${res.uploaded_count} enviados · ${res.applied_changes} aplicados · ${res.conflict_count} conflito(s)`,
+          );
         } else {
           showToast(
-            `Sync concluído · ${res.uploaded_count} enviados · ${res.pulled_changes} remotos · ${res.pending_outbox} pendentes`,
+            `Sync concluído · ${res.uploaded_count} enviados · ${res.applied_changes}/${res.pulled_changes} remotos aplicados · ${res.pending_outbox} pendentes`,
           );
         }
       })
