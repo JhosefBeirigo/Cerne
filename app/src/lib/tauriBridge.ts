@@ -16,6 +16,7 @@ export type CerneCommand =
   | 'update_note'
   | 'update_reading_progress'
   | 'save_cover'
+  | 'extract_pdf_cover_native'
   | 'rename_document'
   | 'move_document'
   | 'trash_document'

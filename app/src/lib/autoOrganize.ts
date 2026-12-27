@@ -47,6 +47,22 @@ export const DEFAULT_AUTO_RULES: AutoRule[] = [
     targetFolderId: 'resumos',
     targetFolderName: 'Resumos',
   },
+  {
+    id: 'rule-contrato',
+    enabled: true,
+    field: 'content',
+    value: 'contrato, clausula, cpf, rg, certidao, comprovante, extrato, procuracao',
+    targetFolderId: 'contratos-docs',
+    targetFolderName: 'Contratos & Docs',
+  },
+  {
+    id: 'rule-artigo-acad',
+    enabled: true,
+    field: 'content',
+    value: 'abstract, doi, isbn, referencias, bibliografia, dissertacao, tese, artigo',
+    targetFolderId: 'artigos',
+    targetFolderName: 'Artigos',
+  },
   // Regras por extensão / formato
   {
     id: 'rule-xlsx',

@@ -1471,6 +1471,94 @@ async fn import_folder_dialog(
 }
 
 #[tauri::command]
+async fn extract_pdf_cover_native(
+    state: State<'_, AppState>,
+    file_id: String,
+) -> Result<Option<String>, String> {
+    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
+    let active = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.has_active_file(&file_id)
+            .map_err(|_| "falha ao consultar documento".to_string())?
+    };
+    if !active {
+        return Err("documento não encontrado".to_string());
+    }
+    let pdf_path = safe_local_file_path(&state.data_dir, &file_id)?;
+    let cover_path = safe_cover_file_path(&state.data_dir, &file_id)?;
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            if !Path::new("/usr/bin/pdftoppm").is_file() {
+                return Ok(None);
+            }
+            let tmp_prefix = cover_path.with_extension("tmp_cov");
+            let status = std::process::Command::new("/usr/bin/pdftoppm")
+                .args([
+                    "-png",
+                    "-f",
+                    "1",
+                    "-l",
+                    "1",
+                    "-singlefile",
+                    "-scale-to",
+                    "360",
+                ])
+                .arg(&pdf_path)
+                .arg(&tmp_prefix)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let generated_png = tmp_prefix.with_extension("png");
+            if !matches!(status, Ok(s) if s.success()) || !generated_png.is_file() {
+                let _ = fs::remove_file(&generated_png);
+                return Ok(None);
+            }
+            let png_bytes = read_file_bounded(&generated_png, 3 * 1024 * 1024);
+            let _ = fs::remove_file(&generated_png);
+            let Ok(bytes) = png_bytes else {
+                return Ok(None);
+            };
+            // Reutiliza o mesmo helper base64 simples sem novas dependências.
+            const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut b64 = String::with_capacity(bytes.len().div_ceil(3) * 4);
+            for chunk in bytes.chunks(3) {
+                let b0 = chunk[0] as u32;
+                let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+                let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                b64.push(B64[((n >> 18) & 63) as usize] as char);
+                b64.push(B64[((n >> 12) & 63) as usize] as char);
+                b64.push(if chunk.len() > 1 {
+                    B64[((n >> 6) & 63) as usize] as char
+                } else {
+                    '='
+                });
+                b64.push(if chunk.len() > 2 {
+                    B64[(n & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+            let data_url = format!("data:image/png;base64,{b64}");
+            let _ = write_private_file_atomic(&cover_path, data_url.as_bytes());
+            Ok(Some(data_url))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pdf_path, cover_path);
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|_| "falha ao extrair capa PDF nativa".to_string())?
+}
+
+#[tauri::command]
 async fn sanitize_epub_chapter(html: String) -> Result<String, String> {
     if html.len() > 8 * 1024 * 1024 {
         return Err("capítulo EPUB excede o tamanho máximo permitido".to_string());
@@ -1983,6 +2071,7 @@ pub fn run() {
             update_note,
             update_reading_progress,
             save_cover,
+            extract_pdf_cover_native,
             rename_document,
             move_document,
             trash_document,

@@ -1,10 +1,10 @@
 import {
+  BookImage,
   ChevronDown,
   ChevronRight,
   CloudOff,
   FilePlus2,
   FolderUp,
-  Image as ImageIcon,
   LayoutGrid,
   List,
   RefreshCw,
@@ -1193,24 +1193,34 @@ export function App() {
       const doc = targets[i];
       setCoverProgress({ current: i + 1, total: targets.length });
       try {
-        const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>(
-          'read_document_bytes',
-          { fileId: doc.id },
-        );
-        const buf =
-          raw instanceof ArrayBuffer
-            ? raw
-            : raw instanceof Uint8Array
-              ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
-              : new Uint8Array(raw).buffer;
-        const coverUrl =
-          doc.format === 'PDF' ? await extractPdfCover(buf) : await extractEpubCover(buf);
+        let coverUrl: string | null = null;
+        if (doc.format === 'PDF') {
+          coverUrl = await invokeCommand<string | null>('extract_pdf_cover_native', {
+            fileId: doc.id,
+          }).catch(() => null);
+        }
+        if (!coverUrl) {
+          const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>(
+            'read_document_bytes',
+            { fileId: doc.id },
+          );
+          const buf =
+            raw instanceof ArrayBuffer
+              ? raw
+              : raw instanceof Uint8Array
+                ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
+                : new Uint8Array(raw).buffer;
+          coverUrl =
+            doc.format === 'PDF' ? await extractPdfCover(buf) : await extractEpubCover(buf);
+          if (coverUrl && !coverCancelRef.current) {
+            await invokeCommand('save_cover', { fileId: doc.id, coverDataUrl: coverUrl }).catch(
+              () => {},
+            );
+          }
+        }
         if (coverUrl && !coverCancelRef.current) {
           setDocuments((prev) =>
             prev.map((d) => (d.id === doc.id ? { ...d, coverUrl } : d)),
-          );
-          await invokeCommand('save_cover', { fileId: doc.id, coverDataUrl: coverUrl }).catch(
-            () => {},
           );
           generated++;
         }
@@ -1584,7 +1594,7 @@ export function App() {
               className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
               title="Buscar capas de PDFs e EPUBs automaticamente em segundo plano"
             >
-              <ImageIcon className="h-3.5 w-3.5" />
+              <BookImage className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">
                 {coverProgress ? `Capas ${coverProgress.current}/${coverProgress.total}` : 'Capas'}
               </span>
