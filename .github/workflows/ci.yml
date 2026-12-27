@@ -33,6 +33,14 @@ jobs:
               exit 1
             fi
           done
+          # ADR-02: quick-xml e cssparser só podem existir transitivamente sob tauri-utils.
+          for allowed_via_tauri in quick-xml cssparser; do
+            INV=$(cargo tree -p cerne-desktop --edges normal -i "$allowed_via_tauri" 2>/dev/null || true)
+            if [ -n "$INV" ] && ! echo "$INV" | grep -q "tauri-utils"; then
+              echo "ERRO (ADR-02): ${allowed_via_tauri} não deve aparecer fora de tauri-utils"
+              exit 1
+            fi
+          done
       - name: cargo-deny (advisories, licenças e fontes)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:

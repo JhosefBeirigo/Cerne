@@ -116,8 +116,8 @@ impl LoopbackOAuthServer {
                 let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
             }
-            // Ignora requisições acessórias do navegador (ex.: /favicon.ico) sem abortar o OAuth.
-            if target == "/favicon.ico" || !target.starts_with("/callback") {
+            // Ignora requisições acessórias do navegador (ex.: /favicon.ico) e caminhos fora de /callback.
+            if target != "/callback" && !target.starts_with("/callback?") {
                 let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 continue;
             }

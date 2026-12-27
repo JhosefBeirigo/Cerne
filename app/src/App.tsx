@@ -530,6 +530,8 @@ export function App() {
           setDocuments((prev) => prev.filter((d) => d.zone !== 'vault'));
           setFolders((prev) => prev.filter((f) => f.zone !== 'vault'));
           previewBuffersRef.current.clear();
+          setSearchQuery('');
+          setFtsMatchIds(null);
           setVaultUnlocked(false);
           setNewNoteOpen(false);
           setReaderDocId(null);
@@ -537,6 +539,11 @@ export function App() {
           setContextMenu(null);
           setSelectedId(null);
           setUndoSnapshot(null);
+          setActiveFilter((cur) => {
+            if (cur.kind !== 'folder') return cur;
+            const f = folders.find((item) => item.id === cur.folderId);
+            return f?.zone === 'vault' ? { kind: 'all' } : cur;
+          });
           showToast('Cofre E2EE trancado automaticamente por inatividade');
         })
         .catch(() => {});
@@ -545,7 +552,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [vaultUnlocked, showToast]);
+  }, [vaultUnlocked, showToast, folders]);
 
   const handleOpenVaultAction = () => {
     if (!hasVaultHeader) {

@@ -289,18 +289,23 @@ pub fn load_secret() -> Result<Option<Zeroizing<String>>, String> {
 }
 
 pub fn delete_secret() -> Result<(), String> {
-    let mut first_err: Option<String> = None;
+    let (active, _) = detect_backend();
+    let mut active_err: Option<String> = None;
     if let Some(kw) = find_trusted_bin("kwallet-query") {
         if let Err(e) = kwallet_delete(&kw) {
-            first_err.get_or_insert(e);
+            if active == KeyringBackend::KWallet {
+                active_err = Some(e);
+            }
         }
     }
     if let Some(st) = find_trusted_bin("secret-tool") {
         if let Err(e) = secret_tool_delete(&st) {
-            first_err.get_or_insert(e);
+            if active == KeyringBackend::SecretService {
+                active_err = Some(e);
+            }
         }
     }
-    match first_err {
+    match active_err {
         Some(e) => Err(e),
         None => Ok(()),
     }

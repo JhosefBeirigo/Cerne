@@ -511,7 +511,9 @@ pub fn extract_spreadsheet_text<R: Read + Seek>(
                 .by_index(i)
                 .map_err(|e| ExtractError::ZipError(e.to_string()))?;
             let name = entry.name().to_string();
-            if name.starts_with('/')
+            if entry.enclosed_name().is_none()
+                || name.contains('\0')
+                || name.starts_with('/')
                 || name.contains('\\')
                 || name.split('/').any(|seg| seg == "..")
             {

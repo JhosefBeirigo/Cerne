@@ -1393,9 +1393,7 @@ impl<T: HttpTransport> GDriveClient<T> {
             let dto: DriveChangesDto = serde_json::from_slice(&resp.body)
                 .map_err(|_| GDriveError::InvalidResponse("JSON de changes inválido"))?;
             for c in dto.changes {
-                if !c.file_id.is_empty() {
-                    validate_drive_id(&c.file_id)?;
-                }
+                validate_drive_id(&c.file_id)?;
                 let file = c.file;
                 all_changes.push(DriveChange {
                     change_type: c.change_type,

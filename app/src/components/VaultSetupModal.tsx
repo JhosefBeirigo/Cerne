@@ -1,5 +1,5 @@
 import { Check, Copy, KeyRound, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
@@ -20,6 +20,8 @@ interface VaultSetupModalProps {
   onComplete: () => void;
 }
 
+let globalClipClearTimer: number | null = null;
+
 export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalProps) {
   const [step, setStep] = useState<'password' | 'recovery'>('password');
   const [password, setPassword] = useState('');
@@ -29,15 +31,6 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
   const [confirmedSaved, setConfirmedSaved] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const clipTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (clipTimerRef.current !== null) {
-        window.clearTimeout(clipTimerRef.current);
-      }
-    };
-  }, []);
 
   if (!open) return null;
 
@@ -88,13 +81,13 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
       await navigator.clipboard.writeText(recoveryKey);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
-      if (clipTimerRef.current !== null) {
-        window.clearTimeout(clipTimerRef.current);
+      if (globalClipClearTimer !== null) {
+        window.clearTimeout(globalClipClearTimer);
       }
-      // Política de segurança: limpa o clipboard após 30 s.
-      clipTimerRef.current = window.setTimeout(() => {
+      // Política de segurança: limpa o clipboard após 30 s mesmo se o modal for fechado antes.
+      globalClipClearTimer = window.setTimeout(() => {
         void navigator.clipboard.writeText('').catch(() => {});
-        clipTimerRef.current = null;
+        globalClipClearTimer = null;
       }, 30_000);
     } catch {
       // ignore

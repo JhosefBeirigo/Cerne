@@ -97,7 +97,7 @@ Abra `http://localhost:5173` (use `⌘K` / `Ctrl+K` para a paleta de comandos).
 
 | Fase | Marco | Foco |
 | :--- | :--- | :--- |
-| **0a** | Fundação & Spikes | Workspace Rust (7 crates verdes) e validação Linux S1 |
+| **0a** | Fundação & Spikes | Workspace Rust (10 membros) e validação Linux S1 |
 | **1** | v0.1 | Shell **Tauri v2** Linux ligando `app/` aos crates Rust, leitor de livros ([docs/roadmap.md](docs/roadmap.md)) e editor MD |
 | **2** | v0.2 (MVP) | Sync Google Drive real, resolução de conflitos e indexação ociosa |
 | **3** | v1.0 | Cofre E2EE integrado ponta a ponta, revisão criptográfica e empacotamento Linux |
@@ -108,4 +108,4 @@ Abra `http://localhost:5173` (use `⌘K` / `Ctrl+K` para a paleta de comandos).
 
 ## Licença
 
-Licença proposta: **AGPLv3** (`AGPL-3.0-or-later`, pendente de confirmação final antes do primeiro release público — ver Seção 12 da arquitetura).
+Distribuído sob a licença **GNU AGPLv3** (`AGPL-3.0-or-later`, ver [`LICENSE`](LICENSE)).

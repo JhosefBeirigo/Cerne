@@ -49,7 +49,7 @@ export async function extractEpubCover(data: ArrayBuffer): Promise<string | null
     const book = ePub(data.slice(0));
     try {
       const blobUrl = await book.coverUrl();
-      if (!blobUrl) return null;
+      if (!blobUrl || !blobUrl.startsWith('blob:')) return null;
       const resp = await fetch(blobUrl);
       const blob = await resp.blob();
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) return null;

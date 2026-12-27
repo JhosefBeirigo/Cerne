@@ -345,6 +345,9 @@ export function ReaderView({
   }, [
     mode,
     draft,
+    fullContent,
+    binaryData,
+    document.format,
     document.excerpt,
     document.id,
     settingsOpen,

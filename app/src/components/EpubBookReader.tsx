@@ -30,13 +30,18 @@ function sanitizeChapterDocument(doc: Document | null | undefined) {
       .forEach((el) => {
         if (el.tagName.toLowerCase() === 'link') {
           const rel = (el.getAttribute('rel') ?? '').trim().toLowerCase();
-          const href = (el.getAttribute('href') ?? '').trim().toLowerCase();
+          const rawHref = (el.getAttribute('href') ?? '').trim();
+          const hasControl = /[\u0000-\u001f\u007f]/.test(rawHref);
+          const href = rawHref.toLowerCase();
+          // Permite apenas folhas de estilo relativas locais (sem esquema ":", sem "//", sem controles).
           if (
             rel === 'stylesheet' &&
-            !href.startsWith('http:') &&
-            !href.startsWith('https:') &&
+            !hasControl &&
+            href.length > 0 &&
+            !href.includes(':') &&
             !href.startsWith('//') &&
-            !href.startsWith('javascript:')
+            !href.includes('\\') &&
+            !href.includes('..')
           ) {
             return;
           }
