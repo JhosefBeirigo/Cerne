@@ -155,7 +155,7 @@ export function ReaderView({
   const isBinaryBook = document.format === 'PDF' || document.format === 'EPUB';
   const [prefs, setPrefs] = useState<ReaderPrefs>(loadPrefs);
   const [prefsHydrated, setPrefsHydrated] = useState<boolean>(() => !isTauriRuntime());
-  const [chromeVisible, setChromeVisible] = useState(true);
+  const [chromeVisible, setChromeVisible] = useState(() => document.format !== 'EPUB');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
@@ -371,7 +371,7 @@ export function ReaderView({
     setEpubTotalPages(null);
     setCurrentPage(initialPage);
     setMode('read');
-    setChromeVisible(true);
+    setChromeVisible(document.format !== 'EPUB');
     if (isTauriRuntime() && isEditable) {
       let cancelled = false;
       if (document.zone === 'public') {
@@ -998,28 +998,57 @@ export function ReaderView({
             className="mr-1 flex items-center overflow-hidden rounded-lg border"
             style={{ borderColor: t.border }}
           >
-            <button
-              onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12, p.fontSize - 2) }))}
-              className="px-2 py-1 text-xs font-medium transition hover:opacity-80"
-              title="Diminuir fonte"
-              aria-label="Diminuir fonte"
-            >
-              A-
-            </button>
-            <span
-              className="hidden border-x px-1.5 py-1 text-[10px] tabular-nums sm:inline"
-              style={{ borderColor: t.border, color: t.muted }}
-            >
-              {prefs.fontSize}
-            </span>
-            <button
-              onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(40, p.fontSize + 2) }))}
-              className="px-2 py-1 text-xs font-semibold transition hover:opacity-80"
-              title="Aumentar fonte"
-              aria-label="Aumentar fonte"
-            >
-              A+
-            </button>
+            {document.format === 'PDF' ? (
+              <>
+                <button
+                  onClick={() => setPrefs((p) => ({ ...p, maxWidth: Math.max(420, p.maxWidth - 80) }))}
+                  className="px-2 py-1 text-xs font-medium transition hover:opacity-80"
+                  title="Reduzir zoom (Ctrl -)"
+                  aria-label="Reduzir zoom"
+                >
+                  −
+                </button>
+                <span
+                  className="hidden border-x px-1.5 py-1 text-[10px] tabular-nums sm:inline"
+                  style={{ borderColor: t.border, color: t.muted }}
+                >
+                  {Math.round((prefs.maxWidth / 700) * 100)}%
+                </span>
+                <button
+                  onClick={() => setPrefs((p) => ({ ...p, maxWidth: Math.min(1600, p.maxWidth + 80) }))}
+                  className="px-2 py-1 text-xs font-semibold transition hover:opacity-80"
+                  title="Aumentar zoom (Ctrl +)"
+                  aria-label="Aumentar zoom"
+                >
+                  +
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.max(12, p.fontSize - 2) }))}
+                  className="px-2 py-1 text-xs font-medium transition hover:opacity-80"
+                  title="Diminuir fonte"
+                  aria-label="Diminuir fonte"
+                >
+                  A-
+                </button>
+                <span
+                  className="hidden border-x px-1.5 py-1 text-[10px] tabular-nums sm:inline"
+                  style={{ borderColor: t.border, color: t.muted }}
+                >
+                  {prefs.fontSize}
+                </span>
+                <button
+                  onClick={() => setPrefs((p) => ({ ...p, fontSize: Math.min(40, p.fontSize + 2) }))}
+                  className="px-2 py-1 text-xs font-semibold transition hover:opacity-80"
+                  title="Aumentar fonte"
+                  aria-label="Aumentar fonte"
+                >
+                  A+
+                </button>
+              </>
+            )}
           </div>
           {!isEditable && document.zone === 'public' && (
             <button
@@ -1276,42 +1305,52 @@ export function ReaderView({
             </div>
           </div>
 
+          {document.format !== 'PDF' && (
+            <SliderRow
+              label={`Fonte (${prefs.fontSize}px)`}
+              min={12}
+              max={40}
+              step={1}
+              value={prefs.fontSize}
+              muted={t.muted}
+              onChange={(v) => setPrefs((p) => ({ ...p, fontSize: v }))}
+            />
+          )}
           <SliderRow
-            label={`Fonte (${prefs.fontSize}px)`}
-            min={12}
-            max={40}
-            step={1}
-            value={prefs.fontSize}
-            muted={t.muted}
-            onChange={(v) => setPrefs((p) => ({ ...p, fontSize: v }))}
-          />
-          <SliderRow
-            label={`Coluna (${prefs.maxWidth}px)`}
-            min={520}
-            max={960}
+            label={
+              document.format === 'PDF'
+                ? `Zoom (${Math.round((prefs.maxWidth / 700) * 100)}%)`
+                : `Coluna (${prefs.maxWidth}px)`
+            }
+            min={document.format === 'PDF' ? 420 : 520}
+            max={document.format === 'PDF' ? 1600 : 960}
             step={20}
             value={prefs.maxWidth}
             muted={t.muted}
             onChange={(v) => setPrefs((p) => ({ ...p, maxWidth: v }))}
           />
-          <SliderRow
-            label={`Entrelinha (${prefs.lineHeight.toFixed(2)})`}
-            min={1.4}
-            max={2.1}
-            step={0.05}
-            value={prefs.lineHeight}
-            muted={t.muted}
-            onChange={(v) => setPrefs((p) => ({ ...p, lineHeight: v }))}
-          />
-          <SliderRow
-            label={`Margem (${prefs.marginX}px)`}
-            min={16}
-            max={80}
-            step={4}
-            value={prefs.marginX}
-            muted={t.muted}
-            onChange={(v) => setPrefs((p) => ({ ...p, marginX: v }))}
-          />
+          {document.format !== 'PDF' && (
+            <>
+              <SliderRow
+                label={`Entrelinha (${prefs.lineHeight.toFixed(2)})`}
+                min={1.4}
+                max={2.1}
+                step={0.05}
+                value={prefs.lineHeight}
+                muted={t.muted}
+                onChange={(v) => setPrefs((p) => ({ ...p, lineHeight: v }))}
+              />
+              <SliderRow
+                label={`Margem (${prefs.marginX}px)`}
+                min={8}
+                max={80}
+                step={4}
+                value={prefs.marginX}
+                muted={t.muted}
+                onChange={(v) => setPrefs((p) => ({ ...p, marginX: v }))}
+              />
+            </>
+          )}
         </div>
       )}
 
@@ -1414,6 +1453,7 @@ export function ReaderView({
                 fontFamily={getReaderFontCss(prefs.fontFamily)}
                 fontSize={prefs.fontSize}
                 lineHeight={prefs.lineHeight}
+                marginX={prefs.marginX}
                 maxWidth={prefs.maxWidth}
                 onProgress={handleEpubProgress}
                 onToggleChrome={handleToggleChrome}

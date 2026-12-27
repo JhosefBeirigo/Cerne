@@ -1911,7 +1911,7 @@ export function App() {
             </button>
             <button
               onClick={() => setSanitizeOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              className="hidden items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary md:flex"
               title="Sanitizar biblioteca (capas, nomes e duplicados)"
             >
               <BookImage className="h-3.5 w-3.5" />

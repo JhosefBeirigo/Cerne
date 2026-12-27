@@ -340,15 +340,26 @@ function LazyNativePdfPage({
                 }
               });
           }
-          onVisible?.(page);
         }
       },
       { rootMargin: '400px 0px 400px 0px', threshold: 0 },
     );
+    const visibleObserver = onVisible
+      ? new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              onVisible(page);
+            }
+          },
+          { rootMargin: '-25% 0px -55% 0px', threshold: 0 },
+        )
+      : null;
     observer.observe(el);
+    visibleObserver?.observe(el);
     return () => {
       cancelled = true;
       observer.disconnect();
+      visibleObserver?.disconnect();
     };
   }, [page, dpi, fetchPage, onVisible, onFirstPageError]);
 
@@ -563,16 +574,28 @@ function LazyPdfJsPage({
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
+        if (entries.some((e) => e.isIntersecting)) {
           setVisible(true);
-          onVisible?.(page);
         }
       },
       { rootMargin: '400px 0px 400px 0px', threshold: 0 },
     );
+    const visibleObserver = onVisible
+      ? new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              onVisible(page);
+            }
+          },
+          { rootMargin: '-25% 0px -55% 0px', threshold: 0 },
+        )
+      : null;
     observer.observe(el);
-    return () => observer.disconnect();
+    visibleObserver?.observe(el);
+    return () => {
+      observer.disconnect();
+      visibleObserver?.disconnect();
+    };
   }, [page, onVisible]);
 
   useEffect(() => {

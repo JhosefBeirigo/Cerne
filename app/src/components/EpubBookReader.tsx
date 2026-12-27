@@ -30,6 +30,7 @@ export interface EpubBookReaderProps {
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
+  marginX?: number;
   maxWidth: number;
   onProgress: (percent: number, page: number, totalPages: number, cfi?: string) => void;
   onToggleChrome: () => void;
@@ -124,6 +125,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     fontFamily,
     fontSize,
     lineHeight,
+    marginX = 18,
     maxWidth,
     onProgress,
     onToggleChrome,
@@ -344,6 +346,20 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             } else if (ke.key === 'ArrowLeft' || ke.key === 'PageUp') {
               ke.preventDefault();
               void view?.prev?.();
+            } else {
+              // Repassa atalhos (f, b, r, g, ?, Ctrl+0/1/2/3/+/-, Escape) do iframe para o ReaderView.
+              window.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                  key: ke.key,
+                  code: ke.code,
+                  ctrlKey: ke.ctrlKey,
+                  metaKey: ke.metaKey,
+                  shiftKey: ke.shiftKey,
+                  altKey: ke.altKey,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
             }
           });
         };
@@ -366,9 +382,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             layoutModeRef.current === 'scroll' ? 'scrolled' : 'paginated',
           );
           renderer.setAttribute('gap', '4%');
-          renderer.setAttribute('margin', '16px');
+          renderer.setAttribute('margin', `${Math.max(8, Math.min(80, marginX))}px`);
           renderer.setAttribute('max-inline-size', `${Math.max(480, maxWidth)}px`);
-          renderer.setAttribute('max-column-count', '1');
+          renderer.setAttribute('max-column-count', window.innerWidth >= 1100 ? '2' : '1');
           renderer.setStyles?.(buildStyles(stylesRef.current));
         }
 
@@ -428,18 +444,19 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     const renderer = viewRef.current?.renderer;
     if (!renderer) return;
     renderer.setAttribute('flow', layoutMode === 'scroll' ? 'scrolled' : 'paginated');
-    renderer.setAttribute('max-column-count', '1');
+    renderer.setAttribute('max-column-count', window.innerWidth >= 1100 ? '2' : '1');
   }, [layoutMode]);
 
-  // Atualiza tema, fonte, tamanho e espaçamento ao vivo.
+  // Atualiza tema, fonte, tamanho, margem e espaçamento ao vivo.
   useEffect(() => {
     const renderer = viewRef.current?.renderer;
     if (!renderer) return;
+    renderer.setAttribute('margin', `${Math.max(8, Math.min(80, marginX))}px`);
     renderer.setAttribute('max-inline-size', `${Math.max(480, maxWidth)}px`);
     renderer.setStyles?.(
       buildStyles({ bgColor, textColor, fontFamily, fontSize, lineHeight }),
     );
-  }, [bgColor, textColor, fontFamily, fontSize, lineHeight, maxWidth]);
+  }, [bgColor, textColor, fontFamily, fontSize, lineHeight, marginX, maxWidth]);
 
   // Fecha a gaveta de sumário com Escape.
   useEffect(() => {
