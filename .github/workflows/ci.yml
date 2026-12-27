@@ -25,6 +25,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Gate cargo tree (cerne-desktop sem parsers/extratores/zip)
         run: |
+          set -euo pipefail
           TREE=$(cargo tree -p cerne-desktop --edges normal)
           for forbidden in indexer-worker extractor-runtime extractors epub-sanitize pdfium-render calamine lightningcss zip; do
             if echo "$TREE" | grep -qE "\\b${forbidden}\\b"; then
@@ -32,6 +33,10 @@ jobs:
               exit 1
             fi
           done
+      - name: cargo-deny (advisories, licenças e fontes)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
 
   frontend:
     runs-on: ubuntu-latest
@@ -47,3 +52,5 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - run: npm ci
       - run: npm run build
+      - name: npm audit (high/critical)
+        run: npm audit --audit-level=high

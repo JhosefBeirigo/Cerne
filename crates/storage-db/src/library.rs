@@ -768,6 +768,18 @@ impl StorageDb {
                 ));
             }
         }
+        let conflict_active: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM files WHERE relative_path = ?1 AND is_deleted = 0 AND seq <> ?2;",
+                params![relative_path, seq],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if conflict_active.is_some() {
+            return Err(StorageError::InvalidArgument(
+                "já existe um arquivo ativo com o mesmo caminho",
+            ));
+        }
         tx.execute(
             "UPDATE files SET is_deleted = 0, deleted_at_ms = NULL WHERE seq = ?1;",
             params![seq],

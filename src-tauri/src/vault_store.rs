@@ -196,6 +196,41 @@ pub fn read_vault_blob(
     Ok(plain)
 }
 
+fn next_catalog_hlc(catalog: &CatalogV1, wall_ms: u64, device_id: [u8; 16]) -> CatalogHlc {
+    let mut max_wall = wall_ms;
+    let mut max_counter = 0u32;
+    let mut saw_at_max = false;
+    for e in &catalog.entries {
+        for h in [e.path_hlc, e.content_hlc] {
+            if h.wall_ms > max_wall {
+                max_wall = h.wall_ms;
+                max_counter = h.counter;
+                saw_at_max = true;
+            } else if h.wall_ms == max_wall {
+                max_counter = max_counter.max(h.counter);
+                saw_at_max = true;
+            }
+        }
+        if let Some(ref d) = e.deleted {
+            let h = d.hlc;
+            if h.wall_ms > max_wall {
+                max_wall = h.wall_ms;
+                max_counter = h.counter;
+                saw_at_max = true;
+            } else if h.wall_ms == max_wall {
+                max_counter = max_counter.max(h.counter);
+                saw_at_max = true;
+            }
+        }
+    }
+    let counter = if saw_at_max {
+        max_counter.saturating_add(1)
+    } else {
+        0
+    };
+    CatalogHlc::new(max_wall, counter, device_id)
+}
+
 /// Insere ou atualiza um arquivo cifrado no Cofre, atualizando blob + `CVCT` + `vault_state.enc`.
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_vault_entry(
@@ -212,16 +247,29 @@ pub fn upsert_vault_entry(
     validate_logical_path(&normalized).map_err(|_| "caminho lógico inválido no Cofre".to_string())?;
 
     let mut catalog = load_local_catalog(data_dir, dek, name_key, vstate)?;
-    let new_blob_uuid = random_uuid16()?;
-    put_vault_blob(data_dir, dek, new_blob_uuid, plaintext)?;
-
-    let wall = u64::try_from(now_ms()).unwrap_or(0);
-    let hlc = CatalogHlc::new(wall, 0, vstate.vault_device_id);
-
     let entry_uuid = match existing_entry_id {
         Some(hex_id) => parse_hex16(hex_id)?,
         None => random_uuid16()?,
     };
+    if catalog.entries.iter().any(|e| {
+        e.deleted.is_none() && e.entry_uuid != entry_uuid && e.logical_path == normalized
+    }) {
+        return Err("já existe outro arquivo ativo com este caminho no Cofre".to_string());
+    }
+    if existing_entry_id.is_some()
+        && !catalog
+            .entries
+            .iter()
+            .any(|e| e.entry_uuid == entry_uuid && e.deleted.is_none())
+    {
+        return Err("entrada do Cofre não encontrada para atualização".to_string());
+    }
+
+    let new_blob_uuid = random_uuid16()?;
+    put_vault_blob(data_dir, dek, new_blob_uuid, plaintext)?;
+
+    let wall = u64::try_from(now_ms()).unwrap_or(0);
+    let hlc = next_catalog_hlc(&catalog, wall, vstate.vault_device_id);
 
     let updated_entry = if let Some(existing) = catalog
         .entries
@@ -273,7 +321,7 @@ pub fn delete_vault_entry(
     let target_uuid = parse_hex16(entry_id)?;
     let mut catalog = load_local_catalog(data_dir, dek, name_key, vstate)?;
     let wall = u64::try_from(now_ms()).unwrap_or(0);
-    let hlc = CatalogHlc::new(wall, 0, vstate.vault_device_id);
+    let hlc = next_catalog_hlc(&catalog, wall, vstate.vault_device_id);
 
     let entry = catalog
         .entries

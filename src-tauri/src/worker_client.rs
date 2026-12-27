@@ -189,8 +189,17 @@ fn run_single_request(req: &WorkerReq<'_>) -> Result<WorkerResp, String> {
         }
     };
 
-    // Garante encerramento sem processo zumbi nem trava no wait().
-    let _ = child.kill();
+    // Tenta encerramento limpo quando houve resposta válida; força kill apenas se necessário.
+    if outcome.is_ok() {
+        if let Ok(None) = child.try_wait() {
+            std::thread::sleep(Duration::from_millis(15));
+            if let Ok(None) = child.try_wait() {
+                let _ = child.kill();
+            }
+        }
+    } else {
+        let _ = child.kill();
+    }
     let _ = child.wait();
     outcome
 }

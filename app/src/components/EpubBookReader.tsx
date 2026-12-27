@@ -26,8 +26,30 @@ function sanitizeChapterDocument(doc: Document | null | undefined) {
   if (!doc) return;
   if (doc.head) {
     doc.head
-      .querySelectorAll('script, iframe, object, embed, meta[http-equiv="refresh"], base, link[rel="import"], link[href^="http"], link[href^="//"]')
-      .forEach((el) => el.remove());
+      .querySelectorAll('script, iframe, object, embed, meta, base, link')
+      .forEach((el) => {
+        if (el.tagName.toLowerCase() === 'link') {
+          const rel = (el.getAttribute('rel') ?? '').trim().toLowerCase();
+          const href = (el.getAttribute('href') ?? '').trim().toLowerCase();
+          if (
+            rel === 'stylesheet' &&
+            !href.startsWith('http:') &&
+            !href.startsWith('https:') &&
+            !href.startsWith('//') &&
+            !href.startsWith('javascript:')
+          ) {
+            return;
+          }
+        }
+        el.remove();
+      });
+    const cspMeta = doc.createElement('meta');
+    cspMeta.setAttribute('http-equiv', 'Content-Security-Policy');
+    cspMeta.setAttribute(
+      'content',
+      "default-src 'none'; script-src 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob:;",
+    );
+    doc.head.prepend(cspMeta);
   }
   if (!doc.body) return;
   const cleanHtml = DOMPurify.sanitize(doc.body.innerHTML, {

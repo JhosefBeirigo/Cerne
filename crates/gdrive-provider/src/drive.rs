@@ -1143,24 +1143,6 @@ impl<T: HttpTransport> GDriveClient<T> {
     }
 
     pub fn list_revisions(&mut self, file_id: &str) -> Result<Vec<DriveRevision>, GDriveError> {
-        let mut url = build_file_url(DRIVE_API_BASE, Some(file_id))?;
-        {
-            let mut segs = url
-                .path_segments_mut()
-                .map_err(|_| GDriveError::InvalidConfig("URL base sem path"))?;
-            segs.push("revisions");
-        }
-        url.query_pairs_mut()
-            .append_pair("fields", "revisions(id,modifiedTime,keepForever,size)");
-        let resp = self.send(HttpRequest {
-            method: HttpMethod::Get,
-            url: url.into(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        })?;
-        if resp.status != 200 {
-            return Err(GDriveError::HttpStatus(resp.status));
-        }
         #[derive(Deserialize)]
         struct RevDto {
             id: String,
@@ -1175,19 +1157,71 @@ impl<T: HttpTransport> GDriveClient<T> {
         struct RevListDto {
             #[serde(default)]
             revisions: Vec<RevDto>,
+            #[serde(rename = "nextPageToken", default)]
+            next_page_token: Option<String>,
         }
-        let parsed: RevListDto = serde_json::from_slice(&resp.body)
-            .map_err(|_| GDriveError::InvalidResponse("JSON de revisões inválido"))?;
-        Ok(parsed
-            .revisions
-            .into_iter()
-            .map(|r| DriveRevision {
-                id: r.id,
-                modified_time_ms: r.modified_time.as_deref().and_then(parse_rfc3339_ms),
-                keep_forever: r.keep_forever,
-                size: r.size.as_deref().and_then(|s| s.parse::<u64>().ok()),
-            })
-            .collect())
+
+        let mut all = Vec::new();
+        let mut page_token: Option<String> = None;
+        let mut seen_tokens = std::collections::BTreeSet::new();
+        let mut pages = 0usize;
+
+        loop {
+            pages += 1;
+            if pages > MAX_LIST_PAGES {
+                return Err(GDriveError::InvalidResponse(
+                    "paginação de revisões excedeu o limite",
+                ));
+            }
+            let mut url = build_file_url(DRIVE_API_BASE, Some(file_id))?;
+            {
+                let mut segs = url
+                    .path_segments_mut()
+                    .map_err(|_| GDriveError::InvalidConfig("URL base sem path"))?;
+                segs.push("revisions");
+            }
+            {
+                let mut qp = url.query_pairs_mut();
+                qp.append_pair(
+                    "fields",
+                    "nextPageToken,revisions(id,modifiedTime,keepForever,size)",
+                );
+                qp.append_pair("pageSize", "100");
+                if let Some(ref tok) = page_token {
+                    qp.append_pair("pageToken", tok);
+                }
+            }
+            let resp = self.send(HttpRequest {
+                method: HttpMethod::Get,
+                url: url.into(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })?;
+            if resp.status != 200 {
+                return Err(GDriveError::HttpStatus(resp.status));
+            }
+            let parsed: RevListDto = serde_json::from_slice(&resp.body)
+                .map_err(|_| GDriveError::InvalidResponse("JSON de revisões inválido"))?;
+            for r in parsed.revisions {
+                all.push(DriveRevision {
+                    id: r.id,
+                    modified_time_ms: r.modified_time.as_deref().and_then(parse_rfc3339_ms),
+                    keep_forever: r.keep_forever,
+                    size: r.size.as_deref().and_then(|s| s.parse::<u64>().ok()),
+                });
+            }
+            if let Some(next) = parsed.next_page_token.filter(|s| !s.is_empty()) {
+                if !seen_tokens.insert(next.clone()) {
+                    return Err(GDriveError::InvalidResponse(
+                        "ciclo detectado em nextPageToken de revisões",
+                    ));
+                }
+                page_token = Some(next);
+            } else {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     pub fn download_bytes(&mut self, file_id: &str) -> Result<Vec<u8>, GDriveError> {
@@ -1359,6 +1393,9 @@ impl<T: HttpTransport> GDriveClient<T> {
             let dto: DriveChangesDto = serde_json::from_slice(&resp.body)
                 .map_err(|_| GDriveError::InvalidResponse("JSON de changes inválido"))?;
             for c in dto.changes {
+                if !c.file_id.is_empty() {
+                    validate_drive_id(&c.file_id)?;
+                }
                 let file = c.file;
                 all_changes.push(DriveChange {
                     change_type: c.change_type,

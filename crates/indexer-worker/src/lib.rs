@@ -236,13 +236,14 @@ pub fn apply_linux_hardening() -> Result<HardeningStatus, String> {
     let target_nofile = cur_nofile
         .maximum
         .map_or(DEFAULT_WORKER_MAX_NOFILE, |m| m.min(DEFAULT_WORKER_MAX_NOFILE));
-    let _ = setrlimit(
+    setrlimit(
         Resource::Nofile,
         Rlimit {
             current: Some(target_nofile),
             maximum: Some(target_nofile),
         },
-    );
+    )
+    .map_err(|e| format!("falha em RLIMIT_NOFILE={target_nofile}: {e}"))?;
     Ok(HardeningStatus::Applied {
         nofile_limit: target_nofile,
     })

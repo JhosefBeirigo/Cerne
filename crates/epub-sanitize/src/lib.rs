@@ -225,6 +225,9 @@ fn decode_entity(entity: &str) -> Option<String> {
             rest.parse::<u32>().ok()?
         };
         let ch = char::from_u32(code)?;
+        if ch == '\0' || ch == '\x7f' || (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')) {
+            return None;
+        }
         return Some(ch.to_string());
     }
     decode_named_entity(entity).map(ToString::to_string)
@@ -633,6 +636,10 @@ pub fn sanitize_html(html: &str) -> Result<String, SanitizeError> {
         }
     }
 
+    if !csp_injected && !out.is_empty() {
+        out.insert_str(0, EPUB_CSP_META);
+    }
+
     Ok(out)
 }
 
@@ -658,13 +665,13 @@ fn emit_start_tag(
                 if is_unsafe_url_inner(&val, true) {
                     continue;
                 }
-                val
+                val.chars().filter(|c| !c.is_control()).collect()
             }
             "src" => {
                 if is_unsafe_url_inner(&val, false) {
                     continue;
                 }
-                val
+                val.chars().filter(|c| !c.is_control()).collect()
             }
             "style" => {
                 let css = sanitize_css_declarations(&val);

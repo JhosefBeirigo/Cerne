@@ -628,9 +628,7 @@ impl StorageDb {
         Ok(())
     }
 
-    /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5 (`AND` implícito;
-    /// ordem livre). Aceita `off-line`, `arquivo.pdf`, `c++`, `12:30`, aspas e até `MAX_LITERAL_TERMS`.
-    pub fn search_body_literal(&self, user_input: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
+    fn build_literal_fts_query(user_input: &str) -> Result<String, StorageError> {
         const MAX_LITERAL_TERMS: usize = 64;
         if user_input.len() > MAX_QUERY_BYTES * 2 {
             return Err(StorageError::InvalidQuery);
@@ -652,7 +650,13 @@ impl StorageDb {
             }
             terms.push(format!("\"{}\"", t.replace('"', "\"\"")));
         }
-        let query = terms.join(" ");
+        Ok(terms.join(" "))
+    }
+
+    /// Busca literal segura: envolve cada termo separado por espaço em aspas FTS5 (`AND` implícito;
+    /// ordem livre). Aceita `off-line`, `arquivo.pdf`, `c++`, `12:30`, aspas e até `MAX_LITERAL_TERMS`.
+    pub fn search_body_literal(&self, user_input: &str, limit: usize) -> Result<Vec<SearchHit>, StorageError> {
+        let query = Self::build_literal_fts_query(user_input)?;
         self.execute_fts_body_query(&query, limit)
     }
 
@@ -663,28 +667,7 @@ impl StorageDb {
         user_input: &str,
         limit: usize,
     ) -> Result<Vec<SearchHit>, StorageError> {
-        const MAX_LITERAL_TERMS: usize = 64;
-        if user_input.len() > MAX_QUERY_BYTES * 2 {
-            return Err(StorageError::InvalidQuery);
-        }
-        let trimmed = user_input.trim();
-        if trimmed.is_empty() || trimmed.len() > MAX_QUERY_BYTES {
-            return Err(StorageError::InvalidQuery);
-        }
-        if trimmed
-            .chars()
-            .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
-        {
-            return Err(StorageError::InvalidQuery);
-        }
-        let mut terms = Vec::new();
-        for t in trimmed.split_whitespace() {
-            if terms.len() >= MAX_LITERAL_TERMS {
-                return Err(StorageError::InvalidQuery);
-            }
-            terms.push(format!("\"{}\"", t.replace('"', "\"\"")));
-        }
-        let query = terms.join(" ");
+        let query = Self::build_literal_fts_query(user_input)?;
         if limit == 0 {
             return Ok(Vec::new());
         }

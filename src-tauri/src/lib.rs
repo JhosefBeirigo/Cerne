@@ -517,14 +517,20 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
     let doc_dtos = files
         .drain(..)
         .map(|f| {
-            let excerpt = if matches!(f.extension.to_ascii_lowercase().as_str(), "md" | "txt") {
+            let excerpt = if !f.is_deleted
+                && matches!(f.extension.to_ascii_lowercase().as_str(), "md" | "txt")
+            {
                 read_note_excerpt(&state.data_dir, &f.id)
             } else {
                 String::new()
             };
             let (current_page, total_pages) =
                 parse_page_position(f.reading_position_ref.as_deref());
-            let cover_url = read_cover_data_url(&state.data_dir, &f.id);
+            let cover_url = if f.is_deleted {
+                None
+            } else {
+                read_cover_data_url(&state.data_dir, &f.id)
+            };
             DocumentDto {
                 id: f.id,
                 zone: "public",
@@ -968,10 +974,8 @@ fn read_note_content(state: State<'_, AppState>, file_id: String) -> Result<Stri
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        db.list_active_files()
+        db.has_active_file(&file_id)
             .map_err(|_| "falha ao consultar documento".to_string())?
-            .into_iter()
-            .any(|f| f.id == file_id)
     };
     if !exists {
         return Err("documento não encontrado".to_string());
@@ -981,7 +985,7 @@ fn read_note_content(state: State<'_, AppState>, file_id: String) -> Result<Stri
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
     let file = opts
         .open(&target_file)
@@ -1023,10 +1027,8 @@ fn update_note(
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
         let active = db
-            .list_active_files()
-            .map_err(|_| "falha ao consultar banco".to_string())?
-            .into_iter()
-            .any(|f| f.id == file_id);
+            .has_active_file(&file_id)
+            .map_err(|_| "falha ao consultar banco".to_string())?;
         if !active {
             return Err("documento não encontrado".to_string());
         }

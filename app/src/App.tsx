@@ -501,6 +501,8 @@ export function App() {
       setFolders((prev) => prev.filter((f) => f.zone !== 'vault'));
     }
     previewBuffersRef.current.clear();
+    setSearchQuery('');
+    setFtsMatchIds(null);
     setVaultUnlocked(false);
     setNewNoteOpen(false);
     setReaderDocId(null);

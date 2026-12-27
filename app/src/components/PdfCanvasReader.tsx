@@ -49,7 +49,10 @@ export default function PdfCanvasReader({
 
     void loadingTask.promise
       .then((doc) => {
-        if (cancelled) return;
+        if (cancelled) {
+          void loadingTask.destroy().catch(() => {});
+          return;
+        }
         setPdfDoc(doc);
         onLoadedPagesRef.current(doc.numPages);
       })

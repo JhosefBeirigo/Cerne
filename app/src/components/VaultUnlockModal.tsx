@@ -159,6 +159,8 @@ export function VaultUnlockModal({
               <input
                 type="password"
                 autoFocus
+                autoComplete="off"
+                spellCheck={false}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Digite sua senha-mestra"
@@ -173,6 +175,8 @@ export function VaultUnlockModal({
               <textarea
                 rows={2}
                 autoFocus
+                autoComplete="off"
+                spellCheck={false}
                 value={recoveryKey}
                 onChange={(e) => setRecoveryKey(normalizeRecoveryKey(e.target.value))}
                 placeholder="XXXXX-XXXXX-XXXXX-..."

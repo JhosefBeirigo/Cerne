@@ -496,7 +496,7 @@ pub fn extract_spreadsheet_text<R: Read + Seek>(
         return Err(ExtractError::ArchiveTooLarge(buf.len() as u64));
     }
 
-    // Pré-validação anti-ZIP-bomb para planilhas baseadas em ZIP (.xlsx / .ods) antes do calamine.
+    // Pré-validação anti-ZIP-bomb em streaming (bytes REAIS descomprimidos) antes do calamine.
     if buf.starts_with(b"PK\x03\x04") {
         let mut zip = ZipArchive::new(std::io::Cursor::new(&buf))
             .map_err(|e| ExtractError::ZipError(e.to_string()))?;
@@ -505,25 +505,43 @@ pub fn extract_spreadsheet_text<R: Read + Seek>(
         }
         let mut seen_names = BTreeSet::new();
         let mut seen_offsets = BTreeSet::new();
-        let mut total_uncompressed: u64 = 0;
+        let mut total_actual: u64 = 0;
         for i in 0..zip.len() {
             let entry = zip
-                .by_index_raw(i)
+                .by_index(i)
                 .map_err(|e| ExtractError::ZipError(e.to_string()))?;
             let name = entry.name().to_string();
+            if name.starts_with('/')
+                || name.contains('\\')
+                || name.split('/').any(|seg| seg == "..")
+            {
+                return Err(ExtractError::DuplicateEntry(sanitize_error_name(&name)));
+            }
             if !seen_names.insert(name.clone()) {
                 return Err(ExtractError::DuplicateEntry(sanitize_error_name(&name)));
             }
             if !seen_offsets.insert(entry.data_start()) {
                 return Err(ExtractError::DuplicateEntry(sanitize_error_name(&name)));
             }
-            let declared = entry.size();
             let compressed = entry.compressed_size();
-            check_compression_ratio(&name, compressed, declared, limits.max_compression_ratio)?;
-            total_uncompressed = total_uncompressed.saturating_add(declared);
-            if total_uncompressed > limits.max_total_decompressed_bytes {
+            let remaining = limits.max_total_decompressed_bytes.saturating_sub(total_actual);
+            let entry_cap = limits.max_entry_bytes.min(remaining);
+            let actual = std::io::copy(
+                &mut entry.take(entry_cap.saturating_add(1)),
+                &mut std::io::sink(),
+            )
+            .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+            if actual > limits.max_entry_bytes {
+                return Err(ExtractError::EntryTooLarge {
+                    name: sanitize_error_name(&name),
+                    size: actual,
+                });
+            }
+            if actual > remaining {
                 return Err(ExtractError::BudgetExceeded);
             }
+            check_compression_ratio(&name, compressed, actual, limits.max_compression_ratio)?;
+            total_actual = total_actual.saturating_add(actual);
         }
     }
 

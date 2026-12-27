@@ -145,6 +145,8 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
                 type="password"
                 autoFocus
                 required
+                autoComplete="new-password"
+                spellCheck={false}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Escolha uma frase-senha forte"
@@ -158,6 +160,8 @@ export function VaultSetupModal({ open, onClose, onComplete }: VaultSetupModalPr
               <input
                 type="password"
                 required
+                autoComplete="new-password"
+                spellCheck={false}
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 placeholder="Repita a senha-mestra"

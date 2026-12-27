@@ -55,7 +55,7 @@ fn is_safe_executable(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
     if !meta.is_file() {
@@ -63,10 +63,10 @@ fn is_safe_executable(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let mode = meta.permissions().mode();
-        // Exige bit de execução e rejeita binários graváveis por grupo/outros.
-        if (mode & 0o111) == 0 || (mode & 0o022) != 0 {
+        // Exige ownership root, bit de execução e rejeita binários graváveis por grupo/outros.
+        if meta.uid() != 0 || (mode & 0o111) == 0 || (mode & 0o022) != 0 {
             return false;
         }
     }
