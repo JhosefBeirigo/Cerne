@@ -48,17 +48,37 @@ enum WorkerResp {
     },
 }
 
+fn is_safe_worker_binary(p: &Path) -> bool {
+    if !p.is_absolute() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn find_worker_binary() -> Option<PathBuf> {
     if let Some(env_path) = std::env::var_os("CERNE_WORKER_BIN") {
         let p = PathBuf::from(env_path);
-        if p.is_absolute() && p.is_file() {
+        if is_safe_worker_binary(&p) {
             return Some(p);
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let sibling = dir.join("cerne-indexer-worker");
-            if sibling.is_file() {
+            if is_safe_worker_binary(&sibling) {
                 return Some(sibling);
             }
         }

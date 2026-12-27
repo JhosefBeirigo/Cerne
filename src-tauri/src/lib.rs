@@ -397,6 +397,11 @@ fn ext_to_format(ext: &str) -> String {
         "pdf" => "PDF",
         "epub" => "EPUB",
         "docx" => "DOCX",
+        "odt" => "ODT",
+        "xlsx" => "XLSX",
+        "ods" => "ODS",
+        "xls" => "XLS",
+        "html" | "xhtml" | "htm" => "HTML",
         "md" => "MD",
         _ => "TXT",
     }
@@ -408,6 +413,12 @@ fn ext_to_mime(ext: &str) -> &'static str {
         "pdf" => "application/pdf",
         "epub" => "application/epub+zip",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "xls" => "application/vnd.ms-excel",
+        "html" | "xhtml" => "application/xhtml+xml",
+        "htm" => "text/html",
         "md" => "text/markdown",
         _ => "text/plain",
     }
@@ -676,9 +687,9 @@ fn create_note(
             body_text: Some(&content),
         })
     };
-    if let Err(err) = insert_res {
+    if insert_res.is_err() {
         let _ = fs::remove_file(&target_file);
-        return Err(format!("não foi possível registrar a nota: {err}"));
+        return Err("não foi possível registrar a nota".to_string());
     }
 
     Ok(DocumentDto {
@@ -1112,8 +1123,15 @@ fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), St
     Ok(())
 }
 
+fn is_allowed_ui_setting_key(key: &str) -> bool {
+    key.starts_with("ui.") || key.starts_with("reader.")
+}
+
 #[tauri::command]
 fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    if !is_allowed_ui_setting_key(&key) {
+        return Err("chave de configuração não permitida".to_string());
+    }
     let db = state
         .db
         .lock()
@@ -1124,6 +1142,9 @@ fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>
 
 #[tauri::command]
 fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    if !is_allowed_ui_setting_key(&key) {
+        return Err("chave de configuração não permitida".to_string());
+    }
     let mut db = state
         .db
         .lock()
@@ -1567,9 +1588,11 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    if let Err(err) = ensure_default_folders(&mut db) {
-        eprintln!("cerne: falha ao preparar pastas iniciais: {err}");
-        std::process::exit(1);
+    if !db.is_read_only_future_schema() {
+        if let Err(err) = ensure_default_folders(&mut db) {
+            eprintln!("cerne: falha ao preparar pastas iniciais: {err}");
+            std::process::exit(1);
+        }
     }
 
     let app_state = AppState {

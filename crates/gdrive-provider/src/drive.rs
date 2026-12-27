@@ -935,22 +935,29 @@ impl<T: HttpTransport> GDriveClient<T> {
 
         let mut offset = 0usize;
         if options.resume_session_uri.is_some() {
-            if let Some(confirmed) = self.query_upload_offset(&session_uri, total_len)? {
-                let mut to_skip = confirmed;
-                let mut sink = [0u8; 8192];
-                while to_skip > 0 {
-                    let step = to_skip.min(sink.len());
-                    let n = reader
-                        .read(&mut sink[..step])
-                        .map_err(|e| GDriveError::Transport(e.to_string()))?;
-                    if n == 0 {
-                        return Err(GDriveError::InvalidConfig(
-                            "leitor terminou antes do offset de retomada",
-                        ));
+            match self.query_upload_offset(&session_uri, total_len)? {
+                Some(confirmed) => {
+                    let mut to_skip = confirmed;
+                    let mut sink = [0u8; 8192];
+                    while to_skip > 0 {
+                        let step = to_skip.min(sink.len());
+                        let n = reader
+                            .read(&mut sink[..step])
+                            .map_err(|e| GDriveError::Transport(e.to_string()))?;
+                        if n == 0 {
+                            return Err(GDriveError::InvalidConfig(
+                                "leitor terminou antes do offset de retomada",
+                            ));
+                        }
+                        to_skip -= n;
                     }
-                    to_skip -= n;
+                    offset = confirmed;
                 }
-                offset = confirmed;
+                None => {
+                    return Err(GDriveError::InvalidResponse(
+                        "upload retomado já foi finalizado no servidor; reconcilie antes de reenviar",
+                    ));
+                }
             }
         }
         let mut buf = Vec::with_capacity(RESUMABLE_CHUNK_SIZE);

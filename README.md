@@ -4,7 +4,7 @@
 
 O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em Markdown em um único aplicativo rápido, com busca por conteúdo e sincronização em nuvem usando a **própria conta do Google Drive do usuário** — sem servidores centrais mantidos pelo projeto.
 
-> **Status:** Workspace Rust com **9 membros** (**8 crates core + shell `cerne-desktop` Tauri v2**, `clippy -D warnings` limpo, `unsafe_code = "deny"`) + interface **React 18 + TypeScript + Vite + Tailwind** em [`app/`](app/).  
+> **Status:** Workspace Rust com **10 membros** (**9 crates core + shell `cerne-desktop` Tauri v2**, `clippy -D warnings` limpo, `unsafe_code = "deny"`) + interface **React 18 + TypeScript + Vite + Tailwind** em [`app/`](app/).  
 > **Arquitetura completa (v3.5):** [arquitetura_biblioteca_opensource.md](arquitetura_biblioteca_opensource.md) · **Roadmap de UI:** [docs/roadmap.md](docs/roadmap.md)
 
 ---
@@ -27,14 +27,14 @@ O **Cerne** unifica livros digitais, documentos, planilhas e notas próprias em 
 | :--- | :--- |
 | **UI / Frontend** | **React 18 + TypeScript + Vite + Tailwind CSS** (8 temas: Cerne Escuro/Claro, Dracula, Catppuccin Mocha/Latte, Nord, Gruvbox Dark, Solarized Light) |
 | **Shell Multiplataforma** | Tauri v2 (Linux x86_64/aarch64 & Android `minSdk 26`, NDK r28+ 16 KB — *build APK previsto para o final*) |
-| **Núcleo Rust** | `core-domain`, `storage-db` (SQLite *bundled* WAL + FTS5 bipartido), `vault-crypto`, `sync-engine`, `gdrive-provider`, `extractor-runtime`, `epub-sanitize`, `extractors` |
+| **Núcleo Rust** | `core-domain`, `storage-db` (SQLite *bundled* WAL + FTS5 bipartido), `vault-crypto`, `sync-engine`, `gdrive-provider`, `extractor-runtime`, `epub-sanitize`, `extractors`, `indexer-worker` |
 | **Nuvem** | Google Drive API v3 (`drive.file`, `changes.list`, upload resumível, `keepRevisionForever` em `.md`) |
 
 ### Formatos Suportados
 - **Edição nativa:** Markdown (`.md`), TXT.
-- **Leitura nativa (planejada):** EPUB (sanitizado), PDF (`PDF.js`).
-- **Indexação e extração atual:** `.txt`, `.md`, `.html`/`.xhtml`, `.epub` (endurecido contra ZIP bombs).
-- **Abertura externa / fases futuras:** `.xlsx`, `.ods`, `.xls`, `.csv`, `.docx`, `.odt`, e PDF escaneado via **Tesseract OCR** (feature Cargo `ocr`, desligada por padrão).
+- **Leitura nativa offline:** EPUB (`epubjs` + `DOMPurify`), PDF (`pdfjs-dist` v6 com canvas cap e `useWasm: false`).
+- **Indexação e extração atual:** `.txt`, `.md`, `.html`/`.xhtml`, `.epub` (OPF spine, 100:1), `.docx`, `.odt`, `.xlsx`, `.ods`, `.xls` (`calamine` com pré-validação ZIP).
+- **Fases futuras:** PDF escaneado via **Tesseract OCR** (feature Cargo `ocr`, desligada por padrão) e build Android APK.
 
 ---
 
@@ -61,8 +61,9 @@ cerne/
 │   ├── sync-engine/            # Codec CVCT/CVRD, merge causal determinístico, GC e SyncProvider tipado
 │   ├── gdrive-provider/        # OAuth 2.0 PKCE + cliente Google Drive API v3 (drive.file, streaming, changes)
 │   ├── epub-sanitize/          # Sanitizador XHTML/CSS/URL por allowlist estrita (quick-xml + cssparser)
-│   └── extractors/             # Extratores UTF-8/HTML/EPUB endurecidos contra ZIP bombs (OPF spine, 100:1)
-├── src-tauri/                  # Shell desktop Tauri v2 (isolado: sem extractors/epub-sanitize)
+│   ├── extractors/             # Extratores UTF-8/HTML/EPUB/DOCX/ODT/XLSX/ODS endurecidos contra ZIP bombs
+│   └── indexer-worker/         # Processo worker isolado (IPC framed, O_NOFOLLOW, PR_SET_DUMPABLE=0)
+├── src-tauri/                  # Shell desktop Tauri v2 (isolado: sem extractors/epub-sanitize/zip)
 ├── app/                        # Frontend React 18 + TypeScript + Vite + Tailwind
 ├── LICENSE                     # AGPL-3.0-or-later
 ├── deny.toml                   # Política cargo-deny (licenças e advisories)

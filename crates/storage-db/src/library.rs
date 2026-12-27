@@ -618,7 +618,7 @@ impl StorageDb {
         let new_rel = match parent_id {
             Some(pid) => {
                 let folder_path: String = tx.query_row(
-                    "SELECT logical_path FROM drive_folders WHERE drive_folder_id = ?1;",
+                    "SELECT logical_path FROM drive_folders WHERE drive_folder_id = ?1 AND role = 'USER' AND is_deleted = 0;",
                     params![pid],
                     |r| r.get(0),
                 )?;
@@ -722,16 +722,52 @@ impl StorageDb {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(i64, String, String)> = tx
+        struct RestoreRow {
+            seq: i64,
+            filename: String,
+            relative_path: String,
+            parent_folder_id: Option<String>,
+            local_sha256: Option<String>,
+        }
+        let row: Option<RestoreRow> = tx
             .query_row(
-                "SELECT seq, filename, relative_path FROM files WHERE id = ?1 AND is_deleted = 1;",
+                "SELECT seq, filename, relative_path, parent_folder_id, local_sha256 FROM files WHERE id = ?1 AND is_deleted = 1;",
                 params![file_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok(RestoreRow {
+                        seq: r.get(0)?,
+                        filename: r.get(1)?,
+                        relative_path: r.get(2)?,
+                        parent_folder_id: r.get(3)?,
+                        local_sha256: r.get(4)?,
+                    })
+                },
             )
             .optional()?;
-        let Some((seq, filename, relative_path)) = row else {
+        let Some(RestoreRow {
+            seq,
+            filename,
+            relative_path,
+            parent_folder_id,
+            local_sha256,
+        }) = row
+        else {
             return Ok(false);
         };
+        if let Some(ref pid) = parent_folder_id {
+            let parent_active: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM drive_folders WHERE drive_folder_id = ?1 AND is_deleted = 0;",
+                    params![pid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if parent_active.is_none() {
+                return Err(StorageError::InvalidArgument(
+                    "pasta pai está excluída; restaure ou mova o arquivo primeiro",
+                ));
+            }
+        }
         tx.execute(
             "UPDATE files SET is_deleted = 0, deleted_at_ms = NULL WHERE seq = ?1;",
             params![seq],
@@ -740,6 +776,17 @@ impl StorageDb {
             "INSERT INTO files_fts_meta (rowid, filename, relative_path) VALUES (?1, ?2, ?3);",
             params![seq, filename, relative_path],
         )?;
+        if let Some(sha) = local_sha256 {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok())
+                .unwrap_or(0);
+            tx.execute(
+                "INSERT OR REPLACE INTO index_queue (file_id, content_sha256, status, attempts, retry_after_ms, claimed_at_ms, last_error, updated_at_ms) VALUES (?1, ?2, 'PENDING', 0, 0, NULL, NULL, ?3);",
+                params![file_id, sha, now_ms],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }

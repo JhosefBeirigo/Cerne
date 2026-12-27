@@ -195,7 +195,8 @@ fn child_process_extracts_epub_plain_sanitizes_and_shuts_down_cleanly() {
         WorkerResponse::Sanitized { output } => {
             assert!(output.contains("Seguro"));
             assert!(output.contains("Content-Security-Policy"));
-            assert!(!output.contains("script"));
+            assert!(output.contains("script-src 'none'"));
+            assert!(!output.contains("<script"));
             assert!(!output.contains("onclick"));
         }
         other => panic!("esperado Sanitized, obtido {other:?}"),

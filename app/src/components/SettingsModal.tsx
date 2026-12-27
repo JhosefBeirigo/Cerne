@@ -571,14 +571,15 @@ export function SettingsModal({
                   </div>
                 </div>
                 <p className="text-[11px] leading-relaxed">
-                  Núcleo em Rust (8 crates: <code>core-domain</code>, <code>storage-db</code>,{' '}
+                  Núcleo em Rust (9 crates: <code>core-domain</code>, <code>storage-db</code>,{' '}
                   <code>vault-crypto</code>, <code>sync-engine</code>,{' '}
                   <code>gdrive-provider</code>, <code>extractor-runtime</code>,{' '}
-                  <code>epub-sanitize</code>, <code>extractors</code>), shell desktop Tauri v2 e
-                  interface React + TypeScript + Tailwind.
+                  <code>epub-sanitize</code>, <code>extractors</code>,{' '}
+                  <code>indexer-worker</code>), shell desktop Tauri v2 e interface React +
+                  TypeScript + Tailwind.
                 </p>
                 <div className="rounded-lg border border-surface-border bg-surface-bg p-3 text-[11px]">
-                  Licença proposta: <strong>AGPL-3.0-or-later</strong>
+                  Licença: <strong>AGPL-3.0-or-later</strong>
                 </div>
               </div>
             )}

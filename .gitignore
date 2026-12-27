@@ -26,6 +26,7 @@ src-tauri/gen/android/.gradle/
 index_cache_pending/
 vault_state.enc
 vault_header.cache
+vault_local/
 vault_staging/
 vault_tmp/
 .env

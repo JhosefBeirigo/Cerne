@@ -313,7 +313,7 @@ pub fn merge_catalogs(catalogs: &[CatalogV1]) -> Vec<CatalogEntry> {
                 } else {
                     maximal_live.iter().all(|lv| {
                         lv.head_blob_uuid == marker.deleted_after_blob
-                            || descends_from(marker.deleted_after_blob, lv.head_blob_uuid, &edges)
+                            || strictly_dominates(marker.deleted_after_blob, lv.head_blob_uuid, &edges)
                     })
                 }
             }

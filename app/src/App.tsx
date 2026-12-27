@@ -1230,13 +1230,11 @@ export function App() {
   const handleUpdateContent = useCallback(
     (id: string, content: string) => {
       const sizeBytes = new Blob([content]).size;
-      let targetDoc: LibraryDocument | undefined;
+      const targetDoc = documents.find((d) => d.id === id);
       setDocuments((prev) =>
-        prev.map((d) => {
-          if (d.id !== id) return d;
-          targetDoc = d;
-          return { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' };
-        }),
+        prev.map((d) =>
+          d.id === id ? { ...d, excerpt: content, sizeBytes, updatedAt: 'Agora' } : d,
+        ),
       );
       if (isTauriRuntime()) {
         if (targetDoc?.zone === 'vault') {
@@ -1253,7 +1251,7 @@ export function App() {
         }
       }
     },
-    [showToast],
+    [documents, showToast],
   );
 
   const readerDoc = useMemo(
@@ -1375,7 +1373,7 @@ export function App() {
               <input
                 type="file"
                 multiple
-                accept=".pdf,.epub,.docx,.md,.txt"
+                accept=".pdf,.epub,.docx,.odt,.xlsx,.ods,.xls,.html,.xhtml,.htm,.md,.txt"
                 className="hidden"
                 onChange={(e) => {
                   if (e.target.files?.length) handleImportFiles(e.target.files);

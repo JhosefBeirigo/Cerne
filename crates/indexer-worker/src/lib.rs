@@ -254,7 +254,18 @@ pub fn apply_linux_hardening() -> Result<HardeningStatus, String> {
 }
 
 fn is_forbidden_virtual_path(path: &Path) -> bool {
-    path.starts_with("/proc") || path.starts_with("/sys") || path.starts_with("/dev")
+    let check = |p: &Path| {
+        p.starts_with("/proc") || p.starts_with("/sys") || p.starts_with("/dev")
+    };
+    if check(path) {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if check(&canon) {
+            return true;
+        }
+    }
+    false
 }
 
 fn open_regular_nofollow(

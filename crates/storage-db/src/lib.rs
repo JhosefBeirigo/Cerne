@@ -692,8 +692,7 @@ impl StorageDb {
         if results.len() >= limit {
             return Ok(results);
         }
-        let remaining = i64::try_from((limit - results.len()).min(MAX_SEARCH_LIMIT))
-            .unwrap_or(MAX_SEARCH_LIMIT as i64);
+        let meta_limit = i64::try_from(limit.min(MAX_SEARCH_LIMIT)).unwrap_or(MAX_SEARCH_LIMIT as i64);
         let mut stmt = self.conn.prepare_cached(
             "SELECT f.id, f.relative_path, f.filename,
                     snippet(files_fts_meta, 1, ?1, ?2, '…', 12) AS snip
@@ -706,7 +705,7 @@ impl StorageDb {
         )?;
         let meta_hits: Vec<SearchHit> = stmt
             .query_map(
-                params![SNIPPET_OPEN_MARK, SNIPPET_CLOSE_MARK, query, remaining],
+                params![SNIPPET_OPEN_MARK, SNIPPET_CLOSE_MARK, query, meta_limit],
                 |row| {
                     Ok(SearchHit {
                         file_id: row.get(0)?,

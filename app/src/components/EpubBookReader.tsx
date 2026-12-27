@@ -21,13 +21,20 @@ export interface EpubBookReaderProps {
   onToggleChrome: () => void;
 }
 
-/** Defesa em profundidade usando DOMPurify sobre o HTML do capítulo EPUB. */
+/** Defesa em profundidade usando DOMPurify sobre `<head>` e `<body>` do capítulo EPUB. */
 function sanitizeChapterDocument(doc: Document | null | undefined) {
-  if (!doc || !doc.body) return;
+  if (!doc) return;
+  if (doc.head) {
+    doc.head
+      .querySelectorAll('script, iframe, object, embed, meta[http-equiv="refresh"], base, link[rel="import"], link[href^="http"], link[href^="//"]')
+      .forEach((el) => el.remove());
+  }
+  if (!doc.body) return;
   const cleanHtml = DOMPurify.sanitize(doc.body.innerHTML, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: [
       'script',
+      'style',
       'iframe',
       'object',
       'embed',
@@ -43,7 +50,7 @@ function sanitizeChapterDocument(doc: Document | null | undefined) {
       'svg',
       'math',
     ],
-    FORBID_ATTR: ['srcset', 'formaction', 'xlink:href'],
+    FORBID_ATTR: ['srcset', 'formaction', 'xlink:href', 'style'],
     ALLOW_UNKNOWN_PROTOCOLS: false,
   });
   doc.body.innerHTML = cleanHtml;

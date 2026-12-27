@@ -19,7 +19,10 @@ export async function extractPdfCover(data: ArrayBuffer): Promise<string | null>
     try {
       const page = await doc.getPage(1);
       const base = page.getViewport({ scale: 1 });
-      const scale = Math.min(1.5, 360 / Math.max(1, base.width));
+      const rawScale = Math.min(1.5, 360 / Math.max(1, base.width));
+      const maxPixels = 4_000_000;
+      const area = Math.max(1, base.width * rawScale * base.height * rawScale);
+      const scale = area > maxPixels ? rawScale * Math.sqrt(maxPixels / area) : rawScale;
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.floor(viewport.width));
@@ -50,6 +53,7 @@ export async function extractEpubCover(data: ArrayBuffer): Promise<string | null
       const resp = await fetch(blobUrl);
       const blob = await resp.blob();
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) return null;
+      if (blob.size > 3 * 1024 * 1024) return null;
       const dataUrl = await new Promise<string | null>((resolve) => {
         const reader = new FileReader();
         reader.onload = () =>

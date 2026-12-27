@@ -27,7 +27,8 @@ fn sanitize_html_allowlist_and_bypasses() {
 
     let clean = sanitize_html(hostile).unwrap();
     assert!(clean.contains(EPUB_CSP_META));
-    assert!(!clean.contains("script"));
+    let clean_without_csp = clean.replace(EPUB_CSP_META, "");
+    assert!(!clean_without_csp.contains("script"));
     assert!(!clean.contains("alert"));
     assert!(!clean.contains("iframe"));
     assert!(!clean.contains("still-blocked"));

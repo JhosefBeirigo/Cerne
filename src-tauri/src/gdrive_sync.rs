@@ -69,48 +69,62 @@ fn open_browser_url(url: &str) -> Result<(), String> {
     }
 }
 
-fn load_valid_access_token(expected_epoch: u64, state: &AppState) -> Result<Zeroizing<String>, String> {
-    let raw = kwallet::load_secret()?
-        .ok_or_else(|| "Google Drive não conectado (nenhum token no KWallet)".to_string())?;
-    let stored: StoredOAuthPayload =
-        serde_json::from_str(&raw).map_err(|_| "token armazenado inválido".to_string())?;
-    let now = u64::try_from(now_ms()).unwrap_or(0);
-    let current = TokenSet::new(
-        stored.access_token.clone(),
-        stored.refresh_token.clone(),
-        stored.expires_at_ms,
-    );
-    if !current.is_expired(now, 60_000) {
-        return Ok(Zeroizing::new(current.access_token().to_string()));
-    }
-    let refresh = current
-        .refresh_token()
-        .ok_or_else(|| "sessão expirada sem refresh_token; reconecte o Google Drive".to_string())?;
-    let mut cfg = OAuthConfig::new(&stored.client_id, REFRESH_DUMMY_REDIRECT);
-    cfg.client_secret = stored.client_secret.clone().map(Zeroizing::new);
-    let mut oauth_transport = ReqwestTransport::default_oauth().map_err(|e| e.to_string())?;
-    let refreshed = refresh_access_token(&mut oauth_transport, &cfg, refresh, now)
-        .map_err(|e| format!("falha ao renovar token OAuth: {e}"))?;
+async fn load_valid_access_token_async(
+    expected_epoch: u64,
+    state: &AppState,
+) -> Result<Zeroizing<String>, String> {
+    let (token, updated_json) = tauri::async_runtime::spawn_blocking(move || {
+        let raw = kwallet::load_secret()?.ok_or_else(|| {
+            "Google Drive não conectado (nenhum token no keyring)".to_string()
+        })?;
+        let stored: StoredOAuthPayload =
+            serde_json::from_str(&raw).map_err(|_| "token armazenado inválido".to_string())?;
+        let now = u64::try_from(now_ms()).unwrap_or(0);
+        let current = TokenSet::new(
+            stored.access_token.clone(),
+            stored.refresh_token.clone(),
+            stored.expires_at_ms,
+        );
+        if !current.is_expired(now, 60_000) {
+            return Ok::<_, String>((Zeroizing::new(current.access_token().to_string()), None));
+        }
+        let refresh = current.refresh_token().ok_or_else(|| {
+            "sessão expirada sem refresh_token; reconecte o Google Drive".to_string()
+        })?;
+        let mut cfg = OAuthConfig::new(&stored.client_id, REFRESH_DUMMY_REDIRECT);
+        cfg.client_secret = stored.client_secret.clone().map(Zeroizing::new);
+        let mut oauth_transport = ReqwestTransport::default_oauth().map_err(|e| e.to_string())?;
+        let refreshed = refresh_access_token(&mut oauth_transport, &cfg, refresh, now)
+            .map_err(|e| format!("falha ao renovar token OAuth: {e}"))?;
 
-    let updated = StoredOAuthPayload {
-        client_id: stored.client_id.clone(),
-        client_secret: stored.client_secret.clone(),
-        access_token: refreshed.access_token().to_string(),
-        refresh_token: refreshed.refresh_token().map(ToString::to_string),
-        expires_at_ms: refreshed.expires_at_ms(),
-    };
-    let json = Zeroizing::new(
-        serde_json::to_string(&updated).map_err(|_| "falha ao serializar token renovado")?,
-    );
-    let cur_epoch = *state
-        .gdrive_epoch
-        .lock()
-        .map_err(|_| "erro de lock no sync".to_string())?;
-    if cur_epoch != expected_epoch {
-        return Err("operação cancelada porque a conta foi desconectada".to_string());
+        let updated = StoredOAuthPayload {
+            client_id: stored.client_id.clone(),
+            client_secret: stored.client_secret.clone(),
+            access_token: refreshed.access_token().to_string(),
+            refresh_token: refreshed.refresh_token().map(ToString::to_string),
+            expires_at_ms: refreshed.expires_at_ms(),
+        };
+        let json = Zeroizing::new(
+            serde_json::to_string(&updated).map_err(|_| "falha ao serializar token renovado")?,
+        );
+        Ok((Zeroizing::new(refreshed.access_token().to_string()), Some(json)))
+    })
+    .await
+    .map_err(|_| "falha na tarefa de token OAuth".to_string())??;
+
+    if let Some(json) = updated_json {
+        let cur_epoch = *state
+            .gdrive_epoch
+            .lock()
+            .map_err(|_| "erro de lock no sync".to_string())?;
+        if cur_epoch != expected_epoch {
+            return Err("operação cancelada porque a conta foi desconectada".to_string());
+        }
+        tauri::async_runtime::spawn_blocking(move || kwallet::store_secret(&json))
+            .await
+            .map_err(|_| "falha ao salvar token renovado".to_string())??;
     }
-    kwallet::store_secret(&json)?;
-    Ok(Zeroizing::new(refreshed.access_token().to_string()))
+    Ok(token)
 }
 
 #[tauri::command]
@@ -237,6 +251,8 @@ pub async fn gdrive_connect(
             .map_err(|_| "falha ao salvar client_id".to_string())?;
         db.set_setting(SETTING_ROOT_FOLDER_ID, "")
             .map_err(|_| "falha ao limpar root_folder_id anterior".to_string())?;
+        let _ = db.set_setting(SETTING_START_PAGE_TOKEN, "");
+        let _ = db.set_setting(SETTING_LAST_SYNC_MS, "");
     }
 
     Ok(GDriveStatusDto {
@@ -309,9 +325,9 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
         (root, tok)
     };
 
-    let access_token = load_valid_access_token(expected_epoch, &state)?;
-    let (root_id, new_token, pulled_changes, cursor_reset) = tauri::async_runtime::spawn_blocking(
-        move || -> Result<(String, String, usize, bool), String> {
+    let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
+    let (root_id, new_token_to_save, pulled_changes, cursor_reset) = tauri::async_runtime::spawn_blocking(
+        move || -> Result<(String, Option<String>, usize, bool), String> {
             let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
             let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
             let root_id = match stored_root {
@@ -324,12 +340,20 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
 
             if let Some(cursor) = stored_token {
                 match client.list_changes(&cursor) {
-                    Ok(page) => Ok((root_id, page.new_start_page_token, page.changes.len(), false)),
+                    Ok(page) => {
+                        let count = page.changes.len();
+                        // Não avança o cursor enquanto houver alterações remotas não aplicadas ao banco local,
+                        // evitando perda silenciosa de eventos entre ciclos de sync.
+                        let next_tok = if count == 0 {
+                            Some(page.new_start_page_token)
+                        } else {
+                            None
+                        };
+                        Ok((root_id, next_tok, count, false))
+                    }
                     Err(gdrive_provider::GDriveError::TokenOrSessionExpired) => {
-                        let fresh = client
-                            .get_start_page_token()
-                            .map_err(|e| format!("falha ao obter novo startPageToken: {e}"))?;
-                        Ok((root_id, fresh, 0, true))
+                        // Sinaliza necessidade de reconciliação completa antes de sobrescrever o cursor.
+                        Ok((root_id, None, 0, true))
                     }
                     Err(e) => Err(format!("falha ao sincronizar alterações do Drive: {e}")),
                 }
@@ -337,7 +361,7 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                 let fresh = client
                     .get_start_page_token()
                     .map_err(|e| format!("falha ao obter startPageToken inicial: {e}"))?;
-                Ok((root_id, fresh, 0, false))
+                Ok((root_id, Some(fresh), 0, false))
             }
         },
     )
@@ -360,8 +384,10 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
             .map_err(|_| "erro de lock no banco".to_string())?;
         db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id)
             .map_err(|_| "falha ao salvar root_folder_id".to_string())?;
-        db.set_setting(SETTING_START_PAGE_TOKEN, &new_token)
-            .map_err(|_| "falha ao salvar startPageToken".to_string())?;
+        if let Some(new_token) = new_token_to_save {
+            db.set_setting(SETTING_START_PAGE_TOKEN, &new_token)
+                .map_err(|_| "falha ao salvar startPageToken".to_string())?;
+        }
         db.set_setting(SETTING_LAST_SYNC_MS, &sync_ts.to_string())
             .map_err(|_| "falha ao salvar timestamp de sync".to_string())?;
     }
@@ -381,7 +407,7 @@ pub async fn gdrive_ensure_layout(state: State<'_, AppState>) -> Result<String, 
         .lock()
         .map_err(|_| "erro de lock no sync".to_string())?;
 
-    let access_token = load_valid_access_token(expected_epoch, &state)?;
+    let access_token = load_valid_access_token_async(expected_epoch, &state).await?;
     let root_id = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         let transport = ReqwestTransport::default_drive().map_err(|e| e.to_string())?;
         let mut client = GDriveClient::new(transport, access_token.as_str().to_string());
@@ -392,6 +418,14 @@ pub async fn gdrive_ensure_layout(state: State<'_, AppState>) -> Result<String, 
     })
     .await
     .map_err(|_| "falha na tarefa de layout do Drive".to_string())??;
+
+    let cur_epoch = *state
+        .gdrive_epoch
+        .lock()
+        .map_err(|_| "erro de lock no sync".to_string())?;
+    if cur_epoch != expected_epoch {
+        return Err("operação cancelada porque a conta foi desconectada".to_string());
+    }
 
     let mut db = state
         .db

@@ -7,7 +7,7 @@
 //! - O catálogo local do dispositivo é cifrado em `CVCT` (`sync-engine::encode_catalog`) com
 //!   reserva write-ahead de `next_seq_catalog` em `vault_state.enc`.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +65,9 @@ fn random_uuid16() -> Result<[u8; 16], String> {
     rand::rngs::OsRng
         .try_fill_bytes(&mut id)
         .map_err(|_| "falha ao obter entropia".to_string())?;
+    // RFC 4122 UUIDv4 version/variant bits.
+    id[6] = (id[6] & 0x0f) | 0x40;
+    id[8] = (id[8] & 0x3f) | 0x80;
     Ok(id)
 }
 
@@ -94,7 +97,8 @@ pub fn load_local_catalog(
         return Err("catálogo do Cofre inválido".to_string());
     }
     let mut raw = Vec::new();
-    file.take(16 * 1024 * 1024 + 1)
+    const CATALOG_MAX_READ: u64 = 32 * 1024 * 1024 + 16 * 1024 + 1;
+    file.take(CATALOG_MAX_READ)
         .read_to_end(&mut raw)
         .map_err(|_| "falha ao ler catálogo cifrado".to_string())?;
     let expected_obj_id =
@@ -290,9 +294,7 @@ pub fn delete_vault_entry(
 /// Retorna tamanho aproximado do blob cifrado em disco (sem decifrar tudo na listagem).
 pub fn blob_ciphertext_size(data_dir: &Path, blob_uuid: &[u8; 16]) -> i64 {
     let path = blob_file_path(data_dir, blob_uuid);
-    OpenOptions::new()
-        .read(true)
-        .open(path)
+    open_readonly_safe(&path)
         .and_then(|f| f.metadata())
         .map(|m| i64::try_from(m.len()).unwrap_or(0))
         .unwrap_or(0)

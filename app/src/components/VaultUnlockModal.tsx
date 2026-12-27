@@ -56,9 +56,32 @@ export function VaultUnlockModal({
           await invokeCommand<void>('vault_unlock_recovery', { recoveryKey });
         }
       } catch (err) {
-        setError(typeof err === 'string' ? err : 'Falha ao destrancar o Cofre.');
-        setLoading(false);
-        return;
+        const msg = typeof err === 'string' ? err : 'Falha ao destrancar o Cofre.';
+        if (tab === 'password' && msg.startsWith('ARGON2_CONFIRMATION_REQUIRED:')) {
+          const confirmed = window.confirm(
+            'Este Cofre usa parâmetros Argon2id altos (mais uso de memória/CPU). Deseja continuar com o desbloqueio?',
+          );
+          if (confirmed) {
+            try {
+              await invokeCommand<void>('vault_unlock_password', {
+                password,
+                confirmExpensive: true,
+              });
+            } catch (err2) {
+              setError(typeof err2 === 'string' ? err2 : 'Falha ao destrancar o Cofre.');
+              setLoading(false);
+              return;
+            }
+          } else {
+            setError('Desbloqueio cancelado.');
+            setLoading(false);
+            return;
+          }
+        } else {
+          setError(msg);
+          setLoading(false);
+          return;
+        }
       }
       setLoading(false);
     }

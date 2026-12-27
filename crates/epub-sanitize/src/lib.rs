@@ -20,7 +20,7 @@ use quick_xml::events::Event;
 
 pub const MAX_SANITIZE_INPUT_BYTES: usize = 8 * 1024 * 1024; // 8 MiB
 pub const MAX_SANITIZE_OUTPUT_BYTES: usize = 16 * 1024 * 1024; // 16 MiB (anti-amplificação)
-pub const EPUB_CSP_META: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob: data:;\" />";
+pub const EPUB_CSP_META: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob:;\" />";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SanitizeError {
@@ -53,7 +53,7 @@ const ALLOWED_TAGS: &[&str] = &[
     "rp", "bdi", "bdo", "wbr",
 ];
 
-const VOID_TAGS: &[&str] = &["br", "hr", "img", "wbr", "col"];
+const VOID_TAGS: &[&str] = &["br", "hr", "img", "wbr", "col", "meta", "link", "base", "input", "embed"];
 
 const SKIP_BODY_TAGS: &[&str] = &[
     "script", "style", "iframe", "object", "embed", "applet", "noscript", "template", "svg",
@@ -350,7 +350,19 @@ fn sanitize_css_declarations(raw: &str) -> String {
                 }
                 Ok(Token::Function(name)) => {
                     let lname = name.to_ascii_lowercase();
-                    if matches!(lname.as_str(), "url" | "expression" | "image-set" | "var") {
+                    if !matches!(
+                        lname.as_str(),
+                        "rgb"
+                            | "rgba"
+                            | "hsl"
+                            | "hsla"
+                            | "calc"
+                            | "min"
+                            | "max"
+                            | "clamp"
+                            | "linear-gradient"
+                            | "radial-gradient"
+                    ) {
                         forbidden = true;
                     }
                 }
@@ -359,7 +371,7 @@ fn sanitize_css_declarations(raw: &str) -> String {
             }
         };
 
-        let raw_decl = parser.slice_from(start);
+        let raw_decl = parser.slice(start..val_end);
         if raw_decl.contains('\\') {
             forbidden = true;
         }
@@ -394,43 +406,85 @@ pub fn sanitize_css(css: &str) -> Result<String, SanitizeError> {
     Ok(sanitize_css_declarations(css))
 }
 
-/// Sanitiza uma folha de estilo `.css` completa (`selector { decls }`), removendo `@import`,
-/// `url()`, `expression()` e propriedades fora da allowlist.
+/// Sanitiza uma folha de estilo `.css` completa usando `cssparser::StyleSheetParser` (Servo),
+/// descartando at-rules (`@import`, `@font-face`, `@media`, etc.), seletores inseguros e
+/// propriedades fora da allowlist.
 pub fn sanitize_stylesheet(css: &str) -> Result<String, SanitizeError> {
+    use cssparser::{AtRuleParser, CowRcStr, ParseError, QualifiedRuleParser, StyleSheetParser};
+
     if css.len() > MAX_SANITIZE_INPUT_BYTES {
         return Err(SanitizeError::InputTooLarge(css.len()));
     }
-    let mut out = String::new();
-    let mut rest = css;
-    while let Some(open_brace) = rest.find('{') {
-        let selector_raw = rest[..open_brace].trim();
-        rest = &rest[open_brace + 1..];
-        let Some(close_brace) = rest.find('}') else {
-            break;
-        };
-        let block = &rest[..close_brace];
-        rest = &rest[close_brace + 1..];
 
-        // Descarta at-rules (@import, @font-face, @media etc.) e seletores com escapes/comentários maliciosos
-        let sel_clean = selector_raw
-            .rsplit(';')
-            .next()
-            .unwrap_or(selector_raw)
-            .trim();
-        if sel_clean.is_empty()
-            || sel_clean.starts_with('@')
-            || sel_clean.contains('\\')
-            || sel_clean.contains("/*")
-            || sel_clean.len() > 256
-        {
-            continue;
+    struct RuleSanitizer;
+
+    impl<'i> AtRuleParser<'i> for RuleSanitizer {
+        type Prelude = ();
+        type AtRule = Option<String>;
+        type Error = ();
+
+        fn parse_prelude<'t>(
+            &mut self,
+            _name: CowRcStr<'i>,
+            _input: &mut Parser<'i, 't>,
+        ) -> Result<Self::Prelude, ParseError<'i, Self::Error>> {
+            Err(_input.new_custom_error(()))
         }
-        let decls = sanitize_css_declarations(block);
-        if !decls.is_empty() {
-            out.push_str(sel_clean);
-            out.push_str(" { ");
-            out.push_str(&decls);
-            out.push_str(" }\n");
+    }
+
+    impl<'i> QualifiedRuleParser<'i> for RuleSanitizer {
+        type Prelude = String;
+        type QualifiedRule = Option<String>;
+        type Error = ();
+
+        fn parse_prelude<'t>(
+            &mut self,
+            input: &mut Parser<'i, 't>,
+        ) -> Result<Self::Prelude, ParseError<'i, Self::Error>> {
+            let start = input.position();
+            while input.next().is_ok() {}
+            let sel = input.slice_from(start).trim().to_string();
+            if sel.is_empty()
+                || sel.starts_with('@')
+                || sel.contains('\\')
+                || sel.contains("/*")
+                || sel.contains('<')
+                || sel.contains('>')
+                || sel.len() > 256
+            {
+                return Err(input.new_custom_error(()));
+            }
+            Ok(sel)
+        }
+
+        fn parse_block<'t>(
+            &mut self,
+            selector: Self::Prelude,
+            _start: &cssparser::ParserState,
+            input: &mut Parser<'i, 't>,
+        ) -> Result<Self::QualifiedRule, ParseError<'i, Self::Error>> {
+            let start = input.position();
+            while input.next().is_ok() {}
+            let block = input.slice_from(start);
+            let decls = sanitize_css_declarations(block);
+            if decls.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(format!("{selector} {{ {decls} }}\n")))
+            }
+        }
+    }
+
+    let mut input = ParserInput::new(css);
+    let mut parser = Parser::new(&mut input);
+    let mut sanitizer = RuleSanitizer;
+    let mut out = String::new();
+    for item in StyleSheetParser::new(&mut parser, &mut sanitizer) {
+        if let Ok(Some(rule)) = item {
+            out.push_str(&rule);
+            if out.len() > MAX_SANITIZE_OUTPUT_BYTES {
+                return Err(SanitizeError::InputTooLarge(out.len()));
+            }
         }
     }
     Ok(out)

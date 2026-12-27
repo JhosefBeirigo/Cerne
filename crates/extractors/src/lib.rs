@@ -405,6 +405,41 @@ fn extract_zip_xml_text<R: Read + Seek>(
                     }
                 }
             }
+            Ok(XmlEvent::GeneralRef(e)) => {
+                if let Ok(name) = std::str::from_utf8(e.as_ref()) {
+                    let decoded = match name {
+                        "amp" => Some("&".to_string()),
+                        "lt" => Some("<".to_string()),
+                        "gt" => Some(">".to_string()),
+                        "quot" => Some("\"".to_string()),
+                        "apos" => Some("'".to_string()),
+                        s if s.starts_with("#x") || s.starts_with("#X") => {
+                            u32::from_str_radix(&s[2..], 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                                .map(|c| c.to_string())
+                        }
+                        s if s.starts_with('#') => s[1..]
+                            .parse::<u32>()
+                            .ok()
+                            .and_then(char::from_u32)
+                            .map(|c| c.to_string()),
+                        _ => None,
+                    };
+                    if let Some(ch_str) = decoded {
+                        let clean = strip_reserved(&ch_str);
+                        if out.len() + clean.len() > limits.max_text_bytes {
+                            is_truncated = true;
+                            return Ok(ExtractedText {
+                                text: out.trim().to_string(),
+                                is_truncated,
+                            });
+                        }
+                        out.push_str(&clean);
+                        last_was_space = false;
+                    }
+                }
+            }
             Ok(XmlEvent::Eof) => break,
             Err(e) => return Err(ExtractError::ZipError(e.to_string())),
             _ => {}
@@ -459,6 +494,37 @@ pub fn extract_spreadsheet_text<R: Read + Seek>(
         .map_err(|e| ExtractError::ZipError(e.to_string()))?;
     if buf.len() as u64 > cap {
         return Err(ExtractError::ArchiveTooLarge(buf.len() as u64));
+    }
+
+    // Pré-validação anti-ZIP-bomb para planilhas baseadas em ZIP (.xlsx / .ods) antes do calamine.
+    if buf.starts_with(b"PK\x03\x04") {
+        let mut zip = ZipArchive::new(std::io::Cursor::new(&buf))
+            .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+        if zip.len() > limits.max_epub_entries {
+            return Err(ExtractError::TooManyEntries(zip.len()));
+        }
+        let mut seen_names = BTreeSet::new();
+        let mut seen_offsets = BTreeSet::new();
+        let mut total_uncompressed: u64 = 0;
+        for i in 0..zip.len() {
+            let entry = zip
+                .by_index_raw(i)
+                .map_err(|e| ExtractError::ZipError(e.to_string()))?;
+            let name = entry.name().to_string();
+            if !seen_names.insert(name.clone()) {
+                return Err(ExtractError::DuplicateEntry(sanitize_error_name(&name)));
+            }
+            if !seen_offsets.insert(entry.data_start()) {
+                return Err(ExtractError::DuplicateEntry(sanitize_error_name(&name)));
+            }
+            let declared = entry.size();
+            let compressed = entry.compressed_size();
+            check_compression_ratio(&name, compressed, declared, limits.max_compression_ratio)?;
+            total_uncompressed = total_uncompressed.saturating_add(declared);
+            if total_uncompressed > limits.max_total_decompressed_bytes {
+                return Err(ExtractError::BudgetExceeded);
+            }
+        }
     }
 
     let mut workbook = open_workbook_auto_from_rs(std::io::Cursor::new(buf))
