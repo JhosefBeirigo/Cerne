@@ -46,8 +46,17 @@ export function DetailPanel({
   const [metaMsg, setMetaMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    setOnlineMeta(null);
     setMetaMsg(null);
+    try {
+      const saved = localStorage.getItem(`cerne.meta.${document.id}`);
+      if (saved) {
+        setOnlineMeta(JSON.parse(saved) as OnlineBookMetadata);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    setOnlineMeta(null);
   }, [document.id]);
 
   const smartSummary = useMemo(
@@ -65,6 +74,11 @@ export function DetailPanel({
         return;
       }
       setOnlineMeta(result);
+      try {
+        localStorage.setItem(`cerne.meta.${document.id}`, JSON.stringify(result));
+      } catch {
+        // ignore quota
+      }
       if (result.coverUrl && !effectiveCover) {
         onUpdateCover(document.id, result.coverUrl);
       }
@@ -264,22 +278,70 @@ export function DetailPanel({
           )}
 
           {onlineMeta && (
-            <div className="space-y-1 rounded-lg border border-accent/25 bg-accent-soft/20 p-2 text-[11px]">
+            <div className="space-y-2 rounded-lg border border-accent/25 bg-accent-soft/20 p-2.5 text-[11px]">
               {onlineMeta.author && (
                 <div>
-                  <span className="text-ink-muted">Autor: </span>
-                  <span className="font-medium text-ink-primary">{onlineMeta.author}</span>
+                  <span className="text-ink-muted">Escritor: </span>
+                  <span className="font-semibold text-ink-primary">{onlineMeta.author}</span>
                 </div>
               )}
-              <div className="flex flex-wrap gap-2 text-ink-muted">
-                {onlineMeta.year && <span>Ano: {onlineMeta.year}</span>}
-                {onlineMeta.pageCount && <span>{onlineMeta.pageCount} págs.</span>}
-                {onlineMeta.publisher && <span className="truncate">{onlineMeta.publisher}</span>}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {onlineMeta.year && (
+                  <div className="rounded border border-surface-border/70 bg-surface-bg/70 px-2 py-1">
+                    <div className="text-[10px] text-ink-muted">Ano</div>
+                    <div className="font-semibold text-ink-primary">{onlineMeta.year}</div>
+                  </div>
+                )}
+                {onlineMeta.pageCount && (
+                  <div className="rounded border border-surface-border/70 bg-surface-bg/70 px-2 py-1">
+                    <div className="text-[10px] text-ink-muted">Páginas</div>
+                    <div className="font-semibold text-ink-primary">{onlineMeta.pageCount}</div>
+                  </div>
+                )}
+                {onlineMeta.language && (
+                  <div className="rounded border border-surface-border/70 bg-surface-bg/70 px-2 py-1">
+                    <div className="text-[10px] text-ink-muted">Idioma</div>
+                    <div className="font-semibold text-ink-primary">{onlineMeta.language}</div>
+                  </div>
+                )}
+                {onlineMeta.rating !== undefined && (
+                  <div className="rounded border border-surface-border/70 bg-surface-bg/70 px-2 py-1">
+                    <div className="text-[10px] text-ink-muted">Avaliação</div>
+                    <div className="font-semibold text-ink-primary">★ {onlineMeta.rating.toFixed(1)}</div>
+                  </div>
+                )}
               </div>
+
+              {onlineMeta.categories && onlineMeta.categories.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {onlineMeta.categories.map((cat) => (
+                    <span
+                      key={cat}
+                      className="rounded-full border border-accent/30 bg-accent-soft/60 px-2 py-0.5 text-[10px] font-medium text-accent"
+                    >
+                      {cat}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {(onlineMeta.publisher || onlineMeta.isbn) && (
+                <div className="space-y-0.5 text-[10px] text-ink-muted">
+                  {onlineMeta.publisher && <div>Editora: {onlineMeta.publisher}</div>}
+                  {onlineMeta.isbn && <div className="font-mono">ISBN: {onlineMeta.isbn}</div>}
+                </div>
+              )}
+
               {onlineMeta.description && (
-                <p className="pt-1 leading-relaxed text-ink-secondary">
-                  {onlineMeta.description}
-                </p>
+                <div className="border-t border-surface-border/60 pt-1.5">
+                  <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                    Resumo
+                  </div>
+                  <p className="leading-relaxed text-ink-secondary">
+                    {onlineMeta.description}
+                  </p>
+                </div>
               )}
             </div>
           )}

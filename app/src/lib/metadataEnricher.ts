@@ -12,9 +12,82 @@ export interface OnlineBookMetadata {
   year?: string;
   pageCount?: number;
   publisher?: string;
+  language?: string;
+  isbn?: string;
+  rating?: number;
+  categories?: string[];
   description?: string;
   coverUrl?: string;
   source: 'Open Library' | 'Google Books';
+}
+
+const LATIN_TEXT_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ0-9\s.,;:'"!?()\-&/]+$/;
+
+function isLatinFriendly(s: string): boolean {
+  const trimmed = s.trim();
+  if (!trimmed) return false;
+  return LATIN_TEXT_RE.test(trimmed);
+}
+
+function pickLatinAuthor(authors: string[] | undefined): string | undefined {
+  if (!authors || authors.length === 0) return undefined;
+  const latin = authors.find((a) => isLatinFriendly(a));
+  return latin ?? authors[0];
+}
+
+function cleanCategories(raw: string[] | undefined): string[] | undefined {
+  if (!raw || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = item.replace(/\s+/g, ' ').trim();
+    if (!clean || clean.length < 3 || clean.length > 36) continue;
+    if (!isLatinFriendly(clean)) continue;
+    // Ignora códigos internos de biblioteca (ex.: "Accessible book", "Protected DAISY", "NYT:...")
+    if (/^(accessible book|protected daisy|in library|lending library|nyt:|overdrive|large type)/i.test(clean)) {
+      continue;
+    }
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 4) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function formatLanguageLabel(code: string | undefined): string | undefined {
+  if (!code) return undefined;
+  const c = code.toLowerCase();
+  if (c === 'pt' || c === 'por' || c.startsWith('pt-')) return 'Português';
+  if (c === 'en' || c === 'eng' || c.startsWith('en-')) return 'Inglês';
+  if (c === 'es' || c === 'spa' || c.startsWith('es-')) return 'Espanhol';
+  if (c === 'fr' || c === 'fre' || c === 'fra') return 'Francês';
+  if (c === 'ru' || c === 'rus') return 'Russo';
+  if (c === 'de' || c === 'ger' || c === 'deu') return 'Alemão';
+  if (c === 'it' || c === 'ita') return 'Italiano';
+  return code.toUpperCase();
+}
+
+function stripHtml(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function truncateSummary(text: string | undefined, maxLen = 420): string | undefined {
+  if (!text) return undefined;
+  const clean = stripHtml(text);
+  if (!clean) return undefined;
+  if (clean.length <= maxLen) return clean;
+  const cut = clean.slice(0, maxLen);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${(lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trim()}…`;
 }
 
 /**
@@ -43,17 +116,14 @@ export function extractSmartDocSummary(
     docType = 'Relatório';
   }
 
-  // Valor monetário brasileiro (ex.: R$ 1.234,56)
   const moneyMatch = combined.match(/R\$\s*\d{1,3}(?:\.\d{3})*(?:,\d{2})/i);
   const amount = moneyMatch ? moneyMatch[0].replace(/\s+/g, ' ').trim() : undefined;
 
-  // Vencimento
   const dueMatch = combined.match(
     /venc(?:imento|\.?)\s*[:\-]?\s*(\d{2}\/\d{2}\/\d{4})/i,
   );
   const dueDate = dueMatch?.[1];
 
-  // Emissão / data
   const issueMatch = combined.match(
     /emiss[ãa]o\s*[:\-]?\s*(\d{2}\/\d{2}\/\d{4})/i,
   );
@@ -74,8 +144,9 @@ export function extractSmartDocSummary(
 }
 
 /**
- * Busca metadados e capa de livros sob demanda (acionado explicitamente pelo usuário).
- * Usa APIs públicas gratuitas sem chave: Open Library (primária) e Google Books (fallback).
+ * Busca metadados completos e capa de livros sob demanda (acionado pelo usuário).
+ * Prioriza resultados em **português** (Google Books `langRestrict=pt`) para sinopse,
+ * categorias e autor em alfabeto latino, usando Open Library como complemento/fallback.
  */
 export async function fetchBookMetadataOnline(
   rawTitle: string,
@@ -85,55 +156,21 @@ export async function fetchBookMetadataOnline(
     .replace(/\.(epub|pdf|mobi|azw3)$/i, '')
     .replace(/[_]+/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s*[-–—]\s*.*$/, (m) => (m.length > 20 ? '' : m))
     .replace(/\s+/g, ' ')
     .trim();
 
   if (!cleanTitle) return null;
 
-  // 1) Open Library
-  try {
-    const q = new URLSearchParams({ title: cleanTitle, limit: '3' });
-    if (rawAuthor?.trim()) q.set('author', rawAuthor.trim());
-    const res = await fetch(`https://openlibrary.org/search.json?${q.toString()}`);
-    if (res.ok) {
-      const json = (await res.json()) as {
-        docs?: Array<{
-          title?: string;
-          author_name?: string[];
-          first_publish_year?: number;
-          number_of_pages_median?: number;
-          publisher?: string[];
-          cover_i?: number;
-          first_sentence?: string[];
-        }>;
-      };
-      const best = json.docs?.[0];
-      if (best) {
-        return {
-          title: best.title,
-          author: best.author_name?.[0],
-          year: best.first_publish_year ? String(best.first_publish_year) : undefined,
-          pageCount: best.number_of_pages_median,
-          publisher: best.publisher?.[0],
-          description: best.first_sentence?.[0],
-          coverUrl: best.cover_i
-            ? `https://covers.openlibrary.org/b/id/${best.cover_i}-M.jpg`
-            : undefined,
-          source: 'Open Library',
-        };
-      }
-    }
-  } catch {
-    // Fallback para Google Books
-  }
+  let merged: OnlineBookMetadata | null = null;
 
-  // 2) Google Books fallback
+  // 1) Google Books em português primeiro (sinopse, categorias, páginas e autor em alfabeto latino)
   try {
     const query = rawAuthor?.trim()
       ? `intitle:${cleanTitle}+inauthor:${rawAuthor.trim()}`
       : cleanTitle;
     const res = await fetch(
-      `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=3`,
+      `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&langRestrict=pt&maxResults=5`,
     );
     if (res.ok) {
       const json = (await res.json()) as {
@@ -144,29 +181,143 @@ export async function fetchBookMetadataOnline(
             publishedDate?: string;
             pageCount?: number;
             publisher?: string;
+            language?: string;
+            averageRating?: number;
+            categories?: string[];
             description?: string;
+            industryIdentifiers?: Array<{ type?: string; identifier?: string }>;
             imageLinks?: { thumbnail?: string; smallThumbnail?: string };
           };
         }>;
       };
-      const info = json.items?.[0]?.volumeInfo;
-      if (info) {
-        const rawCover = info.imageLinks?.thumbnail ?? info.imageLinks?.smallThumbnail;
-        return {
-          title: info.title,
-          author: info.authors?.[0],
-          year: info.publishedDate?.slice(0, 4),
-          pageCount: info.pageCount,
-          publisher: info.publisher,
-          description: info.description?.slice(0, 400),
+      const best =
+        json.items?.find((i) => i.volumeInfo?.description && i.volumeInfo?.pageCount)
+          ?.volumeInfo ?? json.items?.[0]?.volumeInfo;
+      if (best) {
+        const rawCover = best.imageLinks?.thumbnail ?? best.imageLinks?.smallThumbnail;
+        const isbn =
+          best.industryIdentifiers?.find((x) => x.type === 'ISBN_13')?.identifier ??
+          best.industryIdentifiers?.find((x) => x.type === 'ISBN_10')?.identifier;
+        merged = {
+          title: best.title,
+          author: pickLatinAuthor(best.authors),
+          year: best.publishedDate?.slice(0, 4),
+          pageCount: best.pageCount,
+          publisher: best.publisher,
+          language: formatLanguageLabel(best.language),
+          isbn,
+          rating: best.averageRating,
+          categories: cleanCategories(best.categories),
+          description: truncateSummary(best.description),
           coverUrl: rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : undefined,
           source: 'Google Books',
         };
       }
     }
   } catch {
-    // Sem rede ou bloqueado
+    // Segue para Open Library
   }
 
-  return null;
+  // 2) Open Library (fallback ou complemento para ano original, páginas, categorias, sinopse e capa)
+  if (!merged || !merged.description || !merged.pageCount || !merged.categories || !merged.coverUrl) {
+    try {
+      const q = new URLSearchParams({ title: cleanTitle, limit: '5' });
+      if (rawAuthor?.trim()) q.set('author', rawAuthor.trim());
+      const res = await fetch(`https://openlibrary.org/search.json?${q.toString()}`);
+      if (res.ok) {
+        const json = (await res.json()) as {
+          docs?: Array<{
+            key?: string;
+            title?: string;
+            author_name?: string[];
+            first_publish_year?: number;
+            number_of_pages_median?: number;
+            publisher?: string[];
+            language?: string[];
+            isbn?: string[];
+            ratings_average?: number;
+            subject?: string[];
+            cover_i?: number;
+            first_sentence?: string[];
+          }>;
+        };
+        const best = json.docs?.[0];
+        if (best) {
+          let workDescription = best.first_sentence?.[0];
+          // Se ainda não temos sinopse, consulta /works/<id>.json para descrição completa
+          if ((!merged?.description && !workDescription) && best.key?.startsWith('/works/')) {
+            try {
+              const workRes = await fetch(`https://openlibrary.org${best.key}.json`);
+              if (workRes.ok) {
+                const workJson = (await workRes.json()) as {
+                  description?: string | { value?: string };
+                };
+                if (typeof workJson.description === 'string') {
+                  workDescription = workJson.description;
+                } else if (typeof workJson.description?.value === 'string') {
+                  workDescription = workJson.description.value;
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+
+          const olCover = best.cover_i
+            ? `https://covers.openlibrary.org/b/id/${best.cover_i}-M.jpg`
+            : undefined;
+          const olAuthor = pickLatinAuthor(best.author_name);
+          const olCategories = cleanCategories(best.subject);
+          const olYear = best.first_publish_year ? String(best.first_publish_year) : undefined;
+          const olIsbn = best.isbn?.find((s) => s.length === 13) ?? best.isbn?.[0];
+          const olLang = formatLanguageLabel(best.language?.[0]);
+
+          if (!merged) {
+            merged = {
+              title: best.title,
+              author: olAuthor,
+              year: olYear,
+              pageCount: best.number_of_pages_median,
+              publisher: best.publisher?.[0],
+              language: olLang,
+              isbn: olIsbn,
+              rating:
+                typeof best.ratings_average === 'number'
+                  ? Math.round(best.ratings_average * 10) / 10
+                  : undefined,
+              categories: olCategories,
+              description: truncateSummary(workDescription),
+              coverUrl: olCover,
+              source: 'Open Library',
+            };
+          } else {
+            merged = {
+              ...merged,
+              author:
+                merged.author && isLatinFriendly(merged.author)
+                  ? merged.author
+                  : olAuthor ?? merged.author,
+              year: merged.year ?? olYear,
+              pageCount: merged.pageCount ?? best.number_of_pages_median,
+              publisher: merged.publisher ?? best.publisher?.[0],
+              language: merged.language ?? olLang,
+              isbn: merged.isbn ?? olIsbn,
+              rating:
+                merged.rating ??
+                (typeof best.ratings_average === 'number'
+                  ? Math.round(best.ratings_average * 10) / 10
+                  : undefined),
+              categories: merged.categories ?? olCategories,
+              description: merged.description ?? truncateSummary(workDescription),
+              coverUrl: merged.coverUrl ?? olCover,
+            };
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return merged;
 }
