@@ -2127,7 +2127,11 @@ async fn vault_setup(state: State<'_, AppState>, password: String) -> Result<Str
             vault_id,
             vault_folder_id: None,
             vault_device_id: device_id,
-            device_label: "Linux Desktop".to_string(),
+            device_label: if cfg!(target_os = "android") {
+                "Android".to_string()
+            } else {
+                "Linux Desktop".to_string()
+            },
             rkw: *rkw.as_bytes(),
             last_vault_sync_ms: None,
             next_seq_catalog: 1,
