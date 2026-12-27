@@ -7,9 +7,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use core_domain::validate_logical_path;
-use rusqlite::{
-    Connection, DatabaseName, OpenFlags, OptionalExtension, TransactionBehavior, params,
-};
+#[cfg(not(target_os = "android"))]
+use rusqlite::DatabaseName;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 pub mod library;
 pub mod sync_store;
@@ -305,6 +305,7 @@ impl StorageDb {
         init_result
     }
 
+    #[cfg(not(target_os = "android"))]
     fn ensure_no_pending_sidecar(path: &Path, suffix: &str) -> Result<(), StorageError> {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
@@ -316,6 +317,7 @@ impl StorageDb {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     fn open_immutable_if_clean(path: &Path) -> Result<Self, StorageError> {
         Self::ensure_no_pending_sidecar(path, "-wal")?;
         Self::ensure_no_pending_sidecar(path, "-journal")?;
@@ -1110,6 +1112,7 @@ fn validate_fts_query(raw: &str) -> Result<&str, StorageError> {
     Ok(trimmed)
 }
 
+#[cfg(not(target_os = "android"))]
 fn percent_encode_sqlite_uri_path(path: &str) -> String {
     // Evita que prefixo '//' seja interpretado como authority (file://host/...).
     let normalized = if path.starts_with("//") {
@@ -1149,6 +1152,7 @@ fn map_fts_err(e: rusqlite::Error) -> StorageError {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn is_cantopen(e: &rusqlite::Error) -> bool {
     matches!(
         e,
@@ -1156,6 +1160,7 @@ fn is_cantopen(e: &rusqlite::Error) -> bool {
     )
 }
 
+#[cfg(not(target_os = "android"))]
 fn is_readonly_error(e: &rusqlite::Error) -> bool {
     matches!(
         e,
