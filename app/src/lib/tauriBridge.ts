@@ -43,7 +43,15 @@ export type CerneCommand =
   | 'gdrive_connect'
   | 'gdrive_disconnect'
   | 'gdrive_ensure_layout'
-  | 'gdrive_sync_now';
+  | 'gdrive_sync_now'
+  | 'webdav_status'
+  | 'webdav_connect'
+  | 'webdav_disconnect'
+  | 'webdav_sync_now'
+  | 's3_status'
+  | 's3_connect'
+  | 's3_disconnect'
+  | 's3_sync_now';
 
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;

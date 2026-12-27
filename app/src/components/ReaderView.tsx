@@ -853,6 +853,7 @@ export function ReaderView({
     const win = window as unknown as {
       __cerneReaderActive?: boolean;
       __cernePageFlip?: (dir: 'up' | 'down') => void;
+      CerneAndroid?: { setReaderActive?: (active: boolean) => void };
     };
     const flipPage = (dir: 'up' | 'down') => {
       if (document.format === 'EPUB') {
@@ -876,6 +877,7 @@ export function ReaderView({
     };
     win.__cerneReaderActive = true;
     win.__cernePageFlip = flipPage;
+    win.CerneAndroid?.setReaderActive?.(true);
     const onVolumeKey = (ev: Event) => {
       flipPage((ev as CustomEvent<'up' | 'down'>).detail);
     };
@@ -883,6 +885,7 @@ export function ReaderView({
     return () => {
       win.__cerneReaderActive = false;
       delete win.__cernePageFlip;
+      win.CerneAndroid?.setReaderActive?.(false);
       window.removeEventListener('cerne-volume-key', onVolumeKey);
     };
   }, [document.format, document.id, totalPages, onUpdateProgress]);

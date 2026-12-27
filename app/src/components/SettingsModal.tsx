@@ -27,6 +27,19 @@ import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
 import { STACK_PRESET_OPTIONS, type StackPresetId } from '../lib/sidebarStacks';
 
+interface ProviderStatusDto {
+  connected: boolean;
+  endpoint: string;
+  account: string;
+  keyring_backend: string;
+}
+
+interface CloudSyncReportDto {
+  uploaded: number;
+  skipped: number;
+  provider: string;
+}
+
 interface GDriveStatusDto {
   connected: boolean;
   keyring_available: boolean;
@@ -136,6 +149,20 @@ export function SettingsModal({
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveMsg, setDriveMsg] = useState<string | null>(null);
   const [showCustomOAuth, setShowCustomOAuth] = useState(false);
+  const [webdavStatus, setWebdavStatus] = useState<ProviderStatusDto | null>(null);
+  const [webdavUrl, setWebdavUrl] = useState('');
+  const [webdavUser, setWebdavUser] = useState('');
+  const [webdavPass, setWebdavPass] = useState('');
+  const [webdavBusy, setWebdavBusy] = useState(false);
+  const [webdavMsg, setWebdavMsg] = useState<string | null>(null);
+  const [s3Status, setS3Status] = useState<ProviderStatusDto | null>(null);
+  const [s3Endpoint, setS3Endpoint] = useState('');
+  const [s3Bucket, setS3Bucket] = useState('');
+  const [s3Region, setS3Region] = useState('auto');
+  const [s3AccessKey, setS3AccessKey] = useState('');
+  const [s3SecretKey, setS3SecretKey] = useState('');
+  const [s3Busy, setS3Busy] = useState(false);
+  const [s3Msg, setS3Msg] = useState<string | null>(null);
   const [dupGroups, setDupGroups] = useState<DuplicateGroupDto[] | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
   const [dupMsg, setDupMsg] = useState<string | null>(null);
@@ -179,12 +206,122 @@ export function SettingsModal({
           setDriveMsg('Falha ao consultar status do keyring local.');
         }
       });
+    void invokeCommand<ProviderStatusDto>('webdav_status')
+      .then((st) => {
+        if (cancelled) return;
+        setWebdavStatus(st);
+        if (st.endpoint) setWebdavUrl(st.endpoint);
+        if (st.account) setWebdavUser(st.account);
+      })
+      .catch(() => {});
+    void invokeCommand<ProviderStatusDto>('s3_status')
+      .then((st) => {
+        if (cancelled) return;
+        setS3Status(st);
+        if (st.endpoint) setS3Endpoint(st.endpoint);
+        if (st.account) setS3Bucket(st.account);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [open]);
 
   if (!open) return null;
+
+  const handleWebdavConnect = async () => {
+    setWebdavBusy(true);
+    setWebdavMsg(null);
+    try {
+      const next = await invokeCommand<ProviderStatusDto>('webdav_connect', {
+        url: webdavUrl,
+        username: webdavUser,
+        password: webdavPass,
+      });
+      setWebdavStatus(next);
+      setWebdavPass('');
+      setWebdavMsg(`WebDAV conectado (${next.keyring_backend}).`);
+    } catch (err) {
+      setWebdavMsg(typeof err === 'string' ? err : 'Falha ao conectar WebDAV.');
+    } finally {
+      setWebdavBusy(false);
+    }
+  };
+
+  const handleWebdavDisconnect = async () => {
+    setWebdavBusy(true);
+    setWebdavMsg(null);
+    try {
+      await invokeCommand('webdav_disconnect');
+      setWebdavStatus((prev) => (prev ? { ...prev, connected: false } : null));
+      setWebdavMsg('Credenciais WebDAV removidas do keyring.');
+    } catch (err) {
+      setWebdavMsg(typeof err === 'string' ? err : 'Falha ao desconectar WebDAV.');
+    } finally {
+      setWebdavBusy(false);
+    }
+  };
+
+  const handleWebdavSync = async () => {
+    setWebdavBusy(true);
+    setWebdavMsg(null);
+    try {
+      const r = await invokeCommand<CloudSyncReportDto>('webdav_sync_now');
+      setWebdavMsg(`Sincronizado: ${r.uploaded} enviado(s), ${r.skipped} ignorado(s).`);
+    } catch (err) {
+      setWebdavMsg(typeof err === 'string' ? err : 'Falha ao sincronizar via WebDAV.');
+    } finally {
+      setWebdavBusy(false);
+    }
+  };
+
+  const handleS3Connect = async () => {
+    setS3Busy(true);
+    setS3Msg(null);
+    try {
+      const next = await invokeCommand<ProviderStatusDto>('s3_connect', {
+        endpoint: s3Endpoint,
+        bucket: s3Bucket,
+        region: s3Region || 'auto',
+        accessKey: s3AccessKey,
+        secretKey: s3SecretKey,
+      });
+      setS3Status(next);
+      setS3SecretKey('');
+      setS3Msg(`Bucket S3 conectado (${next.keyring_backend}).`);
+    } catch (err) {
+      setS3Msg(typeof err === 'string' ? err : 'Falha ao conectar ao bucket S3.');
+    } finally {
+      setS3Busy(false);
+    }
+  };
+
+  const handleS3Disconnect = async () => {
+    setS3Busy(true);
+    setS3Msg(null);
+    try {
+      await invokeCommand('s3_disconnect');
+      setS3Status((prev) => (prev ? { ...prev, connected: false } : null));
+      setS3Msg('Credenciais S3 removidas do keyring.');
+    } catch (err) {
+      setS3Msg(typeof err === 'string' ? err : 'Falha ao desconectar S3.');
+    } finally {
+      setS3Busy(false);
+    }
+  };
+
+  const handleS3Sync = async () => {
+    setS3Busy(true);
+    setS3Msg(null);
+    try {
+      const r = await invokeCommand<CloudSyncReportDto>('s3_sync_now');
+      setS3Msg(`Sincronizado: ${r.uploaded} enviado(s), ${r.skipped} ignorado(s).`);
+    } catch (err) {
+      setS3Msg(typeof err === 'string' ? err : 'Falha ao sincronizar via S3.');
+    } finally {
+      setS3Busy(false);
+    }
+  };
 
   const handleDriveConnect = async () => {
     setDriveBusy(true);
@@ -705,34 +842,161 @@ export function SettingsModal({
                       );
                     })}
                   </div>
-                  {(settings.syncProvider === 'webdav' ||
-                    settings.syncProvider === 'syncthing' ||
-                    settings.syncProvider === 's3') && (
+                  {settings.syncProvider === 'webdav' && (
+                    <div className="space-y-2 rounded-lg border border-surface-border bg-surface-card p-3 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-ink-primary">WebDAV (Koofr / InfiniCLOUD / Nextcloud)</span>
+                        <span className={`font-medium ${webdavStatus?.connected ? 'text-accent' : 'text-ink-muted'}`}>
+                          {webdavStatus?.connected ? 'Conectado' : 'Desconectado'}
+                        </span>
+                      </div>
+                      {!webdavStatus?.connected ? (
+                        <div className="space-y-1.5">
+                          <input
+                            type="url"
+                            value={webdavUrl}
+                            onChange={(e) => setWebdavUrl(e.target.value)}
+                            placeholder="https://app.koofr.net/dav/Koofr"
+                            className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <input
+                            type="text"
+                            value={webdavUser}
+                            onChange={(e) => setWebdavUser(e.target.value)}
+                            placeholder="Usuário / e-mail"
+                            className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <input
+                            type="password"
+                            value={webdavPass}
+                            onChange={(e) => setWebdavPass(e.target.value)}
+                            placeholder="Senha de app"
+                            className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <button
+                            type="button"
+                            disabled={webdavBusy || !webdavUrl.trim() || !webdavUser.trim() || !webdavPass}
+                            onClick={() => void handleWebdavConnect()}
+                            className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                          >
+                            {webdavBusy ? 'Conectando...' : 'Conectar WebDAV'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={webdavBusy}
+                            onClick={() => void handleWebdavSync()}
+                            className="flex-1 rounded-lg bg-accent px-2.5 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                          >
+                            {webdavBusy ? 'Sincronizando...' : 'Sincronizar agora'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={webdavBusy}
+                            onClick={() => void handleWebdavDisconnect()}
+                            className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 font-medium text-warn hover:opacity-90 disabled:opacity-50"
+                          >
+                            Desconectar
+                          </button>
+                        </div>
+                      )}
+                      {webdavMsg && (
+                        <div className="rounded bg-surface-panel px-2 py-1 text-[10px] text-ink-secondary">
+                          {webdavMsg}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {settings.syncProvider === 'syncthing' && (
                     <div className="rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-secondary">
-                      {settings.syncProvider === 'webdav' && (
-                        <>
-                          <strong>WebDAV:</strong> funciona com <strong>Koofr (10 GB grátis)</strong>,{' '}
-                          <strong>InfiniCLOUD (20 GB)</strong> e <strong>Nextcloud</strong> usando
-                          apenas URL + Usuário + Senha de app. O transporte nativo WebDAV em Rust
-                          está planejado para a próxima versão.
-                        </>
+                      <strong>Syncthing (já funciona hoje):</strong> instale o Syncthing no
+                      Linux e no Android e compartilhe a pasta local da biblioteca{' '}
+                      <code>~/.local/share/cerne/files</code> — grátis, ilimitado e sem nuvem
+                      de terceiros.
+                    </div>
+                  )}
+                  {settings.syncProvider === 's3' && (
+                    <div className="space-y-2 rounded-lg border border-surface-border bg-surface-card p-3 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-ink-primary">S3-compatível (R2 / Backblaze B2)</span>
+                        <span className={`font-medium ${s3Status?.connected ? 'text-accent' : 'text-ink-muted'}`}>
+                          {s3Status?.connected ? 'Conectado' : 'Desconectado'}
+                        </span>
+                      </div>
+                      {!s3Status?.connected ? (
+                        <div className="space-y-1.5">
+                          <input
+                            type="url"
+                            value={s3Endpoint}
+                            onChange={(e) => setS3Endpoint(e.target.value)}
+                            placeholder="https://<account>.r2.cloudflarestorage.com"
+                            className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <input
+                              type="text"
+                              value={s3Bucket}
+                              onChange={(e) => setS3Bucket(e.target.value)}
+                              placeholder="Bucket"
+                              className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                            />
+                            <input
+                              type="text"
+                              value={s3Region}
+                              onChange={(e) => setS3Region(e.target.value)}
+                              placeholder="Região (auto)"
+                              className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            value={s3AccessKey}
+                            onChange={(e) => setS3AccessKey(e.target.value)}
+                            placeholder="Access Key ID"
+                            className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <input
+                            type="password"
+                            value={s3SecretKey}
+                            onChange={(e) => setS3SecretKey(e.target.value)}
+                            placeholder="Secret Access Key"
+                            className="w-full rounded-lg border border-surface-border bg-surface-bg px-2.5 py-1.5 text-ink-primary outline-none focus:border-accent"
+                          />
+                          <button
+                            type="button"
+                            disabled={s3Busy || !s3Endpoint.trim() || !s3Bucket.trim() || !s3AccessKey.trim() || !s3SecretKey}
+                            onClick={() => void handleS3Connect()}
+                            className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                          >
+                            {s3Busy ? 'Conectando...' : 'Conectar Bucket S3'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={s3Busy}
+                            onClick={() => void handleS3Sync()}
+                            className="flex-1 rounded-lg bg-accent px-2.5 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                          >
+                            {s3Busy ? 'Sincronizando...' : 'Sincronizar agora'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={s3Busy}
+                            onClick={() => void handleS3Disconnect()}
+                            className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 font-medium text-warn hover:opacity-90 disabled:opacity-50"
+                          >
+                            Desconectar
+                          </button>
+                        </div>
                       )}
-                      {settings.syncProvider === 'syncthing' && (
-                        <>
-                          <strong>Syncthing (já funciona hoje):</strong> instale o Syncthing no
-                          Linux e no Android e compartilhe a pasta local da biblioteca{' '}
-                          <code>~/.local/share/cerne/files</code> — grátis, ilimitado e sem nuvem
-                          de terceiros.
-                        </>
-                      )}
-                      {settings.syncProvider === 's3' && (
-                        <>
-                          <strong>S3-compatível:</strong> ideal para{' '}
-                          <strong>Cloudflare R2 (10 GB grátis)</strong> ou{' '}
-                          <strong>Backblaze B2 (10 GB grátis)</strong> com Endpoint + Bucket +
-                          Access Key. O cliente nativo S3 em Rust está planejado para a próxima
-                          versão.
-                        </>
+                      {s3Msg && (
+                        <div className="rounded bg-surface-panel px-2 py-1 text-[10px] text-ink-secondary">
+                          {s3Msg}
+                        </div>
                       )}
                     </div>
                   )}

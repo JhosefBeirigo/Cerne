@@ -23,6 +23,16 @@ object AndroidSecureStore {
   private const val PREFS_NAME = "cerne_secure_prefs"
   private const val PREF_TOKEN_KEY = "gdrive_oauth_blob"
   private const val GCM_TAG_BITS = 128
+  private val ALLOWED_KEYS = setOf("gdrive", "webdav", "s3")
+
+  private fun prefKeyFor(key: String): String? {
+    return when (key) {
+      "gdrive" -> PREF_TOKEN_KEY
+      "webdav" -> "webdav_cred_blob"
+      "s3" -> "s3_cred_blob"
+      else -> null
+    }
+  }
 
   @Synchronized
   private fun getOrCreateKey(): SecretKey {
@@ -43,7 +53,9 @@ object AndroidSecureStore {
     return gen.generateKey()
   }
 
-  fun saveSecret(context: Context, plaintext: String): Boolean {
+  fun saveSecret(context: Context, plaintext: String, key: String = "gdrive"): Boolean {
+    if (key !in ALLOWED_KEYS) return false
+    val prefKey = prefKeyFor(key) ?: return false
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
     val iv = cipher.iv
@@ -55,13 +67,14 @@ object AndroidSecureStore {
     val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
     return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
-      .putString(PREF_TOKEN_KEY, encoded)
+      .putString(prefKey, encoded)
       .commit()
   }
 
-  fun loadSecret(context: Context): String? {
+  fun loadSecret(context: Context, key: String = "gdrive"): String? {
+    val prefKey = prefKeyFor(key) ?: return null
     val encoded = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .getString(PREF_TOKEN_KEY, null) ?: return null
+      .getString(prefKey, null) ?: return null
     return try {
       val payload = Base64.decode(encoded, Base64.NO_WRAP)
       val minTagBytes = GCM_TAG_BITS / 8
@@ -78,10 +91,11 @@ object AndroidSecureStore {
     }
   }
 
-  fun clearSecret(context: Context): Boolean {
+  fun clearSecret(context: Context, key: String = "gdrive"): Boolean {
+    val prefKey = prefKeyFor(key) ?: return false
     return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       .edit()
-      .remove(PREF_TOKEN_KEY)
+      .remove(prefKey)
       .commit()
   }
 

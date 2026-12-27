@@ -1,41 +1,88 @@
 package org.cerne.library
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
+  @Volatile
   private var immersiveReader = false
   private var lastCutoutDp = intArrayOf(0, 0, 0, 0)
-  private val handler = Handler(Looper.getMainLooper())
-  private var polling = false
+  private var webViewRef: WebView? = null
+  private var pendingOAuthJson: String? = null
 
-  private val readerPollRunnable = object : Runnable {
-    override fun run() {
-      if (!polling) return
-      val webView = findWebView(window.decorView)
-      if (webView != null) {
-        webView.evaluateJavascript("(function(){return Boolean(window.__cerneReaderActive);})()") { res ->
-          val active = res == "true"
-          if (active != immersiveReader) {
-            immersiveReader = active
-            applyBars()
-            pushCutoutCssVars(webView, lastCutoutDp)
-          }
+  inner class CerneNativeBridge {
+    @JavascriptInterface
+    fun setReaderActive(active: Boolean) {
+      runOnUiThread {
+        if (immersiveReader != active) {
+          immersiveReader = active
+          applyBars()
+          pushCutoutCssVars(webViewRef ?: findWebView(window.decorView), lastCutoutDp)
         }
       }
-      handler.postDelayed(this, 600L)
+    }
+
+    @JavascriptInterface
+    fun saveSecret(key: String, plaintext: String): Boolean {
+      return AndroidSecureStore.saveSecret(this@MainActivity, plaintext, key)
+    }
+
+    @JavascriptInterface
+    fun loadSecret(key: String): String? {
+      return AndroidSecureStore.loadSecret(this@MainActivity, key)
+    }
+
+    @JavascriptInterface
+    fun clearSecret(key: String): Boolean {
+      return AndroidSecureStore.clearSecret(this@MainActivity, key)
+    }
+
+    @JavascriptInterface
+    fun openExternalOAuthUrl(url: String): Boolean {
+      return AndroidSecureStore.openExternalOAuthUrl(this@MainActivity, url)
+    }
+
+    @JavascriptInterface
+    fun consumePendingOAuthCallback(): String? {
+      val value = pendingOAuthJson
+      pendingOAuthJson = null
+      return value
+    }
+  }
+
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webViewRef = webView
+    webView.addJavascriptInterface(CerneNativeBridge(), "CerneAndroid")
+  }
+
+  private fun handleOAuthIntent(intent: Intent?) {
+    val uri = intent?.data ?: return
+    if (uri.scheme != "org.cerne.library" || uri.host != "oauth") return
+    val payload = JSONObject().apply {
+      put("code", uri.getQueryParameter("code") ?: JSONObject.NULL)
+      put("state", uri.getQueryParameter("state") ?: JSONObject.NULL)
+      put("error", uri.getQueryParameter("error") ?: JSONObject.NULL)
+    }.toString()
+    pendingOAuthJson = payload
+    val wv = webViewRef ?: findWebView(window.decorView)
+    if (wv != null) {
+      val js =
+        "(function(){window.dispatchEvent(new CustomEvent('cerne-oauth-callback',{detail:$payload}));})()"
+      wv.post { wv.evaluateJavascript(js, null) }
     }
   }
 
@@ -94,15 +141,12 @@ class MainActivity : TauriActivity() {
       lastCutoutDp = cutoutDp
 
       if (immersiveReader) {
-        // Dentro do livro: ZERO padding preto na raiz; o fundo do livro ocupa 100% da tela
-        // e o CSS usa --cerne-cutout-* apenas para afastar o texto/header do furo da câmera.
         view.setPadding(0, 0, 0, 0)
       } else {
-        // Na Biblioteca: barra de status visível, UI começa logo abaixo dela.
         val top = maxOf(cutout.top, status.top)
         view.setPadding(cutout.left, top, cutout.right, cutout.bottom)
       }
-      pushCutoutCssVars(findWebView(window.decorView), cutoutDp)
+      pushCutoutCssVars(webViewRef ?: findWebView(window.decorView), cutoutDp)
       insets
     }
     ViewCompat.requestApplyInsets(content)
@@ -123,28 +167,13 @@ class MainActivity : TauriActivity() {
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val code = event.keyCode
     if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
-      val webView = findWebView(window.decorView)
-      if (webView != null) {
-        if (event.action == KeyEvent.ACTION_DOWN) {
+      if (immersiveReader) {
+        val webView = webViewRef ?: findWebView(window.decorView)
+        if (webView != null && event.action == KeyEvent.ACTION_DOWN) {
           val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) "up" else "down"
           val js =
-            "(function(){if(window.__cerneReaderActive){if(typeof window.__cernePageFlip==='function'){window.__cernePageFlip('$dir');}else{window.dispatchEvent(new CustomEvent('cerne-volume-key',{detail:'$dir'}));}return true;}return false;})()"
-          webView.evaluateJavascript(js) { res ->
-            if (res != "true") {
-              val am =
-                getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
-              val adj = if (code == KeyEvent.KEYCODE_VOLUME_UP) {
-                android.media.AudioManager.ADJUST_RAISE
-              } else {
-                android.media.AudioManager.ADJUST_LOWER
-              }
-              am.adjustStreamVolume(
-                android.media.AudioManager.STREAM_MUSIC,
-                adj,
-                android.media.AudioManager.FLAG_SHOW_UI,
-              )
-            }
-          }
+            "(function(){if(typeof window.__cernePageFlip==='function'){window.__cernePageFlip('$dir');}else{window.dispatchEvent(new CustomEvent('cerne-volume-key',{detail:'$dir'}));}})()"
+          webView.evaluateJavascript(js, null)
         }
         return true
       }
@@ -157,20 +186,13 @@ class MainActivity : TauriActivity() {
     super.onCreate(savedInstanceState)
     applyInsetsPadding()
     applyBars()
+    handleOAuthIntent(intent)
   }
 
-  override fun onResume() {
-    super.onResume()
-    if (!polling) {
-      polling = true
-      handler.post(readerPollRunnable)
-    }
-  }
-
-  override fun onPause() {
-    polling = false
-    handler.removeCallbacks(readerPollRunnable)
-    super.onPause()
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleOAuthIntent(intent)
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {

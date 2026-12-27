@@ -7,6 +7,7 @@
 //! Nota arquitetural: `src-tauri` NÃO depende de `extractors` nem `epub-sanitize`
 //! (gate `cargo tree` da Seção 9.4).
 
+mod cloud_providers;
 mod gdrive_sync;
 mod kwallet;
 mod vault_store;
@@ -2698,6 +2699,14 @@ pub fn run() {
             gdrive_sync::gdrive_status,
             gdrive_sync::gdrive_connect,
             gdrive_sync::gdrive_disconnect,
+            cloud_providers::webdav_status,
+            cloud_providers::webdav_connect,
+            cloud_providers::webdav_disconnect,
+            cloud_providers::webdav_sync_now,
+            cloud_providers::s3_status,
+            cloud_providers::s3_connect,
+            cloud_providers::s3_disconnect,
+            cloud_providers::s3_sync_now,
             gdrive_sync::gdrive_ensure_layout,
             gdrive_sync::gdrive_sync_now,
         ])

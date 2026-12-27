@@ -158,118 +158,23 @@ fn run_with_timeout(
     Ok((status.success(), out))
 }
 
-fn kwallet_write(bin: &Path, secret: &str) -> Result<(), String> {
-    let (ok, _) = run_with_timeout(
-        bin,
-        &["-w", KWALLET_ENTRY, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-        Some(secret),
-    )?;
-    if !ok {
-        return Err(
-            "KWallet recusou a gravação (verifique se o wallet está aberto e a pasta 'Cerne' existe)"
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
-fn kwallet_read(bin: &Path) -> Result<Option<Zeroizing<String>>, String> {
-    let (ok, out) = run_with_timeout(
-        bin,
-        &["-r", KWALLET_ENTRY, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-        None,
-    )?;
-    if !ok {
-        return Ok(None);
-    }
-    let mut text = String::from_utf8(out.to_vec())
-        .map_err(|_| "conteúdo inválido retornado pelo KWallet".to_string())?;
-    while text.ends_with(['\r', '\n']) {
-        text.pop();
-    }
-    if text.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Zeroizing::new(text)))
-}
-
-fn kwallet_delete(bin: &Path) -> Result<(), String> {
-    let (ok, _) = run_with_timeout(
-        bin,
-        &["-w", KWALLET_ENTRY, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-        Some(""),
-    )?;
-    if !ok {
-        return Err("KWallet falhou ao remover o token OAuth".to_string());
-    }
-    Ok(())
-}
-
-fn secret_tool_write(bin: &Path, secret: &str) -> Result<(), String> {
-    let (ok, _) = run_with_timeout(
-        bin,
-        &[
-            "store",
-            "--label",
-            SECRET_LABEL,
-            "service",
-            SECRET_ATTR_SERVICE,
-            "account",
-            SECRET_ATTR_ACCOUNT,
-        ],
-        Some(secret),
-    )?;
-    if !ok {
-        return Err("Secret Service recusou a gravação do token".to_string());
-    }
-    Ok(())
-}
-
-fn secret_tool_read(bin: &Path) -> Result<Option<Zeroizing<String>>, String> {
-    let (ok, out) = run_with_timeout(
-        bin,
-        &[
-            "lookup",
-            "service",
-            SECRET_ATTR_SERVICE,
-            "account",
-            SECRET_ATTR_ACCOUNT,
-        ],
-        None,
-    )?;
-    if !ok {
-        return Ok(None);
-    }
-    let mut text = String::from_utf8(out.to_vec())
-        .map_err(|_| "conteúdo inválido retornado pelo Secret Service".to_string())?;
-    while text.ends_with(['\r', '\n']) {
-        text.pop();
-    }
-    if text.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Zeroizing::new(text)))
-}
-
-fn secret_tool_delete(bin: &Path) -> Result<(), String> {
-    let (ok, _) = run_with_timeout(
-        bin,
-        &[
-            "clear",
-            "service",
-            SECRET_ATTR_SERVICE,
-            "account",
-            SECRET_ATTR_ACCOUNT,
-        ],
-        None,
-    )?;
-    if !ok {
-        return Err("Secret Service falhou ao limpar o token OAuth".to_string());
-    }
-    Ok(())
-}
-
 pub fn store_secret(secret: &str) -> Result<KeyringBackend, String> {
+    store_named_secret(KWALLET_ENTRY, SECRET_ATTR_ACCOUNT, secret)
+}
+
+pub fn load_secret() -> Result<Option<Zeroizing<String>>, String> {
+    load_named_secret(KWALLET_ENTRY, SECRET_ATTR_ACCOUNT)
+}
+
+pub fn delete_secret() -> Result<(), String> {
+    delete_named_secret(KWALLET_ENTRY, SECRET_ATTR_ACCOUNT)
+}
+
+pub fn store_named_secret(
+    kwallet_entry: &str,
+    secret_account: &str,
+    secret: &str,
+) -> Result<KeyringBackend, String> {
     let (backend, bin) = detect_backend();
     let Some(path) = bin else {
         return Err(
@@ -278,37 +183,111 @@ pub fn store_secret(secret: &str) -> Result<KeyringBackend, String> {
         );
     };
     match backend {
-        KeyringBackend::KWallet => kwallet_write(&path, secret)?,
-        KeyringBackend::SecretService => secret_tool_write(&path, secret)?,
+        KeyringBackend::KWallet => {
+            let (ok, _) = run_with_timeout(
+                &path,
+                &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+                Some(secret),
+            )?;
+            if !ok {
+                return Err(
+                    "KWallet recusou a gravação (verifique se o wallet está aberto e a pasta 'Cerne' existe)"
+                        .to_string(),
+                );
+            }
+        }
+        KeyringBackend::SecretService => {
+            let (ok, _) = run_with_timeout(
+                &path,
+                &[
+                    "store",
+                    "--label",
+                    SECRET_LABEL,
+                    "service",
+                    SECRET_ATTR_SERVICE,
+                    "account",
+                    secret_account,
+                ],
+                Some(secret),
+            )?;
+            if !ok {
+                return Err("Secret Service recusou a gravação da credencial".to_string());
+            }
+        }
         KeyringBackend::Unavailable => unreachable!(),
     }
     Ok(backend)
 }
 
-pub fn load_secret() -> Result<Option<Zeroizing<String>>, String> {
+pub fn load_named_secret(
+    kwallet_entry: &str,
+    secret_account: &str,
+) -> Result<Option<Zeroizing<String>>, String> {
     let (backend, bin) = detect_backend();
     let Some(path) = bin else {
         return Ok(None);
     };
-    match backend {
-        KeyringBackend::KWallet => kwallet_read(&path),
-        KeyringBackend::SecretService => secret_tool_read(&path),
-        KeyringBackend::Unavailable => Ok(None),
+    let (ok, out) = match backend {
+        KeyringBackend::KWallet => run_with_timeout(
+            &path,
+            &["-r", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+            None,
+        )?,
+        KeyringBackend::SecretService => run_with_timeout(
+            &path,
+            &[
+                "lookup",
+                "service",
+                SECRET_ATTR_SERVICE,
+                "account",
+                secret_account,
+            ],
+            None,
+        )?,
+        KeyringBackend::Unavailable => return Ok(None),
+    };
+    if !ok {
+        return Ok(None);
     }
+    let mut text = String::from_utf8(out.to_vec())
+        .map_err(|_| "conteúdo inválido retornado pelo keyring".to_string())?;
+    while text.ends_with(['\r', '\n']) {
+        text.pop();
+    }
+    if text.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Zeroizing::new(text)))
 }
 
-pub fn delete_secret() -> Result<(), String> {
+pub fn delete_named_secret(kwallet_entry: &str, secret_account: &str) -> Result<(), String> {
     let (active, _) = detect_backend();
     let mut active_err: Option<String> = None;
     if let Some(kw) = find_trusted_bin("kwallet-query") {
-        if let Err(e) = kwallet_delete(&kw) {
+        let res = run_with_timeout(
+            &kw,
+            &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+            Some(""),
+        );
+        if let Err(e) = res {
             if active == KeyringBackend::KWallet {
                 active_err = Some(e);
             }
         }
     }
     if let Some(st) = find_trusted_bin("secret-tool") {
-        if let Err(e) = secret_tool_delete(&st) {
+        let res = run_with_timeout(
+            &st,
+            &[
+                "clear",
+                "service",
+                SECRET_ATTR_SERVICE,
+                "account",
+                secret_account,
+            ],
+            None,
+        );
+        if let Err(e) = res {
             if active == KeyringBackend::SecretService {
                 active_err = Some(e);
             }
