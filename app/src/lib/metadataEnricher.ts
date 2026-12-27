@@ -321,3 +321,44 @@ export async function fetchBookMetadataOnline(
 
   return merged;
 }
+
+/**
+ * Baixa uma capa remota permitida (Open Library / Google Books) e converte para
+ * `data:image/jpeg;base64,...` compatível com `save_cover` (persistência offline).
+ */
+export async function fetchCoverAsDataUrl(coverUrl: string): Promise<string | null> {
+  if (!/^https:\/\/(covers\.openlibrary\.org|books\.google\.com|books\.googleusercontent\.com)\//i.test(coverUrl)) {
+    return null;
+  }
+  try {
+    const res = await fetch(coverUrl);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob.type.startsWith('image/') || blob.size === 0 || blob.size > 4 * 1024 * 1024) {
+      return null;
+    }
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('invalid image'));
+        img.src = objUrl;
+      });
+      const maxW = 420;
+      const scale = Math.min(1, maxW / Math.max(1, img.width));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      return dataUrl.length <= 2 * 1024 * 1024 ? dataUrl : null;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return null;
+  }
+}

@@ -15,6 +15,7 @@ import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
 import {
   extractSmartDocSummary,
   fetchBookMetadataOnline,
+  fetchCoverAsDataUrl,
   type OnlineBookMetadata,
 } from '../lib/metadataEnricher';
 
@@ -80,7 +81,10 @@ export function DetailPanel({
         // ignore quota
       }
       if (result.coverUrl && !effectiveCover) {
-        onUpdateCover(document.id, result.coverUrl);
+        const dataUrl = await fetchCoverAsDataUrl(result.coverUrl);
+        if (dataUrl) {
+          onUpdateCover(document.id, dataUrl);
+        }
       }
       setMetaMsg(`Encontrado via ${result.source}`);
     } catch {

@@ -22,15 +22,16 @@ type SanitizeTab = 'covers' | 'names' | 'duplicates';
 
 interface DuplicateFileDto {
   id: string;
-  title: string;
-  logical_path: string;
+  filename: string;
+  relative_path: string;
   size_bytes: number;
 }
 
 interface DuplicateGroupDto {
   sha256: string;
   size_bytes: number;
-  files: DuplicateFileDto[];
+  keep: DuplicateFileDto;
+  duplicates: DuplicateFileDto[];
 }
 
 interface RemoveDuplicatesReport {
@@ -241,10 +242,16 @@ export function SanitizeLibraryModal({
   };
 
   const handleRemoveDuplicates = async (permanent: boolean) => {
+    const fileIds = dupGroups?.flatMap((g) => g.duplicates.map((d) => d.id)) ?? [];
+    if (fileIds.length === 0) {
+      setDupMsg('Nenhum duplicado para remover.');
+      return;
+    }
     setDupBusy(true);
     setDupMsg(null);
     try {
       const report = await invokeCommand<RemoveDuplicatesReport>('remove_duplicates', {
+        fileIds,
         permanent,
       });
       setDupGroups([]);
@@ -268,9 +275,9 @@ export function SanitizeLibraryModal({
   ];
 
   const totalDupCopies =
-    dupGroups?.reduce((sum, g) => sum + Math.max(0, g.files.length - 1), 0) ?? 0;
+    dupGroups?.reduce((sum, g) => sum + g.duplicates.length, 0) ?? 0;
   const totalDupBytes =
-    dupGroups?.reduce((sum, g) => sum + g.size_bytes * Math.max(0, g.files.length - 1), 0) ?? 0;
+    dupGroups?.reduce((sum, g) => sum + g.size_bytes * g.duplicates.length, 0) ?? 0;
 
   return (
     <div
@@ -523,23 +530,23 @@ export function SanitizeLibraryModal({
                       className="rounded-xl border border-surface-border bg-surface-bg p-3"
                     >
                       <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-muted">
-                        <span>{group.files.length} cópias idênticas</span>
+                        <span>{group.duplicates.length + 1} cópias idênticas</span>
                         <span className="font-medium text-ink-primary">
                           {formatBytesMb(group.size_bytes)} cada
                         </span>
                       </div>
                       <ul className="space-y-1 text-[11px]">
-                        {group.files.map((f, idx) => (
+                        <li className="flex items-center justify-between gap-2 font-medium text-ink-primary">
+                          <span className="truncate">{group.keep.filename}</span>
+                          <span className="shrink-0 text-[10px] text-accent">Manter</span>
+                        </li>
+                        {group.duplicates.map((f) => (
                           <li
                             key={f.id}
-                            className={`flex items-center justify-between gap-2 ${
-                              idx === 0 ? 'font-medium text-ink-primary' : 'text-ink-muted line-through'
-                            }`}
+                            className="flex items-center justify-between gap-2 text-ink-muted line-through"
                           >
-                            <span className="truncate">{f.title}</span>
-                            <span className="shrink-0 text-[10px]">
-                              {idx === 0 ? 'Manter' : 'Duplicado'}
-                            </span>
+                            <span className="truncate">{f.filename}</span>
+                            <span className="shrink-0 text-[10px]">Duplicado</span>
                           </li>
                         ))}
                       </ul>

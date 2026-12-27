@@ -279,20 +279,7 @@ impl StorageDb {
             }
         }
         let init_result = (|| -> Result<Self, StorageError> {
-            let conn = match Connection::open_with_flags(path, rw_flags) {
-                Ok(c) => c,
-                Err(e) if cfg!(target_os = "android") => {
-                    // Android 14+ / One UI: se OpenFlags custom falhar por SELinux/VFS,
-                    // valida que não é symlink e abre com flags padrão.
-                    if let Ok(meta) = std::fs::symlink_metadata(path) {
-                        if !meta.is_file() {
-                            return Err(e.into());
-                        }
-                    }
-                    Connection::open(path)?
-                }
-                Err(e) => return Err(e.into()),
-            };
+            let conn = Connection::open_with_flags(path, rw_flags)?;
             if conn.is_readonly(DatabaseName::Main)? {
                 conn.execute_batch(SAFETY_PRAGMAS_SQL)?;
                 conn.execute_batch("PRAGMA query_only = ON;")?;

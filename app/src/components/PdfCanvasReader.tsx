@@ -88,7 +88,9 @@ export default function PdfCanvasReader({
       page={page}
       maxWidth={maxWidth}
       theme={theme}
+      layoutMode={layoutMode}
       onLoadedPages={onLoadedPages}
+      onVisiblePageChange={onVisiblePageChange}
     />
   );
 }
@@ -134,6 +136,18 @@ function NativeMuPdfReader({
       cache.clear();
     };
   }, [fileId]);
+
+  // Em modo scroll, revoga URLs antigas de outro DPI para evitar vazamento de memória.
+  useEffect(() => {
+    if (layoutMode !== 'scroll') return;
+    const suffix = `:${dpi}`;
+    for (const [k, u] of cacheRef.current.entries()) {
+      if (!k.endsWith(suffix)) {
+        URL.revokeObjectURL(u);
+        cacheRef.current.delete(k);
+      }
+    }
+  }, [dpi, layoutMode]);
 
   // Obtém total de páginas via MuPDF/pdfinfo; sem backend nativo (ex.: Android),
   // faz fallback imediato para pdfjs-dist offline.
@@ -294,9 +308,11 @@ function LazyNativePdfPage({
   const hostRef = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState(false);
+  const attemptedRef = useRef(false);
 
   // Invalida imagem já carregada quando o zoom/DPI muda.
   useEffect(() => {
+    attemptedRef.current = false;
     setUrl(null);
     setError(false);
   }, [dpi]);
@@ -309,7 +325,8 @@ function LazyNativePdfPage({
       (entries) => {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
-          if (!url && !error) {
+          if (!attemptedRef.current) {
+            attemptedRef.current = true;
             void fetchPage(page)
               .then((u) => {
                 if (!cancelled) setUrl(u);
@@ -333,7 +350,7 @@ function LazyNativePdfPage({
       cancelled = true;
       observer.disconnect();
     };
-  }, [page, dpi, url, error, fetchPage, onVisible, onFirstPageError]);
+  }, [page, dpi, fetchPage, onVisible, onFirstPageError]);
 
   return (
     <div
@@ -362,13 +379,17 @@ function PdfJsFallbackReader({
   page,
   maxWidth,
   theme,
+  layoutMode = 'paged',
   onLoadedPages,
+  onVisiblePageChange,
 }: {
   data: ArrayBuffer;
   page: number;
   maxWidth: number;
   theme: ReaderTheme;
+  layoutMode?: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
+  onVisiblePageChange?: (page: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -417,7 +438,7 @@ function PdfJsFallbackReader({
   }, [data]);
 
   useEffect(() => {
-    if (!pdfDoc || !canvasRef.current) return;
+    if (layoutMode === 'scroll' || !pdfDoc || !canvasRef.current) return;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
     setRendering(true);
@@ -481,6 +502,24 @@ function PdfJsFallbackReader({
           ? 'sepia(0.28) brightness(0.98)'
           : 'none';
 
+  if (layoutMode === 'scroll' && pdfDoc) {
+    const pages = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
+    return (
+      <div className="flex w-full flex-col items-center gap-4">
+        {pages.map((p) => (
+          <LazyPdfJsPage
+            key={p}
+            pdfDoc={pdfDoc}
+            page={p}
+            maxWidth={maxWidth}
+            canvasFilter={canvasFilter}
+            onVisible={onVisiblePageChange}
+          />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="flex w-full flex-col items-center">
       {rendering && (
@@ -493,6 +532,98 @@ function PdfJsFallbackReader({
           filter: canvasFilter,
           opacity: rendering ? 0.65 : 1,
         }}
+      />
+    </div>
+  );
+}
+
+function LazyPdfJsPage({
+  pdfDoc,
+  page,
+  maxWidth,
+  canvasFilter,
+  onVisible,
+}: {
+  pdfDoc: PDFDocumentProxy;
+  page: number;
+  maxWidth: number;
+  canvasFilter: string;
+  onVisible?: (p: number) => void;
+}) {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [visible, setVisible] = useState(page <= 2);
+  const [rendered, setRendered] = useState(false);
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          setVisible(true);
+          onVisible?.(page);
+        }
+      },
+      { rootMargin: '400px 0px 400px 0px', threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [page, onVisible]);
+
+  useEffect(() => {
+    if (!visible || !canvasRef.current) return;
+    let cancelled = false;
+    let renderTask: RenderTask | null = null;
+    setRendered(false);
+
+    void pdfDoc
+      .getPage(page)
+      .then((pdfPage) => {
+        if (cancelled || !canvasRef.current) return;
+        const baseViewport = pdfPage.getViewport({ scale: 1 });
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const cssWidth = Math.max(240, Math.min(maxWidth, window.innerWidth - 16));
+        let scale = (cssWidth / Math.max(1, baseViewport.width)) * dpr;
+        const targetPixels = baseViewport.width * scale * baseViewport.height * scale;
+        if (targetPixels > MAX_CANVAS_PIXELS) {
+          scale *= Math.sqrt(MAX_CANVAS_PIXELS / targetPixels);
+        }
+        const viewport = pdfPage.getViewport({ scale });
+        const canvas = canvasRef.current;
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        canvas.style.width = `${Math.round(viewport.width / dpr)}px`;
+        canvas.style.height = `${Math.round(viewport.height / dpr)}px`;
+
+        renderTask = pdfPage.render({ canvas, viewport });
+        return renderTask.promise.then(() => {
+          pdfPage.cleanup();
+          if (!cancelled) setRendered(true);
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+    };
+  }, [visible, pdfDoc, page, maxWidth]);
+
+  return (
+    <div
+      ref={hostRef}
+      className="flex w-full items-center justify-center rounded-lg bg-black/5 shadow-md"
+      style={{ maxWidth, minHeight: rendered ? undefined : Math.round(Math.min(maxWidth, 420) * 1.35) }}
+    >
+      <canvas
+        ref={canvasRef}
+        className="max-w-full rounded-lg transition-opacity duration-150"
+        style={{ filter: canvasFilter, opacity: rendered ? 1 : 0 }}
       />
     </div>
   );
