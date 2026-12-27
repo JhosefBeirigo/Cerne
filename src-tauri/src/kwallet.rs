@@ -34,6 +34,7 @@ const MAX_SECRET_BYTES: usize = 64 * 1024; // 64 KiB
 pub enum KeyringBackend {
     KWallet,
     SecretService,
+    AndroidKeystore,
     Unavailable,
 }
 
@@ -42,13 +43,8 @@ impl KeyringBackend {
         match self {
             Self::KWallet => "KWallet (nativo)",
             Self::SecretService => "Secret Service (D-Bus)",
-            Self::Unavailable => {
-                if cfg!(target_os = "android") {
-                    "Indisponível no Android (use Syncthing ou sync no Linux)"
-                } else {
-                    "Indisponível (instale kwallet ou secret-service)"
-                }
-            }
+            Self::AndroidKeystore => "Android Keystore (AES-256-GCM)",
+            Self::Unavailable => "Indisponível (instale kwallet ou secret-service)",
         }
     }
 
@@ -90,13 +86,23 @@ fn find_trusted_bin(name: &str) -> Option<PathBuf> {
 }
 
 pub fn detect_backend() -> (KeyringBackend, Option<PathBuf>) {
-    if let Some(p) = find_trusted_bin("kwallet-query") {
-        return (KeyringBackend::KWallet, Some(p));
+    #[cfg(target_os = "android")]
+    {
+        if crate::android_bridge::is_ready() {
+            return (KeyringBackend::AndroidKeystore, None);
+        }
+        return (KeyringBackend::Unavailable, None);
     }
-    if let Some(p) = find_trusted_bin("secret-tool") {
-        return (KeyringBackend::SecretService, Some(p));
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(p) = find_trusted_bin("kwallet-query") {
+            return (KeyringBackend::KWallet, Some(p));
+        }
+        if let Some(p) = find_trusted_bin("secret-tool") {
+            return (KeyringBackend::SecretService, Some(p));
+        }
+        (KeyringBackend::Unavailable, None)
     }
-    (KeyringBackend::Unavailable, None)
 }
 
 fn run_with_timeout(
@@ -176,188 +182,211 @@ pub fn store_named_secret_labeled(
     label: &str,
     secret: &str,
 ) -> Result<KeyringBackend, String> {
-    let (backend, bin) = detect_backend();
-    let Some(path) = bin else {
-        return Err(if cfg!(target_os = "android") {
-            "armazenamento de credenciais de nuvem ainda não disponível no Android (use Syncthing ou sincronize pelo Linux)".to_string()
-        } else {
+    #[cfg(target_os = "android")]
+    {
+        let _ = (secret_account, label);
+        crate::android_bridge::store_secret(kwallet_entry, secret)?;
+        return Ok(KeyringBackend::AndroidKeystore);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (backend, bin) = detect_backend();
+        let Some(path) = bin else {
+            return Err(
             "nenhum keyring encontrado (instale `kwallet` no Arch Linux para armazenamento nativo)"
-                .to_string()
-        });
-    };
-    match backend {
-        KeyringBackend::KWallet => {
-            let (ok, _) = run_with_timeout(
-                &path,
-                &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-                Some(secret),
-            )?;
-            if !ok {
-                // Fallback em runtime: se o daemon KWallet estiver offline mas Secret Service estiver disponível.
-                if let Some(st) = find_trusted_bin("secret-tool") {
-                    let (st_ok, _) = run_with_timeout(
-                        &st,
-                        &[
-                            "store",
-                            "--label",
-                            label,
-                            "service",
-                            SECRET_ATTR_SERVICE,
-                            "account",
-                            secret_account,
-                        ],
-                        Some(secret),
-                    )?;
-                    if st_ok {
-                        return Ok(KeyringBackend::SecretService);
+                .to_string(),
+        );
+        };
+        match backend {
+            KeyringBackend::KWallet => {
+                let (ok, _) = run_with_timeout(
+                    &path,
+                    &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+                    Some(secret),
+                )?;
+                if !ok {
+                    // Fallback em runtime: se o daemon KWallet estiver offline mas Secret Service estiver disponível.
+                    if let Some(st) = find_trusted_bin("secret-tool") {
+                        let (st_ok, _) = run_with_timeout(
+                            &st,
+                            &[
+                                "store",
+                                "--label",
+                                label,
+                                "service",
+                                SECRET_ATTR_SERVICE,
+                                "account",
+                                secret_account,
+                            ],
+                            Some(secret),
+                        )?;
+                        if st_ok {
+                            return Ok(KeyringBackend::SecretService);
+                        }
                     }
-                }
-                return Err(
+                    return Err(
                     "KWallet recusou a gravação (verifique se o wallet está aberto e a pasta 'Cerne' existe)"
                         .to_string(),
                 );
+                }
             }
-        }
-        KeyringBackend::SecretService => {
-            let (ok, _) = run_with_timeout(
-                &path,
-                &[
-                    "store",
-                    "--label",
-                    label,
-                    "service",
-                    SECRET_ATTR_SERVICE,
-                    "account",
-                    secret_account,
-                ],
-                Some(secret),
-            )?;
-            if !ok {
-                return Err("Secret Service recusou a gravação da credencial".to_string());
+            KeyringBackend::SecretService => {
+                let (ok, _) = run_with_timeout(
+                    &path,
+                    &[
+                        "store",
+                        "--label",
+                        label,
+                        "service",
+                        SECRET_ATTR_SERVICE,
+                        "account",
+                        secret_account,
+                    ],
+                    Some(secret),
+                )?;
+                if !ok {
+                    return Err("Secret Service recusou a gravação da credencial".to_string());
+                }
             }
+            KeyringBackend::AndroidKeystore | KeyringBackend::Unavailable => unreachable!(),
         }
-        KeyringBackend::Unavailable => unreachable!(),
+        Ok(backend)
     }
-    Ok(backend)
 }
 
 pub fn load_named_secret(
     kwallet_entry: &str,
     secret_account: &str,
 ) -> Result<Option<Zeroizing<String>>, String> {
-    let (backend, bin) = detect_backend();
-    let Some(path) = bin else {
-        return Ok(None);
-    };
-    let (ok, mut out) = match backend {
-        KeyringBackend::KWallet => {
-            let kw_res = run_with_timeout(
-                &path,
-                &["-r", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-                None,
-            )?;
-            let has_nonempty_kw = kw_res.0
-                && kw_res
-                    .1
-                    .iter()
-                    .any(|b| !matches!(b, b'\r' | b'\n' | b' ' | b'\t'));
-            if has_nonempty_kw {
-                kw_res
-            } else if let Some(st) = find_trusted_bin("secret-tool") {
-                run_with_timeout(
-                    &st,
-                    &[
-                        "lookup",
-                        "service",
-                        SECRET_ATTR_SERVICE,
-                        "account",
-                        secret_account,
-                    ],
+    #[cfg(target_os = "android")]
+    {
+        let _ = secret_account;
+        return crate::android_bridge::load_secret(kwallet_entry);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (backend, bin) = detect_backend();
+        let Some(path) = bin else {
+            return Ok(None);
+        };
+        let (ok, mut out) = match backend {
+            KeyringBackend::KWallet => {
+                let kw_res = run_with_timeout(
+                    &path,
+                    &["-r", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
                     None,
-                )?
-            } else {
-                kw_res
+                )?;
+                let has_nonempty_kw = kw_res.0
+                    && kw_res
+                        .1
+                        .iter()
+                        .any(|b| !matches!(b, b'\r' | b'\n' | b' ' | b'\t'));
+                if has_nonempty_kw {
+                    kw_res
+                } else if let Some(st) = find_trusted_bin("secret-tool") {
+                    run_with_timeout(
+                        &st,
+                        &[
+                            "lookup",
+                            "service",
+                            SECRET_ATTR_SERVICE,
+                            "account",
+                            secret_account,
+                        ],
+                        None,
+                    )?
+                } else {
+                    kw_res
+                }
             }
+            KeyringBackend::SecretService => run_with_timeout(
+                &path,
+                &[
+                    "lookup",
+                    "service",
+                    SECRET_ATTR_SERVICE,
+                    "account",
+                    secret_account,
+                ],
+                None,
+            )?,
+            KeyringBackend::AndroidKeystore | KeyringBackend::Unavailable => return Ok(None),
+        };
+        if !ok {
+            return Ok(None);
         }
-        KeyringBackend::SecretService => run_with_timeout(
-            &path,
-            &[
-                "lookup",
-                "service",
-                SECRET_ATTR_SERVICE,
-                "account",
-                secret_account,
-            ],
-            None,
-        )?,
-        KeyringBackend::Unavailable => return Ok(None),
-    };
-    if !ok {
-        return Ok(None);
+        let raw_bytes = std::mem::take(&mut *out);
+        let mut text = String::from_utf8(raw_bytes).map_err(|e| {
+            let mut bad = e.into_bytes();
+            zeroize::Zeroize::zeroize(&mut bad);
+            "conteúdo inválido retornado pelo keyring".to_string()
+        })?;
+        while text.ends_with(['\r', '\n']) {
+            text.pop();
+        }
+        if text.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Zeroizing::new(text)))
     }
-    let raw_bytes = std::mem::take(&mut *out);
-    let mut text = String::from_utf8(raw_bytes).map_err(|e| {
-        let mut bad = e.into_bytes();
-        zeroize::Zeroize::zeroize(&mut bad);
-        "conteúdo inválido retornado pelo keyring".to_string()
-    })?;
-    while text.ends_with(['\r', '\n']) {
-        text.pop();
-    }
-    if text.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Zeroizing::new(text)))
 }
 
 pub fn delete_named_secret(kwallet_entry: &str, secret_account: &str) -> Result<(), String> {
-    let (active, _) = detect_backend();
-    let mut active_err: Option<String> = None;
-    if let Some(kw) = find_trusted_bin("kwallet-query") {
-        let res = run_with_timeout(
-            &kw,
-            &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
-            Some(""),
-        );
-        match res {
-            Ok((true, _)) => {}
-            Ok((false, _)) if active == KeyringBackend::KWallet => {
-                active_err = Some(
+    #[cfg(target_os = "android")]
+    {
+        let _ = secret_account;
+        return crate::android_bridge::delete_secret(kwallet_entry);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (active, _) = detect_backend();
+        let mut active_err: Option<String> = None;
+        if let Some(kw) = find_trusted_bin("kwallet-query") {
+            let res = run_with_timeout(
+                &kw,
+                &["-w", kwallet_entry, "-f", KWALLET_FOLDER, KWALLET_WALLET],
+                Some(""),
+            );
+            match res {
+                Ok((true, _)) => {}
+                Ok((false, _)) if active == KeyringBackend::KWallet => {
+                    active_err = Some(
                     "KWallet recusou a remoção da credencial (verifique se o wallet está aberto)"
                         .to_string(),
                 );
+                }
+                Err(e) if active == KeyringBackend::KWallet => active_err = Some(e),
+                _ => {}
             }
-            Err(e) if active == KeyringBackend::KWallet => active_err = Some(e),
-            _ => {}
         }
-    }
-    let mut st_ok = false;
-    if let Some(st) = find_trusted_bin("secret-tool") {
-        let res = run_with_timeout(
-            &st,
-            &[
-                "clear",
-                "service",
-                SECRET_ATTR_SERVICE,
-                "account",
-                secret_account,
-            ],
-            None,
-        );
-        match res {
-            Ok((true, _)) => st_ok = true,
-            Ok((false, _)) if active == KeyringBackend::SecretService => {
-                active_err = Some("Secret Service recusou a remoção da credencial".to_string());
+        let mut st_ok = false;
+        if let Some(st) = find_trusted_bin("secret-tool") {
+            let res = run_with_timeout(
+                &st,
+                &[
+                    "clear",
+                    "service",
+                    SECRET_ATTR_SERVICE,
+                    "account",
+                    secret_account,
+                ],
+                None,
+            );
+            match res {
+                Ok((true, _)) => st_ok = true,
+                Ok((false, _)) if active == KeyringBackend::SecretService => {
+                    active_err = Some("Secret Service recusou a remoção da credencial".to_string());
+                }
+                Err(e) if active == KeyringBackend::SecretService => active_err = Some(e),
+                _ => {}
             }
-            Err(e) if active == KeyringBackend::SecretService => active_err = Some(e),
-            _ => {}
         }
-    }
-    if st_ok {
-        return Ok(());
-    }
-    match active_err {
-        Some(e) => Err(e),
-        None => Ok(()),
+        if st_ok {
+            return Ok(());
+        }
+        match active_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 }

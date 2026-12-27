@@ -44,8 +44,8 @@ const SYNC_OPTIONS: {
   {
     id: 'webdav',
     title: 'WebDAV (Koofr / InfiniCLOUD / Nextcloud)',
-    badge: 'Desktop',
-    description: '10–20 GB grátis. URL + Usuário + Senha de app, sem OAuth (Linux keyring).',
+    badge: 'Mais fácil',
+    description: '10–20 GB grátis. URL + Usuário + Senha de app, sem OAuth.',
     icon: Cloud,
   },
   {
@@ -58,14 +58,14 @@ const SYNC_OPTIONS: {
   {
     id: 's3',
     title: 'S3-compatível (Cloudflare R2 / Backblaze B2)',
-    badge: 'Desktop',
-    description: '10 GB grátis. Endpoint + Bucket + Access Key, sem navegador (Linux keyring).',
+    badge: '10 GB grátis',
+    description: 'Endpoint + Bucket + Access Key, sem navegador (AWS SigV4 nativo).',
     icon: Database,
   },
   {
     id: 'gdrive',
     title: 'Google Drive (BYOC)',
-    badge: 'Desktop',
+    badge: 'Linux & Android',
     description: 'Usa o escopo restrito drive.file na sua própria conta Google.',
     icon: Cloud,
   },

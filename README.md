@@ -8,7 +8,7 @@
 
 O **Cerne** reúne seus **livros (EPUB), PDFs, documentos do dia a dia (boletos, notas fiscais, contratos), planilhas (`.xlsx`) e notas em Markdown** em um único aplicativo rápido, gratuito e **sem servidor central**.
 
-> **Licença:** `AGPL-3.0-or-later` · **Versão atual:** `v1.3.4`  
+> **Licença:** `AGPL-3.0-or-later` · **Versão atual:** `v1.4.0`  
 > **Stack:** Rust (SQLite WAL + FTS5, `unsafe_code = "deny"`) · Tauri v2 · React 18 + TypeScript + Tailwind  
 > **Downloads:** [GitHub Releases](https://github.com/JhosefBeirigo/Cerne/releases/latest)
 
@@ -29,7 +29,7 @@ O **Cerne** une tudo isso reaproveitando **motores maduros e prontos**:
 | **Higiene & Organização** | **Sanitizar Biblioteca + Pilhas** | Barra lateral em **Pilhas** (`PDF`, `Planilhas`, `Notas`, `Livros`), capas automáticas (com print da 1ª página como fallback), limpeza de nomes no padrão **`Obra — Escritor`** (OPF, Google Books e Open Library) e remoção de duplicados via **SHA-256** |
 | **Resumo Inteligente** | Local (sem IA na nuvem) | Reconhece **Boleto**, **Nota Fiscal**, **Contrato**, **Relatório** e **Livro**, destacando valor, vencimento e emissão |
 | **Cofre E2EE** | **Argon2id + XChaCha20-Poly1305 STREAM + Padmé** | Espaço cifrado separado com Recovery Key, zero indexação em `library.db` e auto-lock |
-| **Sincronização livre** | **Sem servidor central** | **Syncthing** (P2P grátis, Linux & Android), **WebDAV** (Koofr, InfiniCLOUD, Nextcloud — Linux), **S3-compatível** (Cloudflare R2, Backblaze B2 — AWS SigV4 nativo em Rust, Linux), **Google Drive BYOC** (`drive.file`, Linux) ou **100% local** |
+| **Sincronização livre** | **Sem servidor central** | **Google Drive BYOC** (`drive.file`, Linux & Android), **WebDAV** (Koofr, InfiniCLOUD, Nextcloud), **S3-compatível** (Cloudflare R2, Backblaze B2 — AWS SigV4 nativo em Rust), **Syncthing** (P2P grátis) ou **100% local** |
 
 ---
 
@@ -71,7 +71,7 @@ sudo pacman -S mupdf-tools kwallet
 - **S3-compatível (Linux):** compatível com Cloudflare R2 (10 GB grátis), Backblaze B2 (10 GB) e MinIO — assinatura AWS SigV4 nativa em Rust.
 - **Google Drive BYOC (Linux):** escopo restrito `drive.file`, com passo a passo completo em **Ajuda (`F1`) → Google Drive** dentro do app.
 
-> **Privacidade:** senhas e tokens nunca ficam em texto claro em `library.db` — no Linux são guardados exclusivamente no **KWallet / Secret Service**.
+> **Privacidade:** senhas e tokens nunca ficam em texto claro em `library.db` — são guardados exclusivamente no **KWallet / Secret Service** (Linux) e no **Android Keystore AES-256-GCM** (Android).
 
 ---
 

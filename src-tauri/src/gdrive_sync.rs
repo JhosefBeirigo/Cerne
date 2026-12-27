@@ -79,10 +79,14 @@ fn open_browser_url(url: &str) -> Result<(), String> {
         });
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    {
+        return crate::android_bridge::open_oauth_url(url);
+    }
+    #[cfg(all(not(target_os = "linux"), not(target_os = "android")))]
     {
         let _ = url;
-        Err("abertura automática de navegador implementada apenas no Linux".to_string())
+        Err("abertura automática de navegador implementada apenas no Linux e Android".to_string())
     }
 }
 

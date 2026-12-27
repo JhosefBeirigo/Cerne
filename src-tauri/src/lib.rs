@@ -7,6 +7,8 @@
 //! Nota arquitetural: `src-tauri` NÃO depende de `extractors` nem `epub-sanitize`
 //! (gate `cargo tree` da Seção 9.4).
 
+#[cfg(target_os = "android")]
+mod android_bridge;
 mod cloud_providers;
 mod gdrive_sync;
 mod kwallet;
@@ -2592,7 +2594,10 @@ pub fn run() {
 
     harden_linux_process();
 
-    if let Err(err) = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_bridge::init());
+    if let Err(err) = builder
         .setup(|app| {
             let data_dir = if cfg!(target_os = "android") {
                 app.path()
