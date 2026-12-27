@@ -1411,36 +1411,102 @@ struct ImportProgressEvent {
     skipped: usize,
 }
 
+#[cfg(target_os = "linux")]
+fn apply_clean_host_env(cmd: &mut std::process::Command) {
+    // Em AppImage, o runtime injeta LD_LIBRARY_PATH/GTK/GIO/GDK apontando para bibliotecas
+    // empacotadas, fazendo o `zenity`/`kdialog` do host falhar ou fechar silenciosamente.
+    for (var, orig) in [
+        ("LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG"),
+        ("XDG_DATA_DIRS", "XDG_DATA_DIRS_ORIG"),
+        ("GIO_MODULE_DIR", "GIO_MODULE_DIR_ORIG"),
+        ("GTK_PATH", "GTK_PATH_ORIG"),
+    ] {
+        if let Ok(val) = std::env::var(orig) {
+            if val.is_empty() {
+                cmd.env_remove(var);
+            } else {
+                cmd.env(var, val);
+            }
+        } else if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
+            cmd.env_remove(var);
+        }
+    }
+    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
+        for var in [
+            "LD_PRELOAD",
+            "GTK_EXE_PREFIX",
+            "GTK_DATA_PREFIX",
+            "GIO_EXTRA_MODULES",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GDK_PIXBUF_MODULEDIR",
+            "GSETTINGS_SCHEMA_DIR",
+            "QT_PLUGIN_PATH",
+            "QML2_IMPORT_PATH",
+            "APPIMAGE",
+            "APPDIR",
+            "ARGV0",
+        ] {
+            cmd.env_remove(var);
+        }
+    }
+}
+
 fn pick_directory_native() -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "linux")]
     {
-        let (bin, args): (&str, &[&str]) = if Path::new("/usr/bin/zenity").is_file() {
+        let candidates: &[(&str, &[&str])] = &[
             (
                 "/usr/bin/zenity",
                 &[
                     "--file-selection",
                     "--directory",
-                    "--title=Selecionar pasta para importar no Cerne",
+                    "--title=Selecionar pasta no Cerne",
                 ],
-            )
-        } else if Path::new("/usr/bin/kdialog").is_file() {
-            ("/usr/bin/kdialog", &["--getexistingdirectory", "."])
-        } else {
+            ),
+            ("/usr/bin/kdialog", &["--getexistingdirectory", "."]),
+        ];
+
+        let mut last_err: Option<String> = None;
+        let mut found_any = false;
+
+        for (bin, args) in candidates {
+            if !Path::new(bin).is_file() {
+                continue;
+            }
+            found_any = true;
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(*args);
+            apply_clean_host_env(&mut cmd);
+            let output = match cmd.output() {
+                Ok(out) => out,
+                Err(e) => {
+                    last_err = Some(format!("falha ao abrir {bin}: {e}"));
+                    continue;
+                }
+            };
+            if output.status.success() {
+                let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if path_str.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(PathBuf::from(path_str)));
+            }
+            // Exit code 1 significa cancelamento pelo usuário no zenity e no kdialog.
+            if output.status.code() == Some(1) {
+                return Ok(None);
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let summary = stderr.lines().next().unwrap_or("erro desconhecido").trim();
+            last_err = Some(format!(
+                "seletor {bin} falhou (código {:?}): {summary}",
+                output.status.code()
+            ));
+        }
+
+        if !found_any {
             return Err("nenhum seletor nativo encontrado (instale `zenity`)".to_string());
-        };
-        let output = std::process::Command::new(bin)
-            .args(args)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map_err(|_| "falha ao abrir seletor de pasta nativo".to_string())?;
-        if !output.status.success() {
-            return Ok(None);
         }
-        let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if path_str.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(PathBuf::from(path_str)))
+        Err(last_err.unwrap_or_else(|| "falha ao abrir seletor de pasta nativo".to_string()))
     }
     #[cfg(not(target_os = "linux"))]
     {
