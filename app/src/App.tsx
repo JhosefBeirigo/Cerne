@@ -1491,6 +1491,7 @@ export function App() {
 
   const documentsRef = useRef(documents);
   documentsRef.current = documents;
+  const syncInFlightRef = useRef(false);
   const progressTimersRef = useRef<Map<string, number>>(new Map());
   const handleUpdateProgress = useCallback(
     (id: string, percent: number, page: number, totalPages: number) => {
@@ -1564,7 +1565,8 @@ export function App() {
       });
       return;
     }
-    if (syncState === 'syncing') return;
+    if (syncInFlightRef.current || syncState === 'syncing') return;
+    syncInFlightRef.current = true;
     setSyncState('syncing');
     void invokeCommand<{
       uploaded_count: number;
@@ -1576,6 +1578,41 @@ export function App() {
     }>('gdrive_sync_now')
       .then((res) => {
         setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
+        if (res.applied_changes > 0 || res.conflict_count > 0) {
+          void invokeCommand<BackendLibrarySnapshot>('list_library')
+            .then((snap) => {
+              setFolders((prev) => [
+                ...snap.folders,
+                ...prev.filter((f) => f.zone === 'vault'),
+              ]);
+              setDocuments((prev) => {
+                const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                return [
+                  ...snap.documents.map((d) => ({
+                    id: d.id,
+                    zone: d.zone,
+                    title: d.title,
+                    logicalPath: d.logical_path,
+                    folder: d.folder,
+                    format: d.format,
+                    sizeBytes: d.size_bytes,
+                    updatedAt: 'Agora',
+                    readingPercent: Math.round(d.reading_percent),
+                    currentPage: d.current_page ?? undefined,
+                    totalPages: d.total_pages ?? undefined,
+                    downloaded: d.downloaded,
+                    favorite: favMap.get(d.id) ?? false,
+                    excerpt: d.excerpt,
+                    coverUrl: d.cover_url ?? undefined,
+                    hasCover: Boolean(d.has_cover || d.cover_url),
+                    deletedAt: d.deleted_at ?? undefined,
+                  })),
+                  ...prev.filter((d) => d.zone === 'vault'),
+                ];
+              });
+            })
+            .catch(() => {});
+        }
         if (res.cursor_reset) {
           showToast(
             `Cursor do Drive expirou · ${res.uploaded_count} enviados · reconciliação necessária`,
@@ -1591,9 +1628,14 @@ export function App() {
         }
       })
       .catch((err) => {
-        setSyncState('offline');
         const msg = typeof err === 'string' && err.trim() ? err : 'Google Drive indisponível';
+        if (!msg.toLowerCase().includes('em andamento')) {
+          setSyncState('offline');
+        }
         showToast(msg);
+      })
+      .finally(() => {
+        syncInFlightRef.current = false;
       });
   };
 

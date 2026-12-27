@@ -228,14 +228,36 @@ impl StorageDb {
         now_ms: i64,
     ) -> Result<bool, StorageError> {
         self.ensure_writable()?;
-        let Some(file_id) = self.find_file_id_by_drive_id(drive_file_id)? else {
+        if drive_file_id.is_empty() || drive_file_id.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("drive_file_id inválido"));
+        }
+        let row: Option<(String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, sync_status, is_deleted FROM files WHERE drive_file_id = ?1;",
+                params![drive_file_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((file_id, sync_status, is_deleted)) = row else {
             return Ok(false);
         };
+        if is_deleted != 0 {
+            return Ok(false);
+        }
+        if sync_status == "PENDING_UPLOAD" || sync_status == "CONFLICT" {
+            self.conn.execute(
+                "UPDATE files SET sync_status = 'CONFLICT' WHERE id = ?1;",
+                params![file_id],
+            )?;
+            return Ok(true);
+        }
         self.soft_delete_file(&file_id, now_ms)
     }
 
     /// Reconcilia metadados remotos (`sha256`, `mtime`, `size`) vindos de `changes.list`.
     /// Retorna `Ok(Some(is_conflict))` se o arquivo local existir e tiver sido atualizado.
+    /// Usa apenas valores válidos da constraint CHECK (`SYNCED`, `PENDING_DOWNLOAD`, `CONFLICT`).
     pub fn apply_remote_metadata_by_drive_id(
         &mut self,
         drive_file_id: &str,
@@ -244,6 +266,12 @@ impl StorageDb {
         remote_mtime_ms: Option<i64>,
     ) -> Result<Option<bool>, StorageError> {
         self.ensure_writable()?;
+        if drive_file_id.is_empty() || drive_file_id.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("drive_file_id inválido"));
+        }
+        if remote_size.is_some_and(|s| s < 0) || remote_mtime_ms.is_some_and(|m| m < 0) {
+            return Err(StorageError::InvalidArgument("metadado remoto inválido"));
+        }
         let row: Option<(String, Option<String>, String, i64)> = self
             .conn
             .query_row(
@@ -261,31 +289,28 @@ impl StorageDb {
             return Ok(None);
         }
         let hash_differs = match (local_sha.as_deref(), remote_sha256) {
-            (Some(l), Some(r)) if !l.is_empty() && !r.is_empty() => l != r,
+            (Some(l), Some(r)) if !l.is_empty() && !r.is_empty() => !l.eq_ignore_ascii_case(r),
             _ => false,
         };
-        let is_conflict = hash_differs && sync_status == "PENDING_UPLOAD";
+        let is_conflict =
+            hash_differs && (sync_status == "PENDING_UPLOAD" || sync_status == "CONFLICT");
         let next_status = if is_conflict {
             "CONFLICT"
         } else if hash_differs {
-            "REMOTE_UPDATED"
+            "PENDING_DOWNLOAD"
+        } else if sync_status == "CONFLICT" {
+            "CONFLICT"
         } else {
             "SYNCED"
         };
+        // Nunca sobrescreve `size_bytes` local antes do download efetivo do blob remoto.
         self.conn.execute(
             "UPDATE files
                 SET remote_sha256 = COALESCE(?1, remote_sha256),
                     remote_mtime_ms = COALESCE(?2, remote_mtime_ms),
-                    size_bytes = COALESCE(?3, size_bytes),
-                    sync_status = ?4
-              WHERE id = ?5;",
-            params![
-                remote_sha256,
-                remote_mtime_ms,
-                remote_size,
-                next_status,
-                file_id
-            ],
+                    sync_status = ?3
+              WHERE id = ?4;",
+            params![remote_sha256, remote_mtime_ms, next_status, file_id],
         )?;
         Ok(Some(is_conflict))
     }
@@ -357,7 +382,20 @@ mod tests {
         let info2 = db.get_file_sync_info("doc-1").unwrap().unwrap();
         assert_eq!(info2.drive_file_id.as_deref(), Some("drv-123"));
 
-        // Conflito remoto quando local está pendente de upload e sha256 remoto difere.
+        // Caso 1: arquivo local limpo (`SYNCED`) com hash remoto diferente -> `PENDING_DOWNLOAD` (nunca altera size_bytes).
+        let upd = db
+            .apply_remote_metadata_by_drive_id(
+                "drv-123",
+                Some("sha-remote-v1"),
+                Some(999),
+                Some(4000),
+            )
+            .unwrap();
+        assert_eq!(upd, Some(false));
+        let info_after_upd = db.get_file_sync_info("doc-1").unwrap().unwrap();
+        assert_eq!(info_after_upd.size_bytes, 5);
+
+        // Caso 2: conflito remoto quando local está pendente de upload e sha256 remoto difere.
         db.conn
             .execute(
                 "UPDATE files SET sync_status = 'PENDING_UPLOAD' WHERE id = 'doc-1';",
@@ -374,7 +412,28 @@ mod tests {
             .unwrap();
         assert_eq!(conflict, Some(true));
 
-        // Remoção remota move para Lixeira local.
+        // Caso 3: trash remoto em arquivo em CONFLICT preserva o arquivo ativo.
+        assert!(db.apply_remote_trash_by_drive_id("drv-123", 5500).unwrap());
+        assert!(db.has_active_file("doc-1").unwrap());
+
+        // Caso 4: segunda atualização remota com arquivo já em CONFLICT mantém CONFLICT.
+        let conflict2 = db
+            .apply_remote_metadata_by_drive_id(
+                "drv-123",
+                Some("sha-remote-v3"),
+                Some(120),
+                Some(5600),
+            )
+            .unwrap();
+        assert_eq!(conflict2, Some(true));
+
+        // Caso 5: remoção remota em arquivo limpo move para Lixeira local.
+        db.conn
+            .execute(
+                "UPDATE files SET sync_status = 'SYNCED' WHERE id = 'doc-1';",
+                [],
+            )
+            .unwrap();
         assert!(db.apply_remote_trash_by_drive_id("drv-123", 6000).unwrap());
         assert!(!db.has_active_file("doc-1").unwrap());
 

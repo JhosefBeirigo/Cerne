@@ -674,38 +674,48 @@ pub async fn gdrive_sync_now(state: State<'_, AppState>) -> Result<SyncReportDto
                 }
             }
         }
-        // Reconcilia alterações remotas (`changes.list`) no SQLite local.
+        // Reconcilia alterações remotas (`changes.list`) no SQLite local; só avança cursor se todas aplicarem sem erro.
+        let mut all_applied_ok = true;
         for change in &remote_changes {
             if change.removed || change.trashed || change.explicitly_trashed {
-                if matches!(
-                    db.apply_remote_trash_by_drive_id(&change.file_id, sync_ts),
-                    Ok(true)
-                ) {
-                    applied_changes += 1;
+                match db.apply_remote_trash_by_drive_id(&change.file_id, sync_ts) {
+                    Ok(true) => applied_changes += 1,
+                    Ok(false) => {}
+                    Err(_) => all_applied_ok = false,
                 }
                 continue;
             }
             let remote_size = change.size.and_then(|s| i64::try_from(s).ok());
             let remote_mtime = change.modified_time_ms.and_then(|m| i64::try_from(m).ok());
-            if let Ok(Some(is_conflict)) = db.apply_remote_metadata_by_drive_id(
+            match db.apply_remote_metadata_by_drive_id(
                 &change.file_id,
                 change.sha256_checksum.as_deref(),
                 remote_size,
                 remote_mtime,
             ) {
-                applied_changes += 1;
-                if is_conflict {
-                    conflict_count += 1;
+                Ok(Some(is_conflict)) => {
+                    applied_changes += 1;
+                    if is_conflict {
+                        conflict_count += 1;
+                    }
                 }
+                Ok(None) => {}
+                Err(_) => all_applied_ok = false,
             }
         }
         db.set_setting(SETTING_ROOT_FOLDER_ID, &root_id)
             .map_err(|_| "falha ao salvar root_folder_id".to_string())?;
-        if let Some(new_token) = new_token_to_save {
-            db.set_sync_cursor("gdrive", &new_token, sync_ts)
-                .map_err(|_| "falha ao salvar cursor de sincronização".to_string())?;
-            db.set_setting(SETTING_START_PAGE_TOKEN, &new_token)
-                .map_err(|_| "falha ao salvar startPageToken".to_string())?;
+        if cursor_reset {
+            // Limpa cursor expirado para evitar loop infinito na próxima sincronização.
+            let _ = db.clear_sync_state();
+            let _ = db.set_setting(SETTING_START_PAGE_TOKEN, "");
+        } else if all_applied_ok {
+            if let Some(new_token) = new_token_to_save {
+                db.set_sync_cursor("gdrive", &new_token, sync_ts)
+                    .map_err(|_| "falha ao salvar cursor de sincronização".to_string())?;
+                db.set_setting(SETTING_START_PAGE_TOKEN, &new_token)
+                    .map_err(|_| "falha ao salvar startPageToken".to_string())?;
+            }
         }
         db.set_setting(SETTING_LAST_SYNC_MS, &sync_ts.to_string())
             .map_err(|_| "falha ao salvar timestamp de sync".to_string())?;
