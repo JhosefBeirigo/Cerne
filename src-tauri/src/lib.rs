@@ -1151,8 +1151,13 @@ fn restore_document(state: State<'_, AppState>, file_id: String) -> Result<bool,
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    db.restore_file(&file_id)
-        .map_err(|_| "não foi possível restaurar o documento".to_string())
+    let restored = db
+        .restore_file(&file_id)
+        .map_err(|_| "não foi possível restaurar o documento".to_string())?;
+    if restored {
+        let _ = db.enqueue_outbox_file("UPLOAD", &file_id, None, now_ms());
+    }
+    Ok(restored)
 }
 
 /// Exclui permanentemente o documento do banco e remove o arquivo físico somente se a linha existia.
@@ -1164,8 +1169,13 @@ fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), St
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        db.purge_file(&file_id)
-            .map_err(|_| "não foi possível excluir o documento".to_string())?
+        let ok = db
+            .purge_file(&file_id)
+            .map_err(|_| "não foi possível excluir o documento".to_string())?;
+        if ok {
+            let _ = db.enqueue_outbox_file("TRASH", &file_id, None, now_ms());
+        }
+        ok
     };
     if !purged {
         return Err("documento não encontrado".to_string());
@@ -1679,42 +1689,24 @@ async fn extract_pdf_cover_native(
             }
             let nonce = random_hex_id(6).unwrap_or_else(|_| "0".to_string());
             let tmp_prefix = cover_path.with_extension(format!("tmp_cov_{nonce}"));
-            let mut child = match std::process::Command::new("/usr/bin/pdftoppm")
-                .args([
-                    "-png",
-                    "-f",
-                    "1",
-                    "-l",
-                    "1",
-                    "-singlefile",
-                    "-scale-to",
-                    "360",
-                ])
-                .arg(&pdf_path)
-                .arg(&tmp_prefix)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(_) => return Ok(None),
-            };
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            let status = loop {
-                match child.try_wait() {
-                    Ok(Some(s)) => break Some(s),
-                    Ok(None) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break None;
-                    }
-                }
-            };
+            let mut cmd = std::process::Command::new("/usr/bin/pdftoppm");
+            cmd.args([
+                "-png",
+                "-f",
+                "1",
+                "-l",
+                "1",
+                "-singlefile",
+                "-scale-to",
+                "360",
+            ])
+            .arg(&pdf_path)
+            .arg(&tmp_prefix);
+            let ok =
+                run_cmd_timeout_bounded(&mut cmd, std::time::Duration::from_secs(20), 64 * 1024)
+                    .is_some();
             let generated_png = tmp_prefix.with_extension("png");
-            if !matches!(status, Some(s) if s.success()) || !generated_png.is_file() {
+            if !ok || !generated_png.is_file() {
                 let _ = fs::remove_file(&generated_png);
                 return Ok(None);
             }

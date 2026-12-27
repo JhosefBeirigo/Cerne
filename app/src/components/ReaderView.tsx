@@ -173,14 +173,17 @@ export function ReaderView({
     epubTotalPages ??
     (document.totalPages && document.totalPages > 0 ? document.totalPages : pages.length);
   const initialPage = useMemo(() => {
+    // Não clampa contra as 3 páginas de exemplo antes de o PDF/EPUB informar o total real.
     if (document.currentPage && document.currentPage >= 1) {
-      return Math.min(document.currentPage, totalPages);
+      return document.format === 'PDF' || document.format === 'EPUB'
+        ? document.currentPage
+        : Math.min(document.currentPage, totalPages);
     }
     if (document.readingPercent > 0) {
       return Math.max(1, Math.round((document.readingPercent / 100) * totalPages));
     }
     return 1;
-  }, [document.currentPage, document.readingPercent, totalPages]);
+  }, [document.currentPage, document.readingPercent, document.format, totalPages]);
 
   const [currentPage, setCurrentPage] = useState(initialPage);
 

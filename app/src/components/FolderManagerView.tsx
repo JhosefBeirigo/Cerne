@@ -297,7 +297,7 @@ export function FolderManagerView({
           </h2>
           <p className="text-[11px] text-ink-muted">
             Arraste arquivos para as pastas ou selecione vários para mover em lote. Use{' '}
-            <code>/</code> para criar subpastas (ex.: <code>PDF/Boletos</code>).
+            Use <strong>Auto-organizar</strong> para classificar automaticamente nas Pilhas.
           </p>
         </div>
         <div className="flex items-center gap-2">

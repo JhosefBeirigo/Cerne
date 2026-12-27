@@ -878,6 +878,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         const idx = Number.parseInt(raw, 10);
         if (Number.isFinite(idx) && idx !== activeChapterRef.current) {
           activeChapterRef.current = idx;
+          targetChapterRef.current = idx;
           setChapterIndex(idx);
           reportProgress(idx, chapters.length);
         }

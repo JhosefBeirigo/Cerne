@@ -116,6 +116,7 @@ function NativeMuPdfReader({
   const [totalPages, setTotalPages] = useState<number>(1);
   const [loading, setLoading] = useState(true);
   const cacheRef = useRef<Map<string, string>>(new Map());
+  const inflightRef = useRef<Map<string, Promise<string>>>(new Map());
   const onLoadedPagesRef = useRef(onLoadedPages);
   onLoadedPagesRef.current = onLoadedPages;
   const onFallbackRef = useRef(onFallback);
@@ -151,28 +152,38 @@ function NativeMuPdfReader({
   }, [fileId]);
 
   const fetchPage = useCallback(
-    async (targetPage: number): Promise<string> => {
+    (targetPage: number): Promise<string> => {
       const key = `${fileId}:${targetPage}:${dpi}`;
       const existing = cacheRef.current.get(key);
-      if (existing) return existing;
+      if (existing) return Promise.resolve(existing);
+      const pending = inflightRef.current.get(key);
+      if (pending) return pending;
 
-      const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>('render_pdf_page', {
+      const task = invokeCommand<ArrayBuffer | Uint8Array | number[]>('render_pdf_page', {
         fileId,
         page: targetPage,
         dpi,
-      });
-      const url = URL.createObjectURL(toPngBlob(raw));
-      cacheRef.current.set(key, url);
-      // No modo scroll, NÃO revoga blob: URLs de páginas que ainda estão montadas no DOM!
-      if (layoutMode === 'paged' && cacheRef.current.size > MAX_CACHE_PAGES) {
-        const oldestKey = cacheRef.current.keys().next().value;
-        if (oldestKey) {
-          const oldUrl = cacheRef.current.get(oldestKey);
-          if (oldUrl) URL.revokeObjectURL(oldUrl);
-          cacheRef.current.delete(oldestKey);
-        }
-      }
-      return url;
+      })
+        .then((raw) => {
+          const url = URL.createObjectURL(toPngBlob(raw));
+          cacheRef.current.set(key, url);
+          // No modo scroll, NÃO revoga blob: URLs de páginas que ainda estão montadas no DOM.
+          if (layoutMode === 'paged' && cacheRef.current.size > MAX_CACHE_PAGES) {
+            const oldestKey = cacheRef.current.keys().next().value;
+            if (oldestKey) {
+              const oldUrl = cacheRef.current.get(oldestKey);
+              if (oldUrl) URL.revokeObjectURL(oldUrl);
+              cacheRef.current.delete(oldestKey);
+            }
+          }
+          return url;
+        })
+        .finally(() => {
+          inflightRef.current.delete(key);
+        });
+
+      inflightRef.current.set(key, task);
+      return task;
     },
     [fileId, dpi, layoutMode],
   );
@@ -224,6 +235,7 @@ function NativeMuPdfReader({
           <LazyNativePdfPage
             key={p}
             page={p}
+            dpi={dpi}
             maxWidth={maxWidth}
             imgFilter={imgFilter}
             fetchPage={fetchPage}
@@ -257,12 +269,14 @@ function NativeMuPdfReader({
 
 function LazyNativePdfPage({
   page,
+  dpi,
   maxWidth,
   imgFilter,
   fetchPage,
   onVisible,
 }: {
   page: number;
+  dpi: number;
   maxWidth: number;
   imgFilter: string;
   fetchPage: (p: number) => Promise<string>;
@@ -271,6 +285,12 @@ function LazyNativePdfPage({
   const hostRef = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState(false);
+
+  // Invalida imagem já carregada quando o zoom/DPI muda.
+  useEffect(() => {
+    setUrl(null);
+    setError(false);
+  }, [dpi]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -289,19 +309,17 @@ function LazyNativePdfPage({
                 if (!cancelled) setError(true);
               });
           }
-          if (entry.intersectionRatio >= 0.35) {
-            onVisible?.(page);
-          }
+          onVisible?.(page);
         }
       },
-      { rootMargin: '450px', threshold: [0, 0.35] },
+      { rootMargin: '400px 0px 400px 0px', threshold: 0 },
     );
     observer.observe(el);
     return () => {
       cancelled = true;
       observer.disconnect();
     };
-  }, [page, url, error, fetchPage, onVisible]);
+  }, [page, dpi, url, error, fetchPage, onVisible]);
 
   return (
     <div
