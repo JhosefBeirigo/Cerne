@@ -675,12 +675,13 @@ fn create_note(
     let target_file = safe_local_file_path(&state.data_dir, &id)?;
     write_private_file_atomic(&target_file, bytes)?;
 
+    let now = now_ms();
     let insert_res = {
         let mut db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
-        db.insert_local_file(&NewLocalFile {
+        let r = db.insert_local_file(&NewLocalFile {
             id: &id,
             parent_folder_id: Some(&folder.id),
             relative_path: &relative_path,
@@ -689,9 +690,13 @@ fn create_note(
             mime_type: ext_to_mime("md"),
             size_bytes,
             sha256: &digest,
-            now_ms: now_ms(),
+            now_ms: now,
             body_text: Some(&content),
-        })
+        });
+        if r.is_ok() {
+            let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now);
+        }
+        r
     };
     if insert_res.is_err() {
         let _ = fs::remove_file(&target_file);
@@ -836,6 +841,10 @@ async fn import_file(
                 }
             }
         }
+    }
+
+    if let Ok(mut db) = state.db.lock() {
+        let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now_ms());
     }
 
     Ok(DocumentDto {
@@ -1039,8 +1048,11 @@ fn update_note(
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    db.update_file_content(&file_id, &content, size_bytes, &digest, now_ms())
-        .map_err(|_| "não foi possível atualizar a nota".to_string())
+    let now = now_ms();
+    db.update_file_content(&file_id, &content, size_bytes, &digest, now)
+        .map_err(|_| "não foi possível atualizar a nota".to_string())?;
+    let _ = db.enqueue_outbox_file("UPLOAD", &file_id, None, now);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1058,8 +1070,12 @@ fn rename_document(
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    db.rename_file(&file_id, &clean, now_ms())
-        .map_err(|_| "não foi possível renomear o documento".to_string())
+    let now = now_ms();
+    let new_rel = db
+        .rename_file(&file_id, &clean, now)
+        .map_err(|_| "não foi possível renomear o documento".to_string())?;
+    let _ = db.enqueue_outbox_file("MOVE_RENAME", &file_id, None, now);
+    Ok(new_rel)
 }
 
 #[tauri::command]
@@ -1076,7 +1092,9 @@ fn move_document(
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
     db.move_file_to_folder(&file_id, &target_folder_id)
-        .map_err(|_| "não foi possível mover o documento".to_string())
+        .map_err(|_| "não foi possível mover o documento".to_string())?;
+    let _ = db.enqueue_outbox_file("MOVE_RENAME", &file_id, None, now_ms());
+    Ok(())
 }
 
 /// Move o documento para a Lixeira (soft-delete no SQLite; preserva o arquivo local para restauração).
@@ -1087,8 +1105,14 @@ fn trash_document(state: State<'_, AppState>, file_id: String) -> Result<bool, S
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    db.soft_delete_file(&file_id, now_ms())
-        .map_err(|_| "não foi possível mover o documento para a Lixeira".to_string())
+    let now = now_ms();
+    let trashed = db
+        .soft_delete_file(&file_id, now)
+        .map_err(|_| "não foi possível mover o documento para a Lixeira".to_string())?;
+    if trashed {
+        let _ = db.enqueue_outbox_file("TRASH", &file_id, None, now);
+    }
+    Ok(trashed)
 }
 
 /// Restaura um documento da Lixeira.
