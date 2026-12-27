@@ -15,6 +15,7 @@ export type CerneCommand =
   | 'read_document_bytes'
   | 'update_note'
   | 'update_reading_progress'
+  | 'get_cover'
   | 'save_cover'
   | 'extract_pdf_cover_native'
   | 'pdf_page_count'

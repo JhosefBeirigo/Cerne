@@ -52,6 +52,7 @@ export interface LibraryDocument {
   excerpt: string;
   /** Data URL / caminho local da capa (extraída do EPUB, 1ª página do PDF ou adicionada manualmente). */
   coverUrl?: string;
+  hasCover?: boolean;
 }
 
 export interface FolderItem {

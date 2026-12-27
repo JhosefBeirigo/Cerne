@@ -114,6 +114,7 @@ pub struct DocumentDto {
     pub downloaded: bool,
     pub excerpt: String,
     pub cover_url: Option<String>,
+    pub has_cover: bool,
     pub deleted_at: Option<String>,
 }
 
@@ -530,11 +531,10 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
             };
             let (current_page, total_pages) =
                 parse_page_position(f.reading_position_ref.as_deref());
-            let cover_url = if f.is_deleted {
-                None
-            } else {
-                read_cover_data_url(&state.data_dir, &f.id)
-            };
+            let has_cover = !f.is_deleted
+                && safe_cover_file_path(&state.data_dir, &f.id)
+                    .map(|p| p.is_file())
+                    .unwrap_or(false);
             DocumentDto {
                 id: f.id,
                 zone: "public",
@@ -548,7 +548,9 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
                 total_pages,
                 downloaded: f.is_downloaded,
                 excerpt,
-                cover_url,
+                // Capas são carregadas sob demanda via `get_cover` para evitar JSON de dezenas de MB no IPC.
+                cover_url: None,
+                has_cover,
                 deleted_at: if f.is_deleted {
                     Some("Lixeira".to_string())
                 } else {
@@ -721,6 +723,7 @@ fn create_note(
         downloaded: true,
         excerpt: content.chars().take(160).collect(),
         cover_url: None,
+        has_cover: false,
         deleted_at: None,
     })
 }
@@ -875,6 +878,7 @@ async fn import_file(
         downloaded: true,
         excerpt,
         cover_url: None,
+        has_cover: false,
         deleted_at: None,
     })
 }
@@ -950,6 +954,15 @@ fn update_reading_progress(
         return Err("documento não encontrado".to_string());
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn get_cover(state: State<'_, AppState>, file_id: String) -> Result<Option<String>, String> {
+    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(read_cover_data_url(&data_dir, &file_id)))
+        .await
+        .map_err(|_| "falha ao ler capa local".to_string())?
 }
 
 #[tauri::command]
@@ -2202,6 +2215,7 @@ fn entry_to_vault_doc(
         downloaded: true,
         excerpt: String::new(),
         cover_url: None,
+        has_cover: false,
         deleted_at: None,
     };
     let folder = FolderDto {
@@ -2372,6 +2386,7 @@ pub fn run() {
             read_document_bytes,
             update_note,
             update_reading_progress,
+            get_cover,
             save_cover,
             extract_pdf_cover_native,
             pdf_page_count,

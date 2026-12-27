@@ -47,6 +47,7 @@ import {
 import { invokeCommand, isTauriRuntime, listenEvent } from './lib/tauriBridge';
 import { getReaderFontCss, normalizeReaderFontId } from './lib/readerFonts';
 import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
+import { setCachedCover } from './lib/coverCache';
 
 type SortBy = 'recent' | 'title' | 'progress';
 
@@ -66,6 +67,7 @@ interface BackendLibrarySnapshot {
     downloaded: boolean;
     excerpt: string;
     cover_url?: string | null;
+    has_cover?: boolean;
     deleted_at?: string | null;
   }[];
 }
@@ -310,6 +312,7 @@ export function App() {
             favorite: favIds.has(d.id),
             excerpt: d.excerpt,
             coverUrl: d.cover_url ?? undefined,
+            hasCover: Boolean(d.has_cover || d.cover_url),
             deletedAt: d.deleted_at ?? undefined,
           })),
         );
@@ -1192,6 +1195,7 @@ export function App() {
         d.zone === 'public' &&
         !d.deletedAt &&
         !d.coverUrl &&
+        !d.hasCover &&
         (d.format === 'PDF' || d.format === 'EPUB'),
     );
     if (targets.length === 0) {
@@ -1232,8 +1236,9 @@ export function App() {
           }
         }
         if (coverUrl && !coverCancelRef.current) {
+          setCachedCover(doc.id, coverUrl);
           setDocuments((prev) =>
-            prev.map((d) => (d.id === doc.id ? { ...d, coverUrl } : d)),
+            prev.map((d) => (d.id === doc.id ? { ...d, hasCover: true } : d)),
           );
           generated++;
         }
@@ -1399,8 +1404,13 @@ export function App() {
   const handleUpdateCover = (id: string, coverUrl: string) => {
     const doc = documents.find((d) => d.id === id);
     const applyCover = () => {
+      setCachedCover(id, coverUrl || null);
       setDocuments((prev) =>
-        prev.map((d) => (d.id === id ? { ...d, coverUrl: coverUrl || undefined } : d)),
+        prev.map((d) =>
+          d.id === id
+            ? { ...d, coverUrl: coverUrl || undefined, hasCover: Boolean(coverUrl) }
+            : d,
+        ),
       );
       showToast(coverUrl ? 'Capa atualizada' : 'Capa removida');
     };
@@ -1652,6 +1662,7 @@ export function App() {
                           downloaded: d.downloaded,
                           excerpt: d.excerpt,
                           coverUrl: d.cover_url ?? undefined,
+                          hasCover: Boolean(d.has_cover || d.cover_url),
                           deletedAt: d.deleted_at ?? undefined,
                         })),
                         ...prev.filter((d) => d.zone === 'vault'),
@@ -2008,6 +2019,7 @@ export function App() {
                   downloaded: d.downloaded,
                   excerpt: d.excerpt,
                   coverUrl: d.cover_url ?? undefined,
+                  hasCover: Boolean(d.has_cover || d.cover_url),
                   deletedAt: d.deleted_at ?? undefined,
                 })),
                 ...prev.filter((d) => d.zone === 'vault'),

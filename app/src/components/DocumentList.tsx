@@ -1,5 +1,7 @@
 import { AlertTriangle, CheckCircle2, Cloud, FileText, Lock } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
+import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
 
 interface DocumentListProps {
   documents: LibraryDocument[];
@@ -23,12 +25,67 @@ const COVER_ACCENT: Record<LibraryDocument['format'], string> = {
 };
 
 function BookCover({ doc }: { doc: LibraryDocument }) {
-  if (doc.coverUrl) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [lazyCover, setLazyCover] = useState<string | null>(() => {
+    if (doc.coverUrl) return doc.coverUrl;
+    if (doc.hasCover) return getCachedCover(doc.id) ?? null;
+    return null;
+  });
+
+  useEffect(() => {
+    if (doc.coverUrl) {
+      setLazyCover(doc.coverUrl);
+      return;
+    }
+    if (!doc.hasCover) {
+      setLazyCover(null);
+      return;
+    }
+    const cached = getCachedCover(doc.id);
+    if (cached !== undefined) {
+      setLazyCover(cached);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      let active = true;
+      void loadCoverLazy(doc.id).then((url) => {
+        if (active) setLazyCover(url);
+      });
+      return () => {
+        active = false;
+      };
+    }
+    let cancelled = false;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        observer.disconnect();
+        void loadCoverLazy(doc.id).then((url) => {
+          if (!cancelled) setLazyCover(url);
+        });
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [doc.id, doc.coverUrl, doc.hasCover]);
+
+  const effectiveCover = doc.coverUrl ?? lazyCover;
+
+  if (effectiveCover) {
     return (
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-panel">
+      <div
+        ref={containerRef}
+        className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface-panel"
+      >
         <img
-          src={doc.coverUrl}
+          src={effectiveCover}
           alt={`Capa de ${doc.title}`}
+          loading="lazy"
           className="h-full w-full object-cover"
         />
         {doc.zone === 'vault' && (
@@ -40,6 +97,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
 
   return (
     <div
+      ref={containerRef}
       className={`relative flex aspect-[2/3] w-full flex-col justify-between overflow-hidden rounded-lg border border-surface-border bg-gradient-to-br p-3.5 ${COVER_ACCENT[doc.format]}`}
     >
       <div className="flex items-center justify-between text-[10px] font-medium tracking-wider text-ink-muted">
