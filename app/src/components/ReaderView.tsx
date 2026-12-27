@@ -845,10 +845,14 @@ export function ReaderView({
     onUpdateProgress(document.id, pct, clamped, totalPages);
   };
 
-  // Registra o leitor como ativo para os botões de Volume +/- no Android trocarem páginas.
+  // Registra o leitor como ativo para Volume +/- e ativa tela cheia imersiva no Android.
   useEffect(() => {
-    const win = window as unknown as { __cerneReaderActive?: boolean };
+    const win = window as unknown as {
+      __cerneReaderActive?: boolean;
+      CerneAndroid?: { setImmersive?: (enabled: boolean) => void };
+    };
     win.__cerneReaderActive = true;
+    win.CerneAndroid?.setImmersive?.(true);
     const onVolumeKey = (ev: Event) => {
       const dir = (ev as CustomEvent<'up' | 'down'>).detail;
       if (dir === 'up') {
@@ -876,6 +880,7 @@ export function ReaderView({
     window.addEventListener('cerne-volume-key', onVolumeKey);
     return () => {
       win.__cerneReaderActive = false;
+      win.CerneAndroid?.setImmersive?.(false);
       window.removeEventListener('cerne-volume-key', onVolumeKey);
     };
   }, [document.format, document.id, totalPages, onUpdateProgress]);
