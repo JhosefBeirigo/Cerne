@@ -31,6 +31,8 @@ interface ProviderStatusDto {
   connected: boolean;
   endpoint: string;
   account: string;
+  region?: string | null;
+  keyring_available: boolean;
   keyring_backend: string;
 }
 
@@ -191,6 +193,10 @@ export function SettingsModal({
     if (!open) {
       setClientSecretInput('');
       setDriveMsg(null);
+      setWebdavPass('');
+      setWebdavMsg(null);
+      setS3SecretKey('');
+      setS3Msg(null);
       return;
     }
     if (!isTauriRuntime()) return;
@@ -220,6 +226,7 @@ export function SettingsModal({
         setS3Status(st);
         if (st.endpoint) setS3Endpoint(st.endpoint);
         if (st.account) setS3Bucket(st.account);
+        if (st.region) setS3Region(st.region);
       })
       .catch(() => {});
     return () => {
@@ -850,6 +857,12 @@ export function SettingsModal({
                           {webdavStatus?.connected ? 'Conectado' : 'Desconectado'}
                         </span>
                       </div>
+                      <div className="flex items-center justify-between text-[10px] text-ink-muted">
+                        <span>Keyring</span>
+                        <span className="font-medium text-ink-secondary">
+                          {webdavStatus?.keyring_backend ?? 'Detectando...'}
+                        </span>
+                      </div>
                       {!webdavStatus?.connected ? (
                         <div className="space-y-1.5">
                           <input
@@ -875,7 +888,13 @@ export function SettingsModal({
                           />
                           <button
                             type="button"
-                            disabled={webdavBusy || !webdavUrl.trim() || !webdavUser.trim() || !webdavPass}
+                            disabled={
+                              webdavBusy ||
+                              webdavStatus?.keyring_available === false ||
+                              !webdavUrl.trim() ||
+                              !webdavUser.trim() ||
+                              !webdavPass
+                            }
                             onClick={() => void handleWebdavConnect()}
                             className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
                           >
@@ -925,6 +944,12 @@ export function SettingsModal({
                           {s3Status?.connected ? 'Conectado' : 'Desconectado'}
                         </span>
                       </div>
+                      <div className="flex items-center justify-between text-[10px] text-ink-muted">
+                        <span>Keyring</span>
+                        <span className="font-medium text-ink-secondary">
+                          {s3Status?.keyring_backend ?? 'Detectando...'}
+                        </span>
+                      </div>
                       {!s3Status?.connected ? (
                         <div className="space-y-1.5">
                           <input
@@ -966,7 +991,14 @@ export function SettingsModal({
                           />
                           <button
                             type="button"
-                            disabled={s3Busy || !s3Endpoint.trim() || !s3Bucket.trim() || !s3AccessKey.trim() || !s3SecretKey}
+                            disabled={
+                              s3Busy ||
+                              s3Status?.keyring_available === false ||
+                              !s3Endpoint.trim() ||
+                              !s3Bucket.trim() ||
+                              !s3AccessKey.trim() ||
+                              !s3SecretKey
+                            }
                             onClick={() => void handleS3Connect()}
                             className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
                           >

@@ -56,19 +56,23 @@ object AndroidSecureStore {
   fun saveSecret(context: Context, plaintext: String, key: String = "gdrive"): Boolean {
     if (key !in ALLOWED_KEYS) return false
     val prefKey = prefKeyFor(key) ?: return false
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-    val iv = cipher.iv
-    val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-    val payload = ByteArray(1 + iv.size + ciphertext.size)
-    payload[0] = iv.size.toByte()
-    System.arraycopy(iv, 0, payload, 1, iv.size)
-    System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
-    val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
-    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      .edit()
-      .putString(prefKey, encoded)
-      .commit()
+    return try {
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+      val iv = cipher.iv
+      val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+      val payload = ByteArray(1 + iv.size + ciphertext.size)
+      payload[0] = iv.size.toByte()
+      System.arraycopy(iv, 0, payload, 1, iv.size)
+      System.arraycopy(ciphertext, 0, payload, 1 + iv.size, ciphertext.size)
+      val encoded = Base64.encodeToString(payload, Base64.NO_WRAP)
+      context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(prefKey, encoded)
+        .commit()
+    } catch (_: Exception) {
+      false
+    }
   }
 
   fun loadSecret(context: Context, key: String = "gdrive"): String? {
@@ -102,8 +106,8 @@ object AndroidSecureStore {
   fun openExternalOAuthUrl(context: Context, url: String): Boolean {
     val uri = Uri.parse(url)
     if (
-      uri.scheme != "https" ||
-      uri.host != "accounts.google.com" ||
+      uri.scheme?.equals("https", ignoreCase = true) != true ||
+      uri.host?.equals("accounts.google.com", ignoreCase = true) != true ||
       uri.userInfo != null ||
       uri.path?.startsWith("/o/oauth2/") != true
     ) {

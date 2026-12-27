@@ -848,12 +848,24 @@ export function ReaderView({
     onUpdateProgress(document.id, pct, clamped, totalPages);
   };
 
-  // Registra o leitor como ativo para Volume +/- e tela cheia imersiva no Android.
+  // Alterna tela cheia imersiva no Android apenas ao montar/desmontar o leitor (evita flicker ao mudar totalPages).
   useEffect(() => {
     const win = window as unknown as {
       __cerneReaderActive?: boolean;
-      __cernePageFlip?: (dir: 'up' | 'down') => void;
       CerneAndroid?: { setReaderActive?: (active: boolean) => void };
+    };
+    win.__cerneReaderActive = true;
+    win.CerneAndroid?.setReaderActive?.(true);
+    return () => {
+      win.__cerneReaderActive = false;
+      win.CerneAndroid?.setReaderActive?.(false);
+    };
+  }, []);
+
+  // Registra o callback de paginação por Volume +/- enquanto o leitor estiver aberto.
+  useEffect(() => {
+    const win = window as unknown as {
+      __cernePageFlip?: (dir: 'up' | 'down') => void;
     };
     const flipPage = (dir: 'up' | 'down') => {
       if (document.format === 'EPUB') {
@@ -875,17 +887,13 @@ export function ReaderView({
         });
       }
     };
-    win.__cerneReaderActive = true;
     win.__cernePageFlip = flipPage;
-    win.CerneAndroid?.setReaderActive?.(true);
     const onVolumeKey = (ev: Event) => {
       flipPage((ev as CustomEvent<'up' | 'down'>).detail);
     };
     window.addEventListener('cerne-volume-key', onVolumeKey);
     return () => {
-      win.__cerneReaderActive = false;
       delete win.__cernePageFlip;
-      win.CerneAndroid?.setReaderActive?.(false);
       window.removeEventListener('cerne-volume-key', onVolumeKey);
     };
   }, [document.format, document.id, totalPages, onUpdateProgress]);

@@ -44,7 +44,7 @@ impl KeyringBackend {
             Self::SecretService => "Secret Service (D-Bus)",
             Self::Unavailable => {
                 if cfg!(target_os = "android") {
-                    "Android Keystore (AES-256-GCM)"
+                    "Indisponível no Android (use Syncthing ou sync no Linux)"
                 } else {
                     "Indisponível (instale kwallet ou secret-service)"
                 }
@@ -159,7 +159,7 @@ fn run_with_timeout(
 }
 
 pub fn store_secret(secret: &str) -> Result<KeyringBackend, String> {
-    store_named_secret(KWALLET_ENTRY, SECRET_ATTR_ACCOUNT, secret)
+    store_named_secret_labeled(KWALLET_ENTRY, SECRET_ATTR_ACCOUNT, SECRET_LABEL, secret)
 }
 
 pub fn load_secret() -> Result<Option<Zeroizing<String>>, String> {
@@ -170,17 +170,20 @@ pub fn delete_secret() -> Result<(), String> {
     delete_named_secret(KWALLET_ENTRY, SECRET_ATTR_ACCOUNT)
 }
 
-pub fn store_named_secret(
+pub fn store_named_secret_labeled(
     kwallet_entry: &str,
     secret_account: &str,
+    label: &str,
     secret: &str,
 ) -> Result<KeyringBackend, String> {
     let (backend, bin) = detect_backend();
     let Some(path) = bin else {
-        return Err(
+        return Err(if cfg!(target_os = "android") {
+            "armazenamento de credenciais de nuvem ainda não disponível no Android (use Syncthing ou sincronize pelo Linux)".to_string()
+        } else {
             "nenhum keyring encontrado (instale `kwallet` no Arch Linux para armazenamento nativo)"
-                .to_string(),
-        );
+                .to_string()
+        });
     };
     match backend {
         KeyringBackend::KWallet => {
@@ -202,7 +205,7 @@ pub fn store_named_secret(
                 &[
                     "store",
                     "--label",
-                    SECRET_LABEL,
+                    label,
                     "service",
                     SECRET_ATTR_SERVICE,
                     "account",

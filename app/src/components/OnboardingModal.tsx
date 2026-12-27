@@ -44,22 +44,22 @@ const SYNC_OPTIONS: {
   {
     id: 'webdav',
     title: 'WebDAV (Koofr / InfiniCLOUD / Nextcloud)',
-    badge: 'Mais fácil',
-    description: '10–20 GB grátis. Configura só com URL + Usuário + Senha de app, sem API OAuth.',
+    badge: 'Desktop',
+    description: '10–20 GB grátis. URL + Usuário + Senha de app, sem OAuth (Linux keyring).',
     icon: Cloud,
   },
   {
     id: 'syncthing',
     title: 'Syncthing (P2P sem nuvem)',
-    badge: 'Ilimitado',
+    badge: 'Linux & Android',
     description: 'Sincroniza Linux e Android direto via Wi-Fi ou internet, sem conta na nuvem.',
     icon: RefreshCw,
   },
   {
     id: 's3',
     title: 'S3-compatível (Cloudflare R2 / Backblaze B2)',
-    badge: '10 GB grátis',
-    description: 'Usa Endpoint + Bucket + Access Key, sem navegador nem expiração de token.',
+    badge: 'Desktop',
+    description: '10 GB grátis. Endpoint + Bucket + Access Key, sem navegador (Linux keyring).',
     icon: Database,
   },
   {

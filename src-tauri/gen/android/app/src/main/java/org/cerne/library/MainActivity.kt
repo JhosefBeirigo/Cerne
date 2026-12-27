@@ -14,6 +14,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 class MainActivity : TauriActivity() {
@@ -21,8 +22,13 @@ class MainActivity : TauriActivity() {
   private var immersiveReader = false
   private var lastCutoutDp = intArrayOf(0, 0, 0, 0)
   private var webViewRef: WebView? = null
-  private var pendingOAuthJson: String? = null
+  private val pendingOAuth = AtomicReference<String?>(null)
 
+  /**
+   * Ponte JavaScript mínima e sem segredos: expõe **apenas** controle visual de tela cheia
+   * para evitar qualquer exposição de tokens/credenciais a scripts executados na WebView.
+   * O acesso a `AndroidSecureStore` fica reservado a código nativo Kotlin/Rust.
+   */
   inner class CerneNativeBridge {
     @JavascriptInterface
     fun setReaderActive(active: Boolean) {
@@ -34,55 +40,37 @@ class MainActivity : TauriActivity() {
         }
       }
     }
-
-    @JavascriptInterface
-    fun saveSecret(key: String, plaintext: String): Boolean {
-      return AndroidSecureStore.saveSecret(this@MainActivity, plaintext, key)
-    }
-
-    @JavascriptInterface
-    fun loadSecret(key: String): String? {
-      return AndroidSecureStore.loadSecret(this@MainActivity, key)
-    }
-
-    @JavascriptInterface
-    fun clearSecret(key: String): Boolean {
-      return AndroidSecureStore.clearSecret(this@MainActivity, key)
-    }
-
-    @JavascriptInterface
-    fun openExternalOAuthUrl(url: String): Boolean {
-      return AndroidSecureStore.openExternalOAuthUrl(this@MainActivity, url)
-    }
-
-    @JavascriptInterface
-    fun consumePendingOAuthCallback(): String? {
-      val value = pendingOAuthJson
-      pendingOAuthJson = null
-      return value
-    }
   }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webViewRef = webView
     webView.addJavascriptInterface(CerneNativeBridge(), "CerneAndroid")
+    // Se houve cold-start via deep-link OAuth antes da WebView existir, entrega agora.
+    pendingOAuth.getAndSet(null)?.let { dispatchOAuthToWebView(webView, it) }
+  }
+
+  private fun dispatchOAuthToWebView(webView: WebView, payloadJson: String) {
+    val js =
+      "(function(){window.dispatchEvent(new CustomEvent('cerne-oauth-callback',{detail:$payloadJson}));})()"
+    webView.post { webView.evaluateJavascript(js, null) }
   }
 
   private fun handleOAuthIntent(intent: Intent?) {
     val uri = intent?.data ?: return
-    if (uri.scheme != "org.cerne.library" || uri.host != "oauth") return
+    val schemeOk = uri.scheme?.equals("org.cerne.library", ignoreCase = true) == true
+    val hostOk = uri.host?.equals("oauth", ignoreCase = true) == true
+    if (!schemeOk || !hostOk) return
     val payload = JSONObject().apply {
       put("code", uri.getQueryParameter("code") ?: JSONObject.NULL)
       put("state", uri.getQueryParameter("state") ?: JSONObject.NULL)
       put("error", uri.getQueryParameter("error") ?: JSONObject.NULL)
     }.toString()
-    pendingOAuthJson = payload
     val wv = webViewRef ?: findWebView(window.decorView)
     if (wv != null) {
-      val js =
-        "(function(){window.dispatchEvent(new CustomEvent('cerne-oauth-callback',{detail:$payload}));})()"
-      wv.post { wv.evaluateJavascript(js, null) }
+      dispatchOAuthToWebView(wv, payload)
+    } else {
+      pendingOAuth.set(payload)
     }
   }
 
