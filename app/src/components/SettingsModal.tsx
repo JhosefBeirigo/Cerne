@@ -41,6 +41,7 @@ interface CloudSyncReportDto {
   uploaded: number;
   skipped: number;
   failed: number;
+  progress_updated?: number;
   last_error?: string | null;
   provider: string;
 }
@@ -64,6 +65,7 @@ interface SyncthingBundleReportDto {
   failed: number;
   covers: number;
   metadata: number;
+  progress_updated?: number;
 }
 
 interface GDriveStatusDto {
@@ -358,10 +360,14 @@ export function SettingsModal({
     try {
       const r = await invokeCommand<CloudSyncReportDto>('webdav_sync_now');
       const errInfo = r.last_error ? ` · ${r.last_error}` : '';
+      const progInfo = r.progress_updated ? ` · ${r.progress_updated} progresso(s) atualizado(s)` : '';
       setWebdavMsg({
-        text: `Enviado(s): ${r.uploaded} · Ignorado(s): ${r.skipped} · Falha(s): ${r.failed}${errInfo}`,
+        text: `Enviado(s): ${r.uploaded} · Ignorado(s): ${r.skipped} · Falha(s): ${r.failed}${progInfo}${errInfo}`,
         isError: r.failed > 0 || r.skipped > 0,
       });
+      if (r.progress_updated && r.progress_updated > 0) {
+        onLibraryChanged?.();
+      }
     } catch (err) {
       setWebdavMsg({
         text: typeof err === 'string' ? err : 'Falha ao sincronizar via WebDAV.',
@@ -426,14 +432,20 @@ export function SettingsModal({
       );
       if (!report) return;
       setStDirInput(report.bundle_dir);
+      const progInfo = report.progress_updated
+        ? `, ${report.progress_updated} progresso(s) recebido(s)`
+        : '';
       setStMsg({
-        text: `Exportado para ${report.bundle_dir} · ${report.processed} novo(s), ${report.skipped} já atualizado(s), ${report.covers} capa(s), ${report.metadata} metadado(s).`,
+        text: `Exportado para ${report.bundle_dir} · ${report.processed} novo(s), ${report.skipped} já atualizado(s), ${report.covers} capa(s), ${report.metadata} metadado(s)${progInfo}.`,
         isError: report.failed > 0,
       });
       const info = await invokeCommand<SyncthingBundleInfoDto>('syncthing_get_bundle_info').catch(
         () => null,
       );
       if (info) setStInfo(info);
+      if (report.progress_updated && report.progress_updated > 0) {
+        onLibraryChanged?.();
+      }
     } catch (err) {
       setStMsg({
         text: typeof err === 'string' ? err : 'Falha ao exportar pacote Syncthing.',
@@ -454,8 +466,11 @@ export function SettingsModal({
       );
       if (!report) return;
       setStDirInput(report.bundle_dir);
+      const progInfo = report.progress_updated
+        ? `, ${report.progress_updated} progresso(s) atualizado(s)`
+        : '';
       setStMsg({
-        text: `Importado de ${report.bundle_dir} · ${report.processed} novo(s), ${report.skipped} já presente(s), ${report.covers} capa(s), ${report.metadata} metadado(s).`,
+        text: `Importado de ${report.bundle_dir} · ${report.processed} novo(s), ${report.skipped} já presente(s), ${report.covers} capa(s), ${report.metadata} metadado(s)${progInfo}.`,
         isError: report.failed > 0,
       });
       const info = await invokeCommand<SyncthingBundleInfoDto>('syncthing_get_bundle_info').catch(
@@ -501,10 +516,14 @@ export function SettingsModal({
     try {
       const r = await invokeCommand<CloudSyncReportDto>('s3_sync_now');
       const errInfo = r.last_error ? ` · ${r.last_error}` : '';
+      const progInfo = r.progress_updated ? ` · ${r.progress_updated} progresso(s) atualizado(s)` : '';
       setS3Msg({
-        text: `Enviado(s): ${r.uploaded} · Ignorado(s): ${r.skipped} · Falha(s): ${r.failed}${errInfo}`,
+        text: `Enviado(s): ${r.uploaded} · Ignorado(s): ${r.skipped} · Falha(s): ${r.failed}${progInfo}${errInfo}`,
         isError: r.failed > 0 || r.skipped > 0,
       });
+      if (r.progress_updated && r.progress_updated > 0) {
+        onLibraryChanged?.();
+      }
     } catch (err) {
       setS3Msg({
         text: typeof err === 'string' ? err : 'Falha ao sincronizar via S3.',
@@ -553,17 +572,24 @@ export function SettingsModal({
     try {
       const report = await invokeCommand<{
         pulled_changes: number;
+        progress_updated?: number;
         cursor_reset: boolean;
         root_folder_id: string;
       }>('gdrive_sync_now');
       setDriveStatus((prev) =>
         prev ? { ...prev, root_folder_id: report.root_folder_id } : null,
       );
+      const progInfo = report.progress_updated
+        ? ` · ${report.progress_updated} progresso(s) atualizado(s)`
+        : '';
       setDriveMsg(
         report.cursor_reset
           ? 'Cursor expirado reiniciado no Google Drive.'
-          : `Sincronizado (${report.pulled_changes} alteração(ões) detectada(s)).`,
+          : `Sincronizado (${report.pulled_changes} alteração(ões) detectada(s)${progInfo}).`,
       );
+      if (report.progress_updated && report.progress_updated > 0) {
+        onLibraryChanged?.();
+      }
     } catch (err) {
       setDriveMsg(typeof err === 'string' ? err : 'Falha ao sincronizar com o Drive.');
     } finally {

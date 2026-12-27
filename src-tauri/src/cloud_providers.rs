@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::reading_sync;
 use crate::{AppState, kwallet, open_readonly_safe};
 
 const WEBDAV_KWALLET_ENTRY: &str = "webdav-credentials";
@@ -102,6 +103,7 @@ pub struct CloudSyncReportDto {
     pub uploaded: usize,
     pub skipped: usize,
     pub failed: usize,
+    pub progress_updated: usize,
     pub last_error: Option<String>,
     pub provider: String,
 }
@@ -586,6 +588,49 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
                 false,
             );
         }
+        let mut progress_updated = 0usize;
+        if ensure_webdav_collection(
+            &client,
+            &format!("{}/Cerne/.meta/", creds.url),
+            &creds.username,
+            &creds.password,
+        )
+        .is_ok()
+        {
+            let state_url = format!("{}/Cerne/.meta/reading_state.json", creds.url);
+            if let Ok(resp) = client
+                .get(&state_url)
+                .basic_auth(&creds.username, Some(&creds.password))
+                .send()
+            {
+                if resp.status().is_success() {
+                    if let Ok(bytes) = resp.bytes() {
+                        if let Some(remote_state) = reading_sync::parse_reading_state_bytes(&bytes)
+                        {
+                            if let Ok(mut db) = state.db.lock() {
+                                progress_updated = reading_sync::merge_remote_reading_states(
+                                    &mut db,
+                                    &[remote_state],
+                                )
+                                .unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut db) = state.db.lock() {
+                if let Ok(local_state) = reading_sync::build_local_reading_state(&mut db) {
+                    if let Ok(encoded) = serde_json::to_vec(&local_state) {
+                        let _ = client
+                            .put(&state_url)
+                            .basic_auth(&creds.username, Some(&creds.password))
+                            .header("Content-Type", "application/json")
+                            .body(encoded)
+                            .send();
+                    }
+                }
+            }
+        }
         emit_sync_progress(
             &app, "WebDAV", "done", total, total, uploaded, skipped, failed, "", true,
         );
@@ -593,6 +638,7 @@ pub async fn webdav_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, Strin
             uploaded,
             skipped,
             failed,
+            progress_updated,
             last_error,
             provider: "WebDAV".to_string(),
         })
@@ -835,6 +881,54 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                 false,
             );
         }
+        let mut progress_updated = 0usize;
+        let state_uri = if use_vhost {
+            format!("{endpoint_path}/Cerne/.meta/reading_state.json")
+        } else {
+            format!(
+                "{endpoint_path}/{}/Cerne/.meta/reading_state.json",
+                creds.bucket
+            )
+        };
+        let (get_date, get_hash, get_auth) =
+            s3_sign_headers(&creds, "GET", &req_host, &state_uri, &[]);
+        if let Ok(resp) = client
+            .get(format!("{origin}{state_uri}"))
+            .header("x-amz-date", get_date)
+            .header("x-amz-content-sha256", get_hash)
+            .header("Authorization", get_auth)
+            .send()
+        {
+            if resp.status().is_success() {
+                if let Ok(bytes) = resp.bytes() {
+                    if let Some(remote_state) = reading_sync::parse_reading_state_bytes(&bytes) {
+                        if let Ok(mut db) = state.db.lock() {
+                            progress_updated = reading_sync::merge_remote_reading_states(
+                                &mut db,
+                                &[remote_state],
+                            )
+                            .unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(mut db) = state.db.lock() {
+            if let Ok(local_state) = reading_sync::build_local_reading_state(&mut db) {
+                if let Ok(encoded) = serde_json::to_vec(&local_state) {
+                    let (put_date, put_hash, put_auth) =
+                        s3_sign_headers(&creds, "PUT", &req_host, &state_uri, &encoded);
+                    let _ = client
+                        .put(format!("{origin}{state_uri}"))
+                        .header("x-amz-date", put_date)
+                        .header("x-amz-content-sha256", put_hash)
+                        .header("Authorization", put_auth)
+                        .header("Content-Type", "application/json")
+                        .body(encoded)
+                        .send();
+                }
+            }
+        }
         emit_sync_progress(
             &app, "S3", "done", total, total, uploaded, skipped, failed, "", true,
         );
@@ -842,6 +936,7 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
             uploaded,
             skipped,
             failed,
+            progress_updated,
             last_error,
             provider: "S3".to_string(),
         })

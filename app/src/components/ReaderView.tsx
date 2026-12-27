@@ -141,7 +141,13 @@ interface ReaderViewProps {
   document: LibraryDocument;
   previewBuffer?: ArrayBuffer | null;
   onClose: () => void;
-  onUpdateProgress: (id: string, percent: number, page: number, totalPages: number) => void;
+  onUpdateProgress: (
+    id: string,
+    percent: number,
+    page: number,
+    totalPages: number,
+    cfi?: string,
+  ) => void;
   onUpdateContent: (id: string, content: string) => void;
 }
 
@@ -475,17 +481,11 @@ export function ReaderView({
   const [cfiLoaded, setCfiLoaded] = useState(
     () => !(document.format === 'EPUB' && isTauriRuntime() && document.zone === 'public'),
   );
-  const cfiTimerRef = useRef<number | null>(null);
-  const pendingCfiRef = useRef<{ docId: string; cfi: string } | null>(null);
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
 
   useEffect(() => {
     setInitialCfi(undefined);
-    if (cfiTimerRef.current !== null) {
-      window.clearTimeout(cfiTimerRef.current);
-      cfiTimerRef.current = null;
-    }
     if (document.format !== 'EPUB' || !isTauriRuntime() || document.zone !== 'public') {
       setCfiLoaded(true);
       return;
@@ -494,7 +494,7 @@ export function ReaderView({
     let cancelled = false;
     void invokeCommand<string | null>('get_setting', { key: `reader.cfi.${document.id}` })
       .then((cfi) => {
-        if (!cancelled && cfi) setInitialCfi(cfi);
+        if (!cancelled && cfi && cfi.trim()) setInitialCfi(cfi.trim());
       })
       .catch(() => {})
       .finally(() => {
@@ -502,18 +502,6 @@ export function ReaderView({
       });
     return () => {
       cancelled = true;
-      if (cfiTimerRef.current !== null) {
-        window.clearTimeout(cfiTimerRef.current);
-        cfiTimerRef.current = null;
-      }
-      if (pendingCfiRef.current && isTauriRuntime()) {
-        const pending = pendingCfiRef.current;
-        pendingCfiRef.current = null;
-        void invokeCommand('set_setting', {
-          key: `reader.cfi.${pending.docId}`,
-          value: pending.cfi,
-        }).catch(() => {});
-      }
     };
   }, [document.id, document.format, document.zone]);
 
@@ -521,24 +509,9 @@ export function ReaderView({
     (percent: number, page: number, total: number, cfi?: string) => {
       setCurrentPage(page);
       setEpubTotalPages(total);
-      onUpdateProgress(document.id, percent, page, total);
-      if (cfi && isTauriRuntime() && document.zone === 'public') {
-        pendingCfiRef.current = { docId: document.id, cfi };
-        if (cfiTimerRef.current !== null) window.clearTimeout(cfiTimerRef.current);
-        cfiTimerRef.current = window.setTimeout(() => {
-          const pending = pendingCfiRef.current;
-          pendingCfiRef.current = null;
-          if (pending) {
-            void invokeCommand('set_setting', {
-              key: `reader.cfi.${pending.docId}`,
-              value: pending.cfi,
-            }).catch(() => {});
-          }
-          cfiTimerRef.current = null;
-        }, 400);
-      }
+      onUpdateProgress(document.id, percent, page, total, cfi);
     },
-    [document.id, document.zone, onUpdateProgress],
+    [document.id, onUpdateProgress],
   );
 
   const handleToggleChrome = useCallback(() => {

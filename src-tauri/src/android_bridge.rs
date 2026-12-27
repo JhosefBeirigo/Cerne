@@ -27,6 +27,21 @@ struct OpenUrlArg<'a> {
     url: &'a str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteTreeFileArg<'a> {
+    rel_path: &'a str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CopyToTreeArg<'a> {
+    src_path: &'a str,
+    rel_path: &'a str,
+    mime_type: &'a str,
+}
+
 #[derive(Deserialize)]
 struct LoadResp {
     value: Option<String>,
@@ -134,4 +149,56 @@ pub fn refresh_picked_tree() -> Result<Option<(String, Option<String>)>, String>
         .path
         .filter(|s| !s.trim().is_empty())
         .map(|p| (p, resp.display_path.filter(|d| !d.trim().is_empty()))))
+}
+
+pub fn refresh_picked_progress() -> Result<Option<(String, Option<String>)>, String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: PickDirResp = handle
+        .run_mobile_plugin("refreshPickedProgress", serde_json::json!({}))
+        .map_err(|e| format!("falha ao atualizar progresso Syncthing Android: {e}"))?;
+    Ok(resp
+        .path
+        .filter(|s| !s.trim().is_empty())
+        .map(|p| (p, resp.display_path.filter(|d| !d.trim().is_empty()))))
+}
+
+pub fn write_file_to_picked_tree(rel_path: &str, content: &str) -> Result<(), String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: OkResp = handle
+        .run_mobile_plugin("writeFileToPickedTree", WriteTreeFileArg { rel_path, content })
+        .map_err(|e| format!("falha ao gravar arquivo na pasta Syncthing Android: {e}"))?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err("falha ao gravar arquivo na pasta Syncthing Android".to_string())
+    }
+}
+
+pub fn copy_file_to_picked_tree(
+    src_path: &str,
+    rel_path: &str,
+    mime_type: &str,
+) -> Result<(), String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: OkResp = handle
+        .run_mobile_plugin(
+            "copyFileToPickedTree",
+            CopyToTreeArg {
+                src_path,
+                rel_path,
+                mime_type,
+            },
+        )
+        .map_err(|e| format!("falha ao copiar arquivo para Syncthing Android: {e}"))?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err("falha ao copiar arquivo para Syncthing Android".to_string())
+    }
 }

@@ -24,6 +24,7 @@ pub struct FileRecord {
     pub extension: String,
     pub mime_type: String,
     pub size_bytes: i64,
+    pub local_sha256: Option<String>,
     pub local_mtime_ms: Option<i64>,
     pub is_downloaded: bool,
     pub is_deleted: bool,
@@ -31,6 +32,7 @@ pub struct FileRecord {
     pub sync_status: String,
     pub reading_percent: f64,
     pub reading_position_ref: Option<String>,
+    pub reading_updated_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -452,9 +454,9 @@ impl StorageDb {
         let flag = i64::from(deleted);
         let mut stmt = self.conn.prepare(
             "SELECT f.seq, f.id, f.parent_folder_id, f.relative_path, f.filename,
-                    f.extension, f.mime_type, f.size_bytes, f.local_mtime_ms,
+                    f.extension, f.mime_type, f.size_bytes, f.local_sha256, f.local_mtime_ms,
                     f.is_downloaded, f.is_deleted, f.deleted_at_ms, f.sync_status,
-                    COALESCE(rp.percent, 0.0), rp.position_ref
+                    COALESCE(rp.percent, 0.0), rp.position_ref, rp.updated_at_ms
                FROM files f
                LEFT JOIN reading_progress rp ON rp.file_id = f.id
               WHERE f.is_deleted = ?1
@@ -471,13 +473,15 @@ impl StorageDb {
                     extension: r.get(5)?,
                     mime_type: r.get(6)?,
                     size_bytes: r.get(7)?,
-                    local_mtime_ms: r.get(8)?,
-                    is_downloaded: r.get::<_, i64>(9)? != 0,
-                    is_deleted: r.get::<_, i64>(10)? != 0,
-                    deleted_at_ms: r.get(11)?,
-                    sync_status: r.get(12)?,
-                    reading_percent: r.get(13)?,
-                    reading_position_ref: r.get(14)?,
+                    local_sha256: r.get(8)?,
+                    local_mtime_ms: r.get(9)?,
+                    is_downloaded: r.get::<_, i64>(10)? != 0,
+                    is_deleted: r.get::<_, i64>(11)? != 0,
+                    deleted_at_ms: r.get(12)?,
+                    sync_status: r.get(13)?,
+                    reading_percent: r.get(14)?,
+                    reading_position_ref: r.get(15)?,
+                    reading_updated_at_ms: r.get(16)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -520,6 +524,23 @@ impl StorageDb {
         )?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Consulta o progresso de leitura atual (`position_ref`, `percent`, `updated_at_ms`) de um arquivo.
+    pub fn get_reading_progress(
+        &self,
+        file_id: &str,
+    ) -> Result<Option<(String, f64, i64)>, StorageError> {
+        validate_entity_id(file_id)?;
+        let row = self
+            .conn
+            .query_row(
+                "SELECT position_ref, percent, updated_at_ms FROM reading_progress WHERE file_id = ?1;",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        Ok(row)
     }
 
     /// Salva ou atualiza o progresso de leitura (`reading_progress`) de um arquivo ativo.
@@ -568,6 +589,88 @@ impl StorageDb {
                    updated_at_ms = excluded.updated_at_ms,
                    device_id = excluded.device_id;",
             params![file_id, position_ref, percent, now_ms],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Mescla progresso de leitura remoto usando regra LWW (*last-write-wins*) por `updated_at_ms`.
+    /// Retorna `Ok(true)` apenas quando o progresso local foi efetivamente inserido ou atualizado.
+    pub fn merge_reading_progress(
+        &mut self,
+        file_id: &str,
+        percent: f64,
+        position_ref: &str,
+        updated_at_ms: i64,
+        device_id: &str,
+    ) -> Result<bool, StorageError> {
+        self.ensure_writable()?;
+        validate_entity_id(file_id)?;
+        if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
+            return Err(StorageError::InvalidArgument(
+                "percentual de leitura deve estar entre 0 e 100",
+            ));
+        }
+        let clean_pos = if position_ref.trim().is_empty() {
+            format!("percent:{:.1}", percent)
+        } else {
+            position_ref.trim().to_string()
+        };
+        if clean_pos.len() > 1024 || clean_pos.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument("position_ref inválido"));
+        }
+        if updated_at_ms < 0 {
+            return Err(StorageError::InvalidArgument("updated_at_ms negativo"));
+        }
+        let clean_dev = if device_id.trim().is_empty() || device_id.len() > 128 {
+            "remote"
+        } else {
+            device_id.trim()
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT seq FROM files WHERE id = ?1 AND is_deleted = 0;",
+                params![file_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let existing: Option<(String, f64, i64)> = tx
+            .query_row(
+                "SELECT position_ref, percent, updated_at_ms FROM reading_progress WHERE file_id = ?1;",
+                params![file_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let should_apply = match existing {
+            None => true,
+            Some((cur_pos, cur_pct, cur_ts)) => {
+                if updated_at_ms > cur_ts {
+                    true
+                } else if updated_at_ms == cur_ts {
+                    percent > cur_pct || (percent == cur_pct && clean_pos != cur_pos && !cur_pos.starts_with("page:"))
+                } else {
+                    false
+                }
+            }
+        };
+        if !should_apply {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO reading_progress (file_id, position_ref, percent, updated_at_ms, device_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(file_id) DO UPDATE
+               SET position_ref = excluded.position_ref,
+                   percent = excluded.percent,
+                   updated_at_ms = excluded.updated_at_ms,
+                   device_id = excluded.device_id;",
+            params![file_id, clean_pos, percent, updated_at_ms, clean_dev],
         )?;
         tx.commit()?;
         Ok(true)
@@ -1093,13 +1196,24 @@ mod tests {
             db.upsert_reading_progress("doc-1", 42.5, "page:10/24", 25)
                 .unwrap()
         );
+        // Merge LWW: timestamp mais antigo não sobrescreve progresso mais recente.
+        assert!(
+            !db.merge_reading_progress("doc-1", 10.0, "page:2/24", 20, "android-1")
+                .unwrap()
+        );
+        // Merge LWW: timestamp mais recente vence e atualiza position_ref e percent.
+        assert!(
+            db.merge_reading_progress("doc-1", 65.0, "page:16/24", 30, "android-1")
+                .unwrap()
+        );
         assert!(
             db.list_active_files()
                 .unwrap()
                 .iter()
                 .any(|f| f.id == "doc-1"
-                    && (f.reading_percent - 42.5).abs() < 0.01
-                    && f.reading_position_ref.as_deref() == Some("page:10/24"))
+                    && (f.reading_percent - 65.0).abs() < 0.01
+                    && f.reading_position_ref.as_deref() == Some("page:16/24")
+                    && f.reading_updated_at_ms == Some(30))
         );
         assert!(
             db.update_file_extracted_body("doc-2", "guia rust avancado")

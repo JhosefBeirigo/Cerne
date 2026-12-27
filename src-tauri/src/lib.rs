@@ -12,6 +12,7 @@ mod android_bridge;
 mod cloud_providers;
 mod gdrive_sync;
 mod kwallet;
+mod reading_sync;
 mod syncthing_bundle;
 mod vault_store;
 mod worker_client;
@@ -950,7 +951,8 @@ fn update_reading_progress(
     percent: f64,
     page: u32,
     total_pages: u32,
-) -> Result<(), String> {
+    cfi: Option<String>,
+) -> Result<bool, String> {
     validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
     if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
         return Err("percentual de leitura inválido".to_string());
@@ -958,18 +960,52 @@ fn update_reading_progress(
     if page == 0 || total_pages == 0 || page > total_pages {
         return Err("intervalo de página inválido".to_string());
     }
+    let clean_cfi = cfi
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 2048 && !s.chars().any(|c| c.is_control()))
+        .map(ToOwned::to_owned);
     let pos_ref = format!("page:{page}/{total_pages}");
     let mut db = state
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
+
+    // Evita atualizar `updated_at_ms` quando o usuário apenas abriu o livro na mesma posição
+    // já salva (impede que abrir um livro sem ler sobrescreva progresso mais recente de outro aparelho).
+    let cfi_key = format!("reader.cfi.{file_id}");
+    let existing_prog = db.get_reading_progress(&file_id).ok().flatten();
+    let existing_cfi = db
+        .get_setting(&cfi_key)
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let same_progress = existing_prog
+        .as_ref()
+        .is_some_and(|(cur_pos, cur_pct, _)| {
+            cur_pos == &pos_ref && (cur_pct - percent).abs() < 0.01
+        });
+    let same_cfi = match (&clean_cfi, &existing_cfi) {
+        (Some(new_c), Some(old_c)) => new_c == old_c,
+        (None, _) => true,
+        (Some(_), None) => false,
+    };
+    if same_progress && same_cfi {
+        return Ok(false);
+    }
+
     let ok = db
         .upsert_reading_progress(&file_id, percent, &pos_ref, now_ms())
         .map_err(|_| "não foi possível salvar o progresso de leitura".to_string())?;
     if !ok {
         return Err("documento não encontrado".to_string());
     }
-    Ok(())
+    if let Some(ref c) = clean_cfi {
+        let _ = db.set_setting(&cfi_key, c);
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -2787,6 +2823,7 @@ pub fn run() {
             syncthing_bundle::syncthing_pick_bundle_dir,
             syncthing_bundle::syncthing_export_bundle,
             syncthing_bundle::syncthing_import_bundle,
+            syncthing_bundle::syncthing_sync_progress,
             gdrive_sync::gdrive_ensure_layout,
             gdrive_sync::gdrive_sync_now,
         ])

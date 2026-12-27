@@ -55,7 +55,8 @@ export type CerneCommand =
   | 'syncthing_get_bundle_info'
   | 'syncthing_pick_bundle_dir'
   | 'syncthing_export_bundle'
-  | 'syncthing_import_bundle';
+  | 'syncthing_import_bundle'
+  | 'syncthing_sync_progress';
 
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;

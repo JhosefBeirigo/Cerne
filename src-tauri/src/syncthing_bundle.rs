@@ -14,6 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+static SYNCTHING_SYNC_LOCK: Mutex<()> = Mutex::new(());
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +24,9 @@ use storage_db::library::NewLocalFile;
 use tauri::{AppHandle, Manager, State};
 
 use crate::cloud_providers::emit_sync_progress;
+use crate::reading_sync::{
+    self, DeviceReadingState, MAX_READING_STATE_BYTES, ReadingProgressEntry,
+};
 use crate::{
     AppState, now_ms, pick_directory_native, safe_cover_file_path, safe_local_file_path,
     write_private_file_atomic,
@@ -77,6 +83,12 @@ pub struct BundleBook {
     #[serde(default)]
     pub position_ref: Option<String>,
     #[serde(default)]
+    pub reading_updated_at_ms: Option<i64>,
+    #[serde(default)]
+    pub cfi: Option<String>,
+    #[serde(default)]
+    pub notes_json: Option<String>,
+    #[serde(default)]
     pub has_cover: bool,
     #[serde(default)]
     pub cover_file: Option<String>,
@@ -108,6 +120,13 @@ pub struct SyncthingBundleReportDto {
     pub failed: usize,
     pub covers: usize,
     pub metadata: usize,
+    pub progress_updated: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncthingProgressSyncDto {
+    pub progress_updated: usize,
+    pub pushed_entries: usize,
 }
 
 fn is_safe_entity_id(id: &str) -> bool {
@@ -194,6 +213,117 @@ fn read_manifest_summary(dir: &Path) -> Option<(usize, usize, Option<i64>)> {
         cover_count,
         Some(manifest.exported_at_ms),
     ))
+}
+
+fn read_progress_states_from_dir(dir: &Path) -> Vec<DeviceReadingState> {
+    let mut out = Vec::new();
+    let progress_dir = dir.join("progress");
+    if let Ok(entries) = fs::read_dir(&progress_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".json") || name.ends_with(".cerne_tmp") {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() as usize > MAX_READING_STATE_BYTES {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path) {
+                if let Some(state) = reading_sync::parse_reading_state_bytes(&bytes) {
+                    out.push(state);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn read_manifest_as_reading_state(dir: &Path) -> Option<DeviceReadingState> {
+    let manifest_path = dir.join(MANIFEST_FILENAME);
+    let meta = fs::metadata(&manifest_path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = fs::read(&manifest_path).ok()?;
+    let manifest: SyncthingBundleManifest = serde_json::from_slice(&raw).ok()?;
+    if manifest.format != BUNDLE_FORMAT {
+        return None;
+    }
+    let entries: Vec<ReadingProgressEntry> = manifest
+        .books
+        .into_iter()
+        .filter(|b| {
+            b.reading_percent > 0.0
+                || b.position_ref
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+                || b.cfi.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || b.notes_json
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+        })
+        .map(|b| ReadingProgressEntry {
+            file_id: b.id,
+            sha256: None,
+            filename: Some(b.filename),
+            reading_percent: b.reading_percent,
+            position_ref: b.position_ref.unwrap_or_default(),
+            updated_at_ms: b
+                .reading_updated_at_ms
+                .unwrap_or(manifest.exported_at_ms)
+                .max(1),
+            cfi: b.cfi,
+            notes_json: b.notes_json,
+        })
+        .collect();
+    Some(DeviceReadingState {
+        format: reading_sync::READING_STATE_FORMAT.to_string(),
+        version: reading_sync::READING_STATE_VERSION,
+        device_id: "bundle-manifest".to_string(),
+        updated_at_ms: manifest.exported_at_ms,
+        favorites: manifest.favorites,
+        entries,
+    })
+}
+
+fn write_device_progress_file(dir: &Path, state: &DeviceReadingState) -> Result<(), String> {
+    if !is_safe_entity_id(&state.device_id) {
+        return Err("device_id inválido para progresso Syncthing".to_string());
+    }
+    let rel_path = format!("progress/{}.json", state.device_id);
+    let encoded = serde_json::to_string_pretty(state)
+        .map_err(|_| "falha ao serializar estado de leitura".to_string())?;
+
+    #[cfg(target_os = "android")]
+    {
+        let dir_str = dir.to_string_lossy();
+        let is_staged_cache = dir_str.contains("/cache/syncthing_bundle");
+        if is_staged_cache {
+            return crate::android_bridge::write_file_to_picked_tree(&rel_path, &encoded);
+        }
+        let progress_dir = dir.join("progress");
+        if fs::create_dir_all(&progress_dir).is_ok()
+            && write_private_file_atomic(&dir.join(&rel_path), encoded.as_bytes()).is_ok()
+        {
+            return Ok(());
+        }
+        return crate::android_bridge::write_file_to_picked_tree(&rel_path, &encoded);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        fs::create_dir_all(dir.join("progress"))
+            .map_err(|_| "não foi possível criar a pasta progress/ no destino".to_string())?;
+        write_private_file_atomic(&dir.join(&rel_path), encoded.as_bytes())
+    }
 }
 
 #[tauri::command]
@@ -308,6 +438,9 @@ pub async fn syncthing_export_bundle(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _sync_guard = SYNCTHING_SYNC_LOCK
+            .lock()
+            .map_err(|_| "erro de lock na sincronização Syncthing".to_string())?;
         let state = app.state::<AppState>();
         let data_dir = state.data_dir.clone();
         emit_sync_progress(&app, "Syncthing", "preparing", 0, 0, 0, 0, 0, "", false);
@@ -316,9 +449,143 @@ pub async fn syncthing_export_bundle(
             .map_err(|_| "não foi possível criar a pasta files/ no destino".to_string())?;
         fs::create_dir_all(dir.join("covers"))
             .map_err(|_| "não foi possível criar a pasta covers/ no destino".to_string())?;
+        let _ = fs::create_dir_all(dir.join("progress"));
 
-        let (folders, files, favorites, meta_map) = {
-            let db = state
+        // Se já existe `cerne-sync.json` no destino (ex.: outro PC ou Android), importa
+        // livros/pastas/capas novos antes de reexportar a união, evitando perda de livros.
+        let mut imported_missing_books = 0usize;
+        if let Ok(raw) = fs::read(dir.join(MANIFEST_FILENAME)) {
+            if raw.len() as u64 <= MAX_MANIFEST_BYTES {
+                if let Ok(existing_manifest) = serde_json::from_slice::<SyncthingBundleManifest>(&raw)
+                {
+                    if existing_manifest.format == BUNDLE_FORMAT {
+                        let ts = now_ms();
+                        let mut folder_map: HashMap<String, (String, String)> = HashMap::new();
+                        let mut folder_by_name: HashMap<String, (String, String)> = HashMap::new();
+                        if let Ok(mut db) = state.db.lock() {
+                            for existing in db.list_user_folders().unwrap_or_default() {
+                                folder_by_name
+                                    .insert(existing.name.to_lowercase(), (existing.id, existing.name));
+                            }
+                            for bf in &existing_manifest.folders {
+                                if !is_safe_entity_id(&bf.id) || bf.name.trim().is_empty() {
+                                    continue;
+                                }
+                                let key = bf.name.trim().to_lowercase();
+                                if let Some(found) = folder_by_name.get(&key) {
+                                    folder_map.insert(bf.id.clone(), found.clone());
+                                } else if let Ok(created) =
+                                    db.create_user_folder(&bf.id, bf.name.trim(), ts)
+                                {
+                                    let pair = (created.id, created.name);
+                                    folder_by_name.insert(key, pair.clone());
+                                    folder_map.insert(bf.id.clone(), pair);
+                                }
+                            }
+                        }
+                        for book in &existing_manifest.books {
+                            if !is_safe_entity_id(&book.id)
+                                || !is_safe_bundle_rel(&book.bundle_file, "files/")
+                            {
+                                continue;
+                            }
+                            let already_exists = state
+                                .db
+                                .lock()
+                                .ok()
+                                .and_then(|db| db.has_active_file(&book.id).ok())
+                                .unwrap_or(true);
+                            if already_exists {
+                                continue;
+                            }
+                            let src_file = dir.join(&book.bundle_file);
+                            if !src_file.is_file() {
+                                continue;
+                            }
+                            let Ok(dst_file) = safe_local_file_path(&data_dir, &book.id) else {
+                                continue;
+                            };
+                            if copy_file_if_changed(&src_file, &dst_file).is_err() {
+                                continue;
+                            }
+                            if let Some(cover_rel) = &book.cover_file {
+                                if is_safe_bundle_rel(cover_rel, "covers/") {
+                                    let src_cover = dir.join(cover_rel);
+                                    if src_cover.is_file() {
+                                        if let Ok(dst_cover) =
+                                            safe_cover_file_path(&data_dir, &book.id)
+                                        {
+                                            let _ = copy_file_if_changed(&src_cover, &dst_cover);
+                                        }
+                                    }
+                                }
+                            }
+                            let resolved_folder = book
+                                .folder_id
+                                .as_deref()
+                                .and_then(|fid| folder_map.get(fid).cloned())
+                                .or_else(|| {
+                                    book.folder_name.as_deref().and_then(|n| {
+                                        folder_by_name.get(&n.trim().to_lowercase()).cloned()
+                                    })
+                                });
+                            let size_bytes = fs::metadata(&dst_file)
+                                .map(|m| i64::try_from(m.len()).unwrap_or(0))
+                                .unwrap_or(book.size_bytes.max(0));
+                            let sha256 = sha256_file_hex(&dst_file).unwrap_or_default();
+                            let safe_rel = match &resolved_folder {
+                                Some((_, fname)) => format!("{fname}/{}", book.filename),
+                                None => book.filename.clone(),
+                            };
+                            if let Ok(mut db) = state.db.lock() {
+                                let new_file = NewLocalFile {
+                                    id: &book.id,
+                                    parent_folder_id: resolved_folder
+                                        .as_ref()
+                                        .map(|(id, _)| id.as_str()),
+                                    relative_path: &safe_rel,
+                                    filename: &book.filename,
+                                    extension: &book.extension,
+                                    mime_type: &book.mime_type,
+                                    size_bytes,
+                                    sha256: &sha256,
+                                    now_ms: book.local_mtime_ms.unwrap_or(ts),
+                                    body_text: None,
+                                };
+                                if db.insert_local_file(&new_file).is_ok() {
+                                    imported_missing_books += 1;
+                                    if let Some(meta_json) = &book.meta_json {
+                                        if !meta_json.trim().is_empty() {
+                                            let _ = db.set_setting(
+                                                &format!("meta.{}", book.id),
+                                                meta_json,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Antes de exportar, mescla progresso de leitura mais recente vindo de outros dispositivos
+        // (ex.: Android) em `progress/*.json` e `cerne-sync.json` para nunca regredir leitura.
+        let mut incoming_states = read_progress_states_from_dir(&dir);
+        if let Some(manifest_state) = read_manifest_as_reading_state(&dir) {
+            incoming_states.push(manifest_state);
+        }
+        let progress_updated = {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| "erro de lock no banco".to_string())?;
+            reading_sync::merge_remote_reading_states(&mut db, &incoming_states).unwrap_or(0)
+        };
+
+        let (folders, files, favorites, meta_map, cfi_map, notes_map, local_reading_state) = {
+            let mut db = state
                 .db
                 .lock()
                 .map_err(|_| "erro de lock no banco".to_string())?;
@@ -334,6 +601,8 @@ pub async fn syncthing_export_bundle(
                 .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok())
                 .unwrap_or_default();
             let mut meta_map = HashMap::new();
+            let mut cfi_map = HashMap::new();
+            let mut notes_map = HashMap::new();
             for f in &files {
                 let key = format!("meta.{}", f.id);
                 if let Ok(Some(val)) = db.get_setting(&key) {
@@ -341,8 +610,28 @@ pub async fn syncthing_export_bundle(
                         meta_map.insert(f.id.clone(), val);
                     }
                 }
+                if let Ok(Some(cfi)) = db.get_setting(&format!("reader.cfi.{}", f.id)) {
+                    let trimmed = cfi.trim();
+                    if !trimmed.is_empty() {
+                        cfi_map.insert(f.id.clone(), trimmed.to_string());
+                    }
+                }
+                if let Ok(Some(notes)) = db.get_setting(&format!("reader.notes.{}", f.id)) {
+                    if !notes.trim().is_empty() {
+                        notes_map.insert(f.id.clone(), notes);
+                    }
+                }
             }
-            (folders, files, favorites, meta_map)
+            let local_reading_state = reading_sync::build_local_reading_state(&mut db).ok();
+            (
+                folders,
+                files,
+                favorites,
+                meta_map,
+                cfi_map,
+                notes_map,
+                local_reading_state,
+            )
         };
 
         let fav_set: HashSet<&str> = favorites.iter().map(String::as_str).collect();
@@ -388,7 +677,17 @@ pub async fn syncthing_export_bundle(
             };
             let dst_file = dir.join(&bundle_file_rel);
             match copy_file_if_changed(&src_file, &dst_file) {
-                Ok(true) => processed += 1,
+                Ok(true) => {
+                    #[cfg(target_os = "android")]
+                    if dir.to_string_lossy().contains("/cache/syncthing_bundle") {
+                        let _ = crate::android_bridge::copy_file_to_picked_tree(
+                            &src_file.to_string_lossy(),
+                            &bundle_file_rel,
+                            &f.mime_type,
+                        );
+                    }
+                    processed += 1;
+                }
                 Ok(false) => skipped += 1,
                 Err(_) => {
                     failed += 1;
@@ -401,7 +700,17 @@ pub async fn syncthing_export_bundle(
             if let Ok(src_cover) = safe_cover_file_path(&data_dir, &f.id) {
                 if src_cover.is_file() {
                     let rel = format!("covers/{}.cover", f.id);
-                    if copy_file_if_changed(&src_cover, &dir.join(&rel)).is_ok() {
+                    if let Ok(copied_cover) = copy_file_if_changed(&src_cover, &dir.join(&rel)) {
+                        #[cfg(target_os = "android")]
+                        if copied_cover && dir.to_string_lossy().contains("/cache/syncthing_bundle")
+                        {
+                            let _ = crate::android_bridge::copy_file_to_picked_tree(
+                                &src_cover.to_string_lossy(),
+                                &rel,
+                                "application/octet-stream",
+                            );
+                        }
+                        let _ = copied_cover;
                         cover_file_rel = Some(rel);
                         has_cover = true;
                         covers_exported += 1;
@@ -430,6 +739,9 @@ pub async fn syncthing_export_bundle(
                 local_mtime_ms: f.local_mtime_ms,
                 reading_percent: f.reading_percent,
                 position_ref: f.reading_position_ref.clone(),
+                reading_updated_at_ms: f.reading_updated_at_ms,
+                cfi: cfi_map.get(&f.id).cloned(),
+                notes_json: notes_map.get(&f.id).cloned(),
                 has_cover,
                 cover_file: cover_file_rel,
                 bundle_file: bundle_file_rel,
@@ -468,6 +780,18 @@ pub async fn syncthing_export_bundle(
         let encoded = serde_json::to_vec_pretty(&manifest)
             .map_err(|_| "falha ao serializar manifesto Syncthing".to_string())?;
         write_private_file_atomic(&dir.join(MANIFEST_FILENAME), &encoded)?;
+        #[cfg(target_os = "android")]
+        if dir.to_string_lossy().contains("/cache/syncthing_bundle") {
+            if let Ok(json_str) = std::str::from_utf8(&encoded) {
+                let _ = crate::android_bridge::write_file_to_picked_tree(
+                    MANIFEST_FILENAME,
+                    json_str,
+                );
+            }
+        }
+        if let Some(ref reading_state) = local_reading_state {
+            let _ = write_device_progress_file(&dir, reading_state);
+        }
 
         let dir_str = dir.to_string_lossy().into_owned();
         if let Ok(mut db) = state.db.lock() {
@@ -490,11 +814,12 @@ pub async fn syncthing_export_bundle(
         Ok(Some(SyncthingBundleReportDto {
             bundle_dir: dir_str,
             total,
-            processed,
+            processed: processed + imported_missing_books,
             skipped,
             failed,
             covers: covers_exported,
             metadata: metadata_exported,
+            progress_updated,
         }))
     })
     .await
@@ -555,6 +880,9 @@ pub async fn syncthing_import_bundle(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _sync_guard = SYNCTHING_SYNC_LOCK
+            .lock()
+            .map_err(|_| "erro de lock na sincronização Syncthing".to_string())?;
         let state = app.state::<AppState>();
         let data_dir = state.data_dir.clone();
         emit_sync_progress(&app, "Syncthing", "preparing", 0, 0, 0, 0, 0, "", false);
@@ -625,6 +953,7 @@ pub async fn syncthing_import_bundle(
         let mut failed = 0usize;
         let mut covers_imported = 0usize;
         let mut metadata_imported = 0usize;
+        let mut progress_updated = 0usize;
         let mut favs_to_add: HashSet<String> = manifest
             .favorites
             .into_iter()
@@ -758,9 +1087,21 @@ pub async fn syncthing_import_bundle(
                     .db
                     .lock()
                     .map_err(|_| "erro de lock no banco".to_string())?;
-                if book.reading_percent > 0.0 || book.position_ref.is_some() {
-                    let pos = book.position_ref.as_deref().unwrap_or("");
-                    let _ = db.upsert_reading_progress(&book.id, book.reading_percent, pos, ts);
+                let remote_ts = book
+                    .reading_updated_at_ms
+                    .unwrap_or(manifest.exported_at_ms)
+                    .max(1);
+                if reading_sync::merge_book_reading_entry(
+                    &mut db,
+                    &book.id,
+                    book.reading_percent,
+                    book.position_ref.as_deref(),
+                    remote_ts,
+                    book.cfi.as_deref(),
+                    book.notes_json.as_deref(),
+                    "bundle-manifest",
+                ) {
+                    progress_updated += 1;
                 }
                 if let Some(meta_json) = &book.meta_json {
                     if !meta_json.trim().is_empty() {
@@ -797,10 +1138,17 @@ pub async fn syncthing_import_bundle(
             );
         }
 
-        // Mescla favoritos sem apagar os locais.
-        let dir_str = dir.to_string_lossy().into_owned();
-        let display_out = saved_display_dir.unwrap_or_else(|| dir_str.clone());
-        if let Ok(mut db) = state.db.lock() {
+        // Mescla progresso de todos os dispositivos em `progress/*.json` (LWW) e grava o estado
+        // deste dispositivo de volta na pasta compartilhada (bidirecional, sem conflito).
+        let remote_progress_states = read_progress_states_from_dir(&dir);
+        let local_reading_state = {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| "erro de lock no banco".to_string())?;
+            progress_updated +=
+                reading_sync::merge_remote_reading_states(&mut db, &remote_progress_states)
+                    .unwrap_or(0);
             let mut merged: HashSet<String> = db
                 .get_setting(SETTING_FAVORITES)
                 .ok()
@@ -813,8 +1161,16 @@ pub async fn syncthing_import_bundle(
             if let Ok(json) = serde_json::to_string(&merged.into_iter().collect::<Vec<_>>()) {
                 let _ = db.set_setting(SETTING_FAVORITES, &json);
             }
+            let dir_str = dir.to_string_lossy().into_owned();
             let _ = db.set_setting(SETTING_BUNDLE_DIR, &dir_str);
+            reading_sync::build_local_reading_state(&mut db).ok()
+        };
+        if let Some(ref reading_state) = local_reading_state {
+            let _ = write_device_progress_file(&dir, reading_state);
         }
+
+        let dir_str = dir.to_string_lossy().into_owned();
+        let display_out = saved_display_dir.unwrap_or_else(|| dir_str.clone());
 
         emit_sync_progress(
             &app,
@@ -837,8 +1193,83 @@ pub async fn syncthing_import_bundle(
             failed,
             covers: covers_imported,
             metadata: metadata_imported,
+            progress_updated,
         }))
     })
     .await
     .map_err(|_| "importação Syncthing cancelada".to_string())?
+}
+
+/// Sincronização rápida e leve apenas do progresso de leitura (`progress/<device_id>.json`),
+/// sem copiar livros nem capas — ideal para rodar automaticamente ao virar páginas ou fechar um livro.
+#[tauri::command]
+pub async fn syncthing_sync_progress(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncthingProgressSyncDto, String> {
+    let saved_dir = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.get_setting(SETTING_BUNDLE_DIR)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    };
+    let Some(saved_dir) = saved_dir else {
+        return Ok(SyncthingProgressSyncDto {
+            progress_updated: 0,
+            pushed_entries: 0,
+        });
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // Non-blocking: se um import/export completo já está rodando, não disputa a mesma pasta.
+        let Ok(_sync_guard) = SYNCTHING_SYNC_LOCK.try_lock() else {
+            return Ok(SyncthingProgressSyncDto {
+                progress_updated: 0,
+                pushed_entries: 0,
+            });
+        };
+        #[cfg(target_os = "android")]
+        let resolved_dir = {
+            let mut p = PathBuf::from(&saved_dir);
+            if let Ok(Some((refreshed, _))) = crate::android_bridge::refresh_picked_progress() {
+                p = PathBuf::from(refreshed);
+            }
+            p
+        };
+        #[cfg(not(target_os = "android"))]
+        let resolved_dir = PathBuf::from(&saved_dir);
+        if !resolved_dir.is_dir() {
+            return Ok(SyncthingProgressSyncDto {
+                progress_updated: 0,
+                pushed_entries: 0,
+            });
+        }
+        let state = app.state::<AppState>();
+        let mut incoming = read_progress_states_from_dir(&resolved_dir);
+        if let Some(manifest_state) = read_manifest_as_reading_state(&resolved_dir) {
+            incoming.push(manifest_state);
+        }
+        let (progress_updated, local_state) = {
+            let mut db = state
+                .db
+                .lock()
+                .map_err(|_| "erro de lock no banco".to_string())?;
+            let updated =
+                reading_sync::merge_remote_reading_states(&mut db, &incoming).unwrap_or(0);
+            let local = reading_sync::build_local_reading_state(&mut db)?;
+            (updated, local)
+        };
+        let pushed_entries = local_state.entries.len();
+        write_device_progress_file(&resolved_dir, &local_state)?;
+        Ok(SyncthingProgressSyncDto {
+            progress_updated,
+            pushed_entries,
+        })
+    })
+    .await
+    .map_err(|_| "sincronização rápida de progresso cancelada".to_string())?
 }

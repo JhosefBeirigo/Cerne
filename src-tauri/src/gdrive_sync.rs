@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::reading_sync::{self, DeviceReadingState, MAX_READING_STATE_BYTES};
 use crate::{AppState, kwallet, now_ms};
 
 const SETTING_CLIENT_ID: &str = "gdrive.client_id";
@@ -342,6 +343,7 @@ pub struct SyncReportDto {
     pub applied_changes: usize,
     pub conflict_count: usize,
     pub pending_outbox: usize,
+    pub progress_updated: usize,
     pub last_sync_ms: i64,
     pub cursor_reset: bool,
     pub root_folder_id: String,
@@ -407,7 +409,7 @@ pub async fn gdrive_sync_now(
         .lock()
         .map_err(|_| "erro de lock no sync".to_string())?;
 
-    let (stored_token, jobs) = {
+    let (stored_token, jobs, local_reading_state) = {
         let mut db = state
             .db
             .lock()
@@ -447,7 +449,8 @@ pub async fn gdrive_sync_now(
                 local_path,
             });
         }
-        (tok, jobs)
+        let local_reading = reading_sync::build_local_reading_state(&mut db).ok();
+        (tok, jobs, local_reading)
     };
 
     let total_jobs = jobs.len();
@@ -469,6 +472,7 @@ pub async fn gdrive_sync_now(
         root_id,
         outcomes,
         remote_changes,
+        remote_reading_states,
         new_token_to_save,
         pulled_changes,
         cursor_reset,
@@ -481,6 +485,7 @@ pub async fn gdrive_sync_now(
             .map_err(|e| format!("falha ao preparar árvore Cerne no Drive: {e}"))?;
         let root_id = layout.root_id;
         let public_id = layout.public_id;
+        let reading_state_folder_id = layout.meta_reading_state_id;
 
         let mut live_drive_ids: HashMap<String, String> = HashMap::new();
         let mut failed_uploads: HashSet<String> = HashSet::new();
@@ -712,10 +717,47 @@ pub async fn gdrive_sync_now(
             }
         };
 
+        // Sincroniza progresso de leitura em `Cerne/.meta/reading_state/progress-<device_id>.json`.
+        let mut remote_reading_states: Vec<DeviceReadingState> = Vec::new();
+        if let Ok(children) = client.list_children_all_pages(&reading_state_folder_id) {
+            let own_filename = local_reading_state
+                .as_ref()
+                .map(|s| format!("progress-{}.json", s.device_id));
+            let mut own_drive_id: Option<String> = None;
+            for child in &children {
+                if !child.name.ends_with(".json") {
+                    continue;
+                }
+                if own_filename.as_deref() == Some(child.name.as_str()) {
+                    own_drive_id = Some(child.id.clone());
+                    continue;
+                }
+                if let Ok(bytes) =
+                    client.download_bytes_bounded(&child.id, MAX_READING_STATE_BYTES)
+                {
+                    if let Some(parsed) = reading_sync::parse_reading_state_bytes(&bytes) {
+                        remote_reading_states.push(parsed);
+                    }
+                }
+            }
+            if let (Some(fname), Some(local_state)) = (own_filename, local_reading_state.as_ref()) {
+                if let Ok(encoded) = serde_json::to_vec(local_state) {
+                    let _ = client.upload_resumable(
+                        &reading_state_folder_id,
+                        own_drive_id.as_deref(),
+                        &fname,
+                        "application/json",
+                        &encoded,
+                    );
+                }
+            }
+        }
+
         Ok((
             root_id,
             outcomes,
             changes,
+            remote_reading_states,
             new_tok,
             pulled,
             reset,
@@ -746,11 +788,17 @@ pub async fn gdrive_sync_now(
     }
     let mut applied_changes = 0usize;
     let mut conflict_count = 0usize;
+    let mut progress_updated = 0usize;
     let pending_outbox = {
         let mut db = state
             .db
             .lock()
             .map_err(|_| "erro de lock no banco".to_string())?;
+        if !remote_reading_states.is_empty() {
+            progress_updated =
+                reading_sync::merge_remote_reading_states(&mut db, &remote_reading_states)
+                    .unwrap_or(0);
+        }
         for outcome in outcomes {
             match outcome {
                 OutboxExecOutcome::Uploaded {
@@ -868,6 +916,7 @@ pub async fn gdrive_sync_now(
         applied_changes,
         conflict_count,
         pending_outbox,
+        progress_updated,
         last_sync_ms: sync_ts,
         cursor_reset,
         root_folder_id: root_id,

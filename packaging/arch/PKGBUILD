@@ -1,6 +1,6 @@
 # Maintainer: Jhosef Beirigo
 pkgname=cerne-desktop
-pkgver=1.5.2
+pkgver=1.5.3
 pkgrel=1
 pkgdesc="Biblioteca pessoal offline-first com SQLite FTS5, Cofre E2EE e Google Drive BYOC"
 arch=('x86_64')

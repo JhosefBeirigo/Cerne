@@ -477,10 +477,47 @@ export function App() {
     let lastRunMs = 0;
     const isAndroidDevice = /android/i.test(navigator.userAgent);
 
+    const applyLibrarySnapshot = () => {
+      void invokeCommand<BackendLibrarySnapshot>('list_library')
+        .then((snap) => {
+          if (cancelled) return;
+          setFolders((prev) => [
+            ...snap.folders,
+            ...prev.filter((f) => f.zone === 'vault'),
+          ]);
+          setDocuments((prev) => {
+            const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+            return [
+              ...snap.documents.map((d) => ({
+                id: d.id,
+                zone: d.zone,
+                title: d.title,
+                logicalPath: d.logical_path,
+                folder: d.folder,
+                format: d.format,
+                sizeBytes: d.size_bytes,
+                updatedAt: 'Agora',
+                readingPercent: Math.round(d.reading_percent),
+                currentPage: d.current_page ?? undefined,
+                totalPages: d.total_pages ?? undefined,
+                downloaded: d.downloaded,
+                favorite: favMap.get(d.id) ?? false,
+                excerpt: d.excerpt,
+                coverUrl: d.cover_url ?? undefined,
+                hasCover: Boolean(d.has_cover || d.cover_url),
+                deletedAt: d.deleted_at ?? undefined,
+              })),
+              ...prev.filter((d) => d.zone === 'vault'),
+            ];
+          });
+        })
+        .catch(() => {});
+    };
+
     const runSyncthingSync = (notifyIfEmpty = false) => {
       if (cancelled || syncInFlightRef.current) return;
       const now = Date.now();
-      if (now - lastRunMs < 30_000) return;
+      if (now - lastRunMs < 8_000) return;
       lastRunMs = now;
       void invokeCommand<{
         saved_dir: string | null;
@@ -499,47 +536,18 @@ export function App() {
               skipped: number;
               covers: number;
               failed: number;
+              progress_updated?: number;
             } | null>('syncthing_import_bundle', { sourceDir: info.display_dir || dir });
             if (cancelled || !rep) return;
             setSyncState(rep.failed === 0 ? 'synced' : 'offline');
-            if (rep.processed > 0 || rep.covers > 0) {
-              void invokeCommand<BackendLibrarySnapshot>('list_library')
-                .then((snap) => {
-                  if (cancelled) return;
-                  setFolders((prev) => [
-                    ...snap.folders,
-                    ...prev.filter((f) => f.zone === 'vault'),
-                  ]);
-                  setDocuments((prev) => {
-                    const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
-                    return [
-                      ...snap.documents.map((d) => ({
-                        id: d.id,
-                        zone: d.zone,
-                        title: d.title,
-                        logicalPath: d.logical_path,
-                        folder: d.folder,
-                        format: d.format,
-                        sizeBytes: d.size_bytes,
-                        updatedAt: 'Agora',
-                        readingPercent: Math.round(d.reading_percent),
-                        currentPage: d.current_page ?? undefined,
-                        totalPages: d.total_pages ?? undefined,
-                        downloaded: d.downloaded,
-                        favorite: favMap.get(d.id) ?? false,
-                        excerpt: d.excerpt,
-                        coverUrl: d.cover_url ?? undefined,
-                        hasCover: Boolean(d.has_cover || d.cover_url),
-                        deletedAt: d.deleted_at ?? undefined,
-                      })),
-                      ...prev.filter((d) => d.zone === 'vault'),
-                    ];
-                  });
-                })
-                .catch(() => {});
-              showToast(
-                `Syncthing · ${rep.processed} livro(s) novo(s) · ${rep.covers} capa(s) importada(s)`,
-              );
+            const prog = rep.progress_updated ?? 0;
+            if (rep.processed > 0 || rep.covers > 0 || prog > 0) {
+              applyLibrarySnapshot();
+              const parts: string[] = [];
+              if (rep.processed > 0) parts.push(`${rep.processed} livro(s) novo(s)`);
+              if (rep.covers > 0) parts.push(`${rep.covers} capa(s)`);
+              if (prog > 0) parts.push(`${prog} leitura(s) atualizada(s)`);
+              showToast(`Syncthing · ${parts.join(' · ')}`);
             } else if (notifyIfEmpty) {
               showToast('Syncthing · Biblioteca já está em dia');
             }
@@ -549,9 +557,17 @@ export function App() {
               skipped: number;
               covers: number;
               failed: number;
+              progress_updated?: number;
             } | null>('syncthing_export_bundle', { targetDir: dir });
             if (cancelled || !rep) return;
             setSyncState(rep.failed === 0 ? 'synced' : 'offline');
+            const prog = rep.progress_updated ?? 0;
+            if (rep.processed > 0 || prog > 0) {
+              applyLibrarySnapshot();
+              if (prog > 0) {
+                showToast(`Syncthing · ${prog} progresso(s) de leitura sincronizado(s)`);
+              }
+            }
           }
         })
         .catch(() => {
@@ -570,8 +586,20 @@ export function App() {
     const mins = Math.max(5, Math.min(120, settings.syncIntervalMinutes || 15));
     const timer = window.setInterval(() => runSyncthingSync(false), mins * 60_000);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState !== 'visible') return;
+      if (syncInFlightRef.current) return;
+      // Evita corrida: se o cooldown já venceu, roda sync completo (que inclui progresso);
+      // caso contrário, faz apenas o sync leve de progresso.
+      if (Date.now() - lastRunMs >= 8_000) {
         runSyncthingSync(false);
+      } else {
+        void invokeCommand<{ progress_updated: number }>('syncthing_sync_progress')
+          .then((r) => {
+            if (!cancelled && r.progress_updated > 0) {
+              applyLibrarySnapshot();
+            }
+          })
+          .catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -605,11 +633,16 @@ export function App() {
             applied_changes: number;
             conflict_count: number;
             pending_outbox: number;
+            progress_updated?: number;
           }>('gdrive_sync_now')
             .then((res) => {
               if (cancelled) return;
               setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
-              if (res.applied_changes > 0 || res.conflict_count > 0) {
+              if (
+                res.applied_changes > 0 ||
+                res.conflict_count > 0 ||
+                (res.progress_updated ?? 0) > 0
+              ) {
                 void invokeCommand<BackendLibrarySnapshot>('list_library')
                   .then((snap) => {
                     if (cancelled) return;
@@ -1844,11 +1877,86 @@ export function App() {
 
   const documentsRef = useRef(documents);
   documentsRef.current = documents;
+  const syncProviderRef = useRef(settings.syncProvider);
+  syncProviderRef.current = settings.syncProvider;
   const syncInFlightRef = useRef(false);
   const syncthingAutoSyncedRef = useRef(false);
   const progressTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingProgressRef = useRef<
+    Map<string, { fileId: string; percent: number; page: number; totalPages: number; cfi?: string }>
+  >(new Map());
+  const syncthingProgressTimerRef = useRef<number | null>(null);
+  const progressDirtyForSyncRef = useRef(false);
+
+  const scheduleSyncthingProgressPush = useCallback((immediate = false) => {
+    if (!isTauriRuntime() || (syncProviderRef.current ?? 'local') !== 'syncthing') return;
+    if (syncthingProgressTimerRef.current !== null) {
+      window.clearTimeout(syncthingProgressTimerRef.current);
+      syncthingProgressTimerRef.current = null;
+    }
+    const run = () => {
+      syncthingProgressTimerRef.current = null;
+      progressDirtyForSyncRef.current = false;
+      void invokeCommand<{ progress_updated: number }>('syncthing_sync_progress').catch(() => {});
+    };
+    if (immediate) {
+      run();
+    } else {
+      syncthingProgressTimerRef.current = window.setTimeout(run, 2_000);
+    }
+  }, []);
+
+  const flushPendingProgress = useCallback(() => {
+    if (!isTauriRuntime()) return;
+    const promises: Promise<boolean>[] = [];
+    for (const [id, timer] of progressTimersRef.current.entries()) {
+      window.clearTimeout(timer);
+      progressTimersRef.current.delete(id);
+    }
+    for (const [id, item] of pendingProgressRef.current.entries()) {
+      pendingProgressRef.current.delete(id);
+      promises.push(
+        invokeCommand<boolean>('update_reading_progress', {
+          fileId: item.fileId,
+          percent: item.percent,
+          page: item.page,
+          totalPages: item.totalPages,
+          cfi: item.cfi ?? null,
+        }).catch(() => false),
+      );
+    }
+    if (promises.length > 0) {
+      void Promise.all(promises).then((results) => {
+        if (results.some(Boolean) || progressDirtyForSyncRef.current) {
+          scheduleSyncthingProgressPush(true);
+        }
+      });
+    } else if (progressDirtyForSyncRef.current) {
+      scheduleSyncthingProgressPush(true);
+    }
+  }, [scheduleSyncthingProgressPush]);
+
+  // Garante envio imediato ao bloquear a tela ou trocar de app no Android com livro aberto.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingProgress();
+      }
+    };
+    const onPageHide = () => {
+      flushPendingProgress();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [flushPendingProgress]);
+
   const handleUpdateProgress = useCallback(
-    (id: string, percent: number, page: number, totalPages: number) => {
+    (id: string, percent: number, page: number, totalPages: number, cfi?: string) => {
       const target = documentsRef.current.find((d) => d.id === id);
       setDocuments((prev) =>
         prev.map((d) =>
@@ -1856,23 +1964,34 @@ export function App() {
         ),
       );
       if (isTauriRuntime() && target?.zone === 'public') {
+        const payload = { fileId: id, percent, page, totalPages, cfi };
+        pendingProgressRef.current.set(id, payload);
         const prevTimer = progressTimersRef.current.get(id);
         if (prevTimer !== undefined) {
           window.clearTimeout(prevTimer);
         }
         const timer = window.setTimeout(() => {
-          void invokeCommand('update_reading_progress', {
-            fileId: id,
-            percent,
-            page,
-            totalPages,
-          }).catch(() => {});
+          pendingProgressRef.current.delete(id);
           progressTimersRef.current.delete(id);
+          void invokeCommand<boolean>('update_reading_progress', {
+            fileId: payload.fileId,
+            percent: payload.percent,
+            page: payload.page,
+            totalPages: payload.totalPages,
+            cfi: payload.cfi ?? null,
+          })
+            .then((changed) => {
+              if (changed) {
+                progressDirtyForSyncRef.current = true;
+                scheduleSyncthingProgressPush(false);
+              }
+            })
+            .catch(() => {});
         }, 350);
         progressTimersRef.current.set(id, timer);
       }
     },
-    [],
+    [scheduleSyncthingProgressPush],
   );
 
   const handleUpdateContent = useCallback(
@@ -1987,12 +2106,14 @@ export function App() {
               skipped: number;
               covers: number;
               failed: number;
+              progress_updated?: number;
             } | null>('syncthing_import_bundle', { sourceDir: dir });
             if (rep) {
               setSyncState(rep.failed === 0 ? 'synced' : 'offline');
               refreshLibrary();
+              const prog = rep.progress_updated ? ` · ${rep.progress_updated} leitura(s)` : '';
               showToast(
-                `Syncthing · ${rep.processed} novo(s) · ${rep.skipped} já presente(s) · ${rep.covers} capa(s)`,
+                `Syncthing · ${rep.processed} novo(s) · ${rep.skipped} já presente(s) · ${rep.covers} capa(s)${prog}`,
               );
             } else {
               setSyncState('offline');
@@ -2003,11 +2124,16 @@ export function App() {
               skipped: number;
               covers: number;
               failed: number;
+              progress_updated?: number;
             } | null>('syncthing_export_bundle', { targetDir: dir });
             if (rep) {
               setSyncState(rep.failed === 0 ? 'synced' : 'offline');
+              if (rep.progress_updated && rep.progress_updated > 0) {
+                refreshLibrary();
+              }
+              const prog = rep.progress_updated ? ` · ${rep.progress_updated} leitura(s) recebida(s)` : '';
               showToast(
-                `Syncthing exportado · ${rep.processed} novo(s) · ${rep.skipped} em dia · ${rep.covers} capa(s)`,
+                `Syncthing sincronizado · ${rep.processed} novo(s) · ${rep.skipped} em dia · ${rep.covers} capa(s)${prog}`,
               );
             } else {
               setSyncState('offline');
@@ -2029,10 +2155,21 @@ export function App() {
       setSyncState('syncing');
       const cmd = provider === 'webdav' ? 'webdav_sync_now' : 's3_sync_now';
       const label = provider === 'webdav' ? 'WebDAV' : 'S3';
-      void invokeCommand<{ uploaded: number; skipped: number; failed: number }>(cmd)
+      void invokeCommand<{
+        uploaded: number;
+        skipped: number;
+        failed: number;
+        progress_updated?: number;
+      }>(cmd)
         .then((r) => {
           setSyncState(r.failed === 0 ? 'synced' : 'offline');
-          showToast(`${label} · ${r.uploaded} enviado(s) · ${r.skipped} ignorado(s) · ${r.failed} falha(s)`);
+          if (r.progress_updated && r.progress_updated > 0) {
+            refreshLibrary();
+          }
+          const prog = r.progress_updated ? ` · ${r.progress_updated} leitura(s)` : '';
+          showToast(
+            `${label} · ${r.uploaded} enviado(s) · ${r.skipped} ignorado(s) · ${r.failed} falha(s)${prog}`,
+          );
         })
         .catch((err) => {
           setSyncState('offline');
@@ -2052,24 +2189,30 @@ export function App() {
       applied_changes: number;
       conflict_count: number;
       pending_outbox: number;
+      progress_updated?: number;
       cursor_reset: boolean;
     }>('gdrive_sync_now')
       .then((res) => {
         setSyncState(res.pending_outbox === 0 ? 'synced' : 'offline');
-        if (res.applied_changes > 0 || res.conflict_count > 0) {
+        if (
+          res.applied_changes > 0 ||
+          res.conflict_count > 0 ||
+          (res.progress_updated ?? 0) > 0
+        ) {
           refreshLibrary();
         }
+        const prog = res.progress_updated ? ` · ${res.progress_updated} leitura(s)` : '';
         if (res.cursor_reset) {
           showToast(
             `Cursor do Drive expirou · ${res.uploaded_count} enviados · reconciliação necessária`,
           );
         } else if (res.conflict_count > 0) {
           showToast(
-            `Sync · ${res.uploaded_count} enviados · ${res.applied_changes} aplicados · ${res.conflict_count} conflito(s)`,
+            `Sync · ${res.uploaded_count} enviados · ${res.applied_changes} aplicados · ${res.conflict_count} conflito(s)${prog}`,
           );
         } else {
           showToast(
-            `Sync concluído · ${res.uploaded_count} enviados · ${res.applied_changes}/${res.pulled_changes} remotos aplicados · ${res.pending_outbox} pendentes`,
+            `Sync concluído · ${res.uploaded_count} enviados · ${res.applied_changes}/${res.pulled_changes} remotos aplicados · ${res.pending_outbox} pendentes${prog}`,
           );
         }
       })
@@ -2550,7 +2693,10 @@ export function App() {
           key={readerDoc.id}
           document={readerDoc}
           previewBuffer={previewBuffersRef.current.get(readerDoc.id) ?? null}
-          onClose={() => setReaderDocId(null)}
+          onClose={() => {
+            flushPendingProgress();
+            setReaderDocId(null);
+          }}
           onUpdateProgress={handleUpdateProgress}
           onUpdateContent={handleUpdateContent}
         />
