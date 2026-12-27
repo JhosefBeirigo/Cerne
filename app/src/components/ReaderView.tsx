@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Edit3,
   Eye,
+  Keyboard,
   Lock,
   ScrollText,
   Settings2,
@@ -152,6 +153,7 @@ export function ReaderView({
   const [prefsHydrated, setPrefsHydrated] = useState<boolean>(() => !isTauriRuntime());
   const [chromeVisible, setChromeVisible] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [fullContent, setFullContent] = useState(document.excerpt);
   const [draft, setDraft] = useState(document.excerpt);
@@ -412,6 +414,29 @@ export function ReaderView({
     return () => window.clearTimeout(timer);
   }, [draft, fullContent, isEditable, mode, document.id, onUpdateContent]);
 
+  // Ctrl+Scroll para zoom estilo SumatraPDF (PDF: largura/zoom, EPUB/Notas: tamanho da fonte).
+  useEffect(() => {
+    if (isEditable && mode === 'edit') return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 1 : -1;
+      if (document.format === 'PDF') {
+        setPrefs((p) => ({
+          ...p,
+          maxWidth: Math.min(1600, Math.max(400, p.maxWidth + delta * 80)),
+        }));
+      } else {
+        setPrefs((p) => ({
+          ...p,
+          fontSize: Math.min(40, Math.max(12, p.fontSize + delta * 2)),
+        }));
+      }
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [document.format, isEditable, mode]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (mode === 'edit') {
@@ -425,16 +450,177 @@ export function ReaderView({
         return;
       }
       if (e.key === 'Escape') {
-        if (settingsOpen) {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (settingsOpen) {
           setSettingsOpen(false);
         } else {
           onClose();
         }
-      } else if (e.key === 'ArrowRight' && !isEditable) {
-        if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
-        const el = e.target as HTMLElement | null;
-        const tag = el?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
+        return;
+      }
+
+      // Atalhos com Ctrl/Meta (padrão SumatraPDF / leitores PDF/EPUB).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === '1') {
+          // Ajustar página inteira (Fit Page)
+          e.preventDefault();
+          const fitWidth = Math.max(460, Math.min(820, Math.round((window.innerHeight - 130) * 0.72)));
+          setPrefs((p) => ({ ...p, maxWidth: fitWidth }));
+          return;
+        }
+        if (e.key === '2') {
+          // Ajustar largura (Fit Width)
+          e.preventDefault();
+          const wide = Math.max(640, Math.min(1600, window.innerWidth - 96));
+          setPrefs((p) => ({ ...p, maxWidth: wide }));
+          return;
+        }
+        if (e.key === '3') {
+          // Largura confortável de leitura
+          e.preventDefault();
+          setPrefs((p) => ({ ...p, maxWidth: 720 }));
+          return;
+        }
+        if (e.key === '0') {
+          // Reset de zoom
+          e.preventDefault();
+          setPrefs((p) => ({
+            ...p,
+            maxWidth: DEFAULT_PREFS.maxWidth,
+            fontSize: DEFAULT_PREFS.fontSize,
+          }));
+          return;
+        }
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          if (document.format === 'PDF') {
+            setPrefs((p) => ({ ...p, maxWidth: Math.min(1600, p.maxWidth + 80) }));
+          } else {
+            setPrefs((p) => ({ ...p, fontSize: Math.min(40, p.fontSize + 2) }));
+          }
+          return;
+        }
+        if (e.key === '-') {
+          e.preventDefault();
+          if (document.format === 'PDF') {
+            setPrefs((p) => ({ ...p, maxWidth: Math.max(400, p.maxWidth - 80) }));
+          } else {
+            setPrefs((p) => ({ ...p, fontSize: Math.max(12, p.fontSize - 2) }));
+          }
+          return;
+        }
+        if (e.key.toLowerCase() === 'g' && !isEditable) {
+          e.preventDefault();
+          const label = document.format === 'EPUB' ? 'capítulo' : 'página';
+          const raw = window.prompt(`Ir para ${label} (1–${totalPages}):`, String(currentPage));
+          const parsed = raw ? Number.parseInt(raw.trim(), 10) : NaN;
+          if (Number.isFinite(parsed)) {
+            const clamped = Math.max(1, Math.min(totalPages, parsed));
+            if (document.format === 'EPUB' && binaryData && epubRef.current) {
+              epubRef.current.goToChapter(clamped - 1);
+            } else {
+              setCurrentPage(clamped);
+              onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
+            }
+          }
+          return;
+        }
+        return;
+      }
+
+      if (e.defaultPrevented || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
+        return;
+      }
+      if (isEditable) return;
+
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        handleToggleChrome();
+        return;
+      }
+      if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        setPrefs((p) => ({ ...p, layoutMode: p.layoutMode === 'scroll' ? 'paged' : 'scroll' }));
+        return;
+      }
+      if (e.key === 'g' || e.key === 'G') {
+        e.preventDefault();
+        const label = document.format === 'EPUB' ? 'capítulo' : 'página';
+        const raw = window.prompt(`Ir para ${label} (1–${totalPages}):`, String(currentPage));
+        const parsed = raw ? Number.parseInt(raw.trim(), 10) : NaN;
+        if (Number.isFinite(parsed)) {
+          const clamped = Math.max(1, Math.min(totalPages, parsed));
+          if (document.format === 'EPUB' && binaryData && epubRef.current) {
+            epubRef.current.goToChapter(clamped - 1);
+          } else {
+            setCurrentPage(clamped);
+            onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
+          }
+        }
+        return;
+      }
+      if (e.key === 'Home') {
+        e.preventDefault();
+        if (document.format === 'EPUB' && binaryData && epubRef.current) {
+          epubRef.current.goToChapter(0);
+        } else {
+          setCurrentPage(1);
+          onUpdateProgress(document.id, Math.round((1 / totalPages) * 100), 1, totalPages);
+          scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+        return;
+      }
+      if (e.key === 'End') {
+        e.preventDefault();
+        if (document.format === 'EPUB' && binaryData && epubRef.current) {
+          epubRef.current.goToChapter(totalPages - 1);
+        } else {
+          setCurrentPage(totalPages);
+          onUpdateProgress(document.id, 100, totalPages, totalPages);
+        }
+        return;
+      }
+      if (e.key === ' ') {
+        e.preventDefault();
+        const dir = e.shiftKey ? -1 : 1;
+        if (prefs.layoutMode === 'scroll' && scrollContainerRef.current) {
+          scrollContainerRef.current.scrollBy({
+            top: dir * Math.round(window.innerHeight * 0.8),
+            behavior: 'smooth',
+          });
+        } else if (document.format === 'EPUB' && binaryData && epubRef.current) {
+          if (dir > 0) epubRef.current.next();
+          else epubRef.current.prev();
+        } else {
+          const clamped = Math.max(1, Math.min(totalPages, currentPage + dir));
+          setCurrentPage(clamped);
+          onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
+        }
+        return;
+      }
+      if (e.key === 'j' || e.key === 'k') {
+        const dir = e.key === 'j' ? 1 : -1;
+        if (prefs.layoutMode === 'scroll' && scrollContainerRef.current) {
+          scrollContainerRef.current.scrollBy({ top: dir * 180, behavior: 'smooth' });
+        } else if (document.format === 'EPUB' && binaryData && epubRef.current) {
+          if (dir > 0) epubRef.current.next();
+          else epubRef.current.prev();
+        } else {
+          const clamped = Math.max(1, Math.min(totalPages, currentPage + dir));
+          setCurrentPage(clamped);
+          onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
+        }
+        return;
+      }
+      if (e.key === 'ArrowRight') {
         if (window.getSelection()?.toString()) return;
         if (document.format === 'EPUB' && binaryData && epubRef.current) {
           epubRef.current.next();
@@ -443,11 +629,7 @@ export function ReaderView({
         const clamped = Math.max(1, Math.min(totalPages, currentPage + 1));
         setCurrentPage(clamped);
         onUpdateProgress(document.id, Math.round((clamped / totalPages) * 100), clamped, totalPages);
-      } else if (e.key === 'ArrowLeft' && !isEditable) {
-        if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
-        const el = e.target as HTMLElement | null;
-        const tag = el?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || el?.isContentEditable) return;
+      } else if (e.key === 'ArrowLeft') {
         if (window.getSelection()?.toString()) return;
         if (document.format === 'EPUB' && binaryData && epubRef.current) {
           epubRef.current.prev();
@@ -468,9 +650,12 @@ export function ReaderView({
     document.format,
     document.id,
     settingsOpen,
+    shortcutsOpen,
     isEditable,
     currentPage,
     totalPages,
+    prefs.layoutMode,
+    handleToggleChrome,
     onClose,
     onUpdateContent,
     onUpdateProgress,
@@ -629,6 +814,15 @@ export function ReaderView({
             </button>
           </div>
           <button
+            onClick={() => setShortcutsOpen((o) => !o)}
+            className="rounded-lg border p-1.5 transition hover:opacity-80"
+            style={{ borderColor: t.border }}
+            title="Atalhos de teclado (?)"
+            aria-label="Atalhos de teclado"
+          >
+            <Keyboard className="h-4 w-4" />
+          </button>
+          <button
             onClick={() => setSettingsOpen((o) => !o)}
             className="rounded-lg border p-1.5 transition hover:opacity-80"
             style={{ borderColor: t.border }}
@@ -639,6 +833,52 @@ export function ReaderView({
           </button>
         </div>
       </header>
+
+      {/* Guia rápido de atalhos (estilo SumatraPDF / KOReader) */}
+      {shortcutsOpen && chromeVisible && (
+        <div
+          className="cerne-pop fixed right-14 top-16 z-50 w-72 rounded-2xl border p-4 text-xs shadow-2xl"
+          style={{ backgroundColor: t.panel, borderColor: t.border, color: t.text }}
+        >
+          <div className="mb-2.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
+              Atalhos de leitura
+            </span>
+            <button
+              onClick={() => setShortcutsOpen(false)}
+              className="text-[11px] opacity-65 hover:opacity-100"
+            >
+              Esc
+            </button>
+          </div>
+          <div className="space-y-1.5 text-[11px]">
+            {[
+              ['Ctrl + Scroll', 'Aumentar / diminuir zoom'],
+              ['Ctrl + + / - / 0', 'Zoom + / - / padrão'],
+              ['Ctrl + 1', 'Ajustar página inteira'],
+              ['Ctrl + 2', 'Ajustar à largura da tela'],
+              ['Ctrl + 3', 'Largura de leitura (720px)'],
+              ['← / → ou Espaço', 'Página / capítulo / rolar'],
+              ['j / k', 'Rolar suavemente'],
+              ['Home / End', 'Início / fim do documento'],
+              ['g / Ctrl + G', 'Ir para página / capítulo'],
+              ['r', 'Alternar Rolagem / Páginas'],
+              ['f', 'Modo foco (ocultar barras)'],
+              ['?', 'Mostrar / ocultar este guia'],
+            ].map(([keys, desc]) => (
+              <div key={keys} className="flex items-center justify-between gap-2">
+                <span className="opacity-80">{desc}</span>
+                <kbd
+                  className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                  style={{ borderColor: t.border }}
+                >
+                  {keys}
+                </kbd>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Painel de customização independente */}
       {settingsOpen && chromeVisible && (
