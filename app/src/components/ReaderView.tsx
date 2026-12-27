@@ -788,6 +788,11 @@ export function ReaderView({
                 ref={epubRef}
                 data={binaryData}
                 initialCfi={initialCfi}
+                initialChapterIndex={
+                  document.currentPage && document.currentPage > 0
+                    ? document.currentPage - 1
+                    : undefined
+                }
                 layoutMode={prefs.layoutMode}
                 bgColor={t.bg}
                 textColor={t.text}

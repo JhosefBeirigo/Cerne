@@ -1965,6 +1965,7 @@ export function App() {
 
       {readerDoc && (
         <ReaderView
+          key={readerDoc.id}
           document={readerDoc}
           previewBuffer={previewBuffersRef.current.get(readerDoc.id) ?? null}
           onClose={() => setReaderDocId(null)}

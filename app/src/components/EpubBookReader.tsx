@@ -12,6 +12,7 @@ export interface EpubBookHandle {
 export interface EpubBookReaderProps {
   data: ArrayBuffer;
   initialCfi?: string | null;
+  initialChapterIndex?: number;
   layoutMode?: 'paged' | 'scroll';
   bgColor: string;
   textColor: string;
@@ -214,6 +215,26 @@ function isSafeDataImageUri(src: string): boolean {
   );
 }
 
+function scrollToAnchorInScope(scope: ParentNode, rawId: string): boolean {
+  if (!rawId) return false;
+  let anchorId = rawId;
+  try {
+    anchorId = decodeURIComponent(rawId);
+  } catch {
+    // mantém rawId
+  }
+  const escaped =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(anchorId)
+      : anchorId.replace(/"/g, '\\"');
+  const el = scope.querySelector<HTMLElement>(
+    `[id="${escaped}"], [name="${escaped}"], [id="user-content-${escaped}"], [name="user-content-${escaped}"]`,
+  );
+  if (!el) return false;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  return true;
+}
+
 /**
  * Leitor EPUB leve e seguro (`JSZip` + `DOMParser` XML + `DOMPurify`):
  * - Suporta modo **Rolagem contínua** (`scroll`) e modo **Páginas / Capítulos** (`paged`).
@@ -224,6 +245,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   {
     data,
     initialCfi,
+    initialChapterIndex,
     layoutMode = 'scroll',
     bgColor,
     textColor,
@@ -240,6 +262,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const zipRef = useRef<ZipIndex | null>(null);
   const initialCfiRef = useRef(initialCfi);
   initialCfiRef.current = initialCfi;
+  const initialChapterIndexRef = useRef(initialChapterIndex);
+  initialChapterIndexRef.current = initialChapterIndex;
+  const pendingAnchorRef = useRef<string | null>(null);
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
   const onScrollTopRef = useRef(onScrollTop);
@@ -516,6 +541,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
                   const navDoc = parseChapterDocument(navXml);
                   const tocNav = Array.from(navDoc.querySelectorAll('nav')).find((n) => {
                     const t =
+                      n.getAttributeNS('http://www.idpf.org/2007/ops', 'type') ??
                       n.getAttribute('epub:type') ??
                       n.getAttribute('role') ??
                       '';
@@ -601,7 +627,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           return;
         }
 
-        const startIdx = Math.min(chapList.length - 1, parseInitialChapter(initialCfiRef.current));
+        const fallbackIdx =
+          typeof initialChapterIndexRef.current === 'number' &&
+          Number.isFinite(initialChapterIndexRef.current)
+            ? Math.max(0, Math.floor(initialChapterIndexRef.current))
+            : 0;
+        const parsedFromCfi = initialCfiRef.current
+          ? parseInitialChapter(initialCfiRef.current)
+          : fallbackIdx;
+        const startIdx = Math.min(chapList.length - 1, parsedFromCfi);
         const firstLoaded = await parseChapter(chapList[startIdx]);
         if (cancelled || renderTokenRef.current !== myToken) return;
 
@@ -609,7 +643,14 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         setChapterIndex(startIdx);
         activeChapterRef.current = startIdx;
         setRenderedChapters([firstLoaded]);
-        reportProgress(startIdx, chapList.length);
+        // Atualiza UI com o total de capítulos sem disparar escrita redundante se já estava salvo.
+        if (!initialCfiRef.current) {
+          onProgressRef.current(
+            Math.round(((startIdx + 1) / Math.max(1, chapList.length)) * 100),
+            startIdx + 1,
+            Math.max(1, chapList.length),
+          );
+        }
         setLoading(false);
       } catch (err) {
         console.warn('[cerne] erro ao abrir EPUB:', err);
@@ -752,6 +793,42 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     }
   }, [layoutMode, renderedChapters, chapterIndex]);
 
+  // Carrega o capítulo anterior no modo scroll quando o usuário pulou direto para um capítulo > 0.
+  const prependPrevChapter = useCallback(() => {
+    if (
+      layoutMode !== 'scroll' ||
+      loading ||
+      loadingChapter ||
+      loadingNextRef.current ||
+      chapters.length === 0
+    ) {
+      return;
+    }
+    const firstIdx = renderedChaptersRef.current[0]?.chapter.index ?? chapterIndex;
+    const prevIdx = firstIdx - 1;
+    if (prevIdx < 0) return;
+
+    loadingNextRef.current = true;
+    const myToken = renderTokenRef.current;
+    void parseChapter(chapters[prevIdx])
+      .then((loaded) => {
+        if (renderTokenRef.current !== myToken) return;
+        setRenderedChapters((prev) =>
+          prev.some((p) => p.chapter.index === prevIdx) ? prev : [loaded, ...prev],
+        );
+      })
+      .catch(() => {
+        if (renderTokenRef.current === myToken) {
+          setChapterError(`Não foi possível carregar o capítulo ${prevIdx + 1}.`);
+        }
+      })
+      .finally(() => {
+        if (renderTokenRef.current === myToken) {
+          loadingNextRef.current = false;
+        }
+      });
+  }, [layoutMode, loading, loadingChapter, chapters, chapterIndex, parseChapter]);
+
   // Rastreia qual capítulo está realmente visível no modo rolagem e atualiza título/progresso/CFI.
   useEffect(() => {
     if (layoutMode !== 'scroll' || loading || loadingChapter || chapters.length === 0) return;
@@ -762,17 +839,18 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
     const observer = new IntersectionObserver(
       (entries) => {
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const raw = entry.target.getAttribute('data-chap-idx');
-          if (raw === null) continue;
-          const idx = Number.parseInt(raw, 10);
-          if (Number.isFinite(idx) && idx !== activeChapterRef.current) {
-            activeChapterRef.current = idx;
-            setChapterIndex(idx);
-            reportProgress(idx, chapters.length);
-            break;
-          }
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        const topEntry = visible[0];
+        if (!topEntry) return;
+        const raw = topEntry.target.getAttribute('data-chap-idx');
+        if (raw === null) return;
+        const idx = Number.parseInt(raw, 10);
+        if (Number.isFinite(idx) && idx !== activeChapterRef.current) {
+          activeChapterRef.current = idx;
+          setChapterIndex(idx);
+          reportProgress(idx, chapters.length);
         }
       },
       // Faixa superior do viewport: funciona mesmo em capítulos muito maiores que a tela.
@@ -824,30 +902,18 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         e.preventDefault();
         if (!href) return;
         if (href.startsWith('#')) {
-          const rawId = href.slice(1);
-          let anchorId = rawId;
-          try {
-            anchorId = decodeURIComponent(rawId);
-          } catch {
-            // mantém rawId
-          }
-          if (anchorId) {
-            const scope = e.currentTarget;
-            const escaped =
-              typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-                ? CSS.escape(anchorId)
-                : anchorId.replace(/"/g, '\\"');
-            const targetEl = scope.querySelector<HTMLElement>(
-              `[id="${escaped}"], [name="${escaped}"], [id="user-content-${escaped}"]`,
-            );
-            targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }
+          scrollToAnchorInScope(e.currentTarget, href.slice(1));
           return;
         }
         if (/^(https?|mailto|tel|javascript|vbscript|file):/i.test(href)) return;
+        const hashPos = href.indexOf('#');
+        const fragment = hashPos >= 0 ? href.slice(hashPos + 1) : '';
         const resolved = resolveRelativePath(sourcePath, href).toLowerCase();
         const found = chapters.find((c) => c.path.toLowerCase() === resolved);
-        if (found) goToChapter(found.index);
+        if (found) {
+          pendingAnchorRef.current = fragment || null;
+          goToChapter(found.index);
+        }
         return;
       }
       // Não alterna modo foco se o usuário estava selecionando texto.
@@ -869,6 +935,18 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     return <div className="py-20 text-center text-xs opacity-65">Abrindo EPUB...</div>;
   }
 
+  // Aplica rolagem para #âncora pendente após transição cross-chapter.
+  useEffect(() => {
+    if (loadingChapter || !pendingAnchorRef.current || !rootRef.current) return;
+    const anchor = pendingAnchorRef.current;
+    pendingAnchorRef.current = null;
+    window.requestAnimationFrame(() => {
+      if (rootRef.current) scrollToAnchorInScope(rootRef.current, anchor);
+    });
+  }, [loadingChapter, renderedChapters]);
+
+  const firstLoadedIndex = renderedChapters[0]?.chapter.index ?? chapterIndex;
+  const hasPrev = firstLoadedIndex > 0;
   const lastLoadedIndex =
     renderedChapters[renderedChapters.length - 1]?.chapter.index ?? chapterIndex;
   const hasMore = lastLoadedIndex < chapters.length - 1;
@@ -930,6 +1008,21 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         </div>
       )}
 
+      {layoutMode === 'scroll' && !loadingChapter && hasPrev && (
+        <div className="mb-6 text-center text-xs">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              prependPrevChapter();
+            }}
+            className="rounded-lg border border-current/20 px-4 py-1.5 opacity-75 transition hover:bg-current/10 hover:opacity-100"
+          >
+            Carregar capítulo anterior ({firstLoadedIndex}/{chapters.length})
+          </button>
+        </div>
+      )}
+
       {loadingChapter ? (
         <div className="py-16 text-center text-xs opacity-60">Carregando capítulo...</div>
       ) : (
@@ -949,7 +1042,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               )}
               <article
                 onClick={(e) => handleArticleClick(e, item.chapter.path)}
-                className="cerne-epub-body select-text space-y-4 break-words [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-current/30 [&_blockquote]:pl-4 [&_blockquote]:italic [&_h1]:mb-4 [&_h1]:text-2xl [&_h1]:font-bold [&_h2]:mb-3 [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_img]:mx-auto [&_img]:my-4 [&_img]:max-h-[70vh] [&_img]:max-w-full [&_img]:rounded [&_p]:mb-3 [&_p]:text-justify"
+                className="cerne-epub-body select-text break-words"
                 style={{
                   color: textColor,
                   fontFamily,
