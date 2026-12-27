@@ -845,16 +845,13 @@ export function ReaderView({
     onUpdateProgress(document.id, pct, clamped, totalPages);
   };
 
-  // Registra o leitor como ativo para Volume +/- e ativa tela cheia imersiva no Android.
+  // Registra o leitor como ativo para Volume +/- e tela cheia imersiva no Android.
   useEffect(() => {
     const win = window as unknown as {
       __cerneReaderActive?: boolean;
-      CerneAndroid?: { setImmersive?: (enabled: boolean) => void };
+      __cernePageFlip?: (dir: 'up' | 'down') => void;
     };
-    win.__cerneReaderActive = true;
-    win.CerneAndroid?.setImmersive?.(true);
-    const onVolumeKey = (ev: Event) => {
-      const dir = (ev as CustomEvent<'up' | 'down'>).detail;
+    const flipPage = (dir: 'up' | 'down') => {
       if (dir === 'up') {
         if (document.format === 'EPUB' && epubRef.current) {
           epubRef.current.prev();
@@ -877,10 +874,15 @@ export function ReaderView({
         }
       }
     };
+    win.__cerneReaderActive = true;
+    win.__cernePageFlip = flipPage;
+    const onVolumeKey = (ev: Event) => {
+      flipPage((ev as CustomEvent<'up' | 'down'>).detail);
+    };
     window.addEventListener('cerne-volume-key', onVolumeKey);
     return () => {
       win.__cerneReaderActive = false;
-      win.CerneAndroid?.setImmersive?.(false);
+      delete win.__cernePageFlip;
       window.removeEventListener('cerne-volume-key', onVolumeKey);
     };
   }, [document.format, document.id, totalPages, onUpdateProgress]);
