@@ -1178,7 +1178,7 @@ export function SettingsModal({
                     <div>
                       <div className="font-medium text-ink-primary">Google Drive (BYOC)</div>
                       <div className="mt-0.5 text-[11px] text-ink-muted">
-                        Escopo mínimo <code>drive.file</code> · sem servidor central.
+                        Sincroniza direto com a sua conta do Google Drive.
                       </div>
                     </div>
                     <button
@@ -1210,9 +1210,38 @@ export function SettingsModal({
                         <span
                           className={`font-medium ${driveStatus?.connected ? 'text-accent' : 'text-ink-muted'}`}
                         >
-                          {driveStatus?.connected ? 'Conectado' : 'Desconectado'}
+                          {driveStatus?.connected ? 'Conectado ao Google Drive' : 'Desconectado'}
                         </span>
                       </div>
+                      {driveStatus?.connected && driveStatus.client_id && (
+                        <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                          <span className="shrink-0">Credencial (Client ID)</span>
+                          <span
+                            className="truncate font-mono text-[10px] text-ink-primary"
+                            title={driveStatus.client_id}
+                          >
+                            {driveStatus.client_id}
+                          </span>
+                        </div>
+                      )}
+                      {driveStatus?.connected && (
+                        <div className="flex items-center justify-between gap-2 text-ink-secondary">
+                          <span className="shrink-0">Pasta no Drive</span>
+                          {driveStatus.root_folder_id ? (
+                            <a
+                              href={`https://drive.google.com/drive/folders/${encodeURIComponent(driveStatus.root_folder_id)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="truncate font-medium text-accent hover:underline"
+                              title={`ID: ${driveStatus.root_folder_id}`}
+                            >
+                              Meu Drive / Cerne ↗
+                            </a>
+                          ) : (
+                            <span className="text-ink-muted">Meu Drive / Cerne (pendente)</span>
+                          )}
+                        </div>
+                      )}
 
                       {driveStatus?.keyring_available === false ? (
                         <div className="rounded-lg bg-surface-panel px-2.5 py-2 text-[10px] leading-relaxed text-ink-muted">
@@ -1303,28 +1332,34 @@ export function SettingsModal({
                           )}
                         </div>
                       ) : (
-                        <div className="flex flex-wrap gap-2 pt-1">
-                          <button
-                            disabled={driveBusy}
-                            onClick={() => void handleSyncNow()}
-                            className="flex-1 rounded-lg bg-accent px-2.5 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
-                          >
-                            {driveBusy ? 'Sincronizando...' : 'Sincronizar agora'}
-                          </button>
-                          <button
-                            disabled={driveBusy}
-                            onClick={() => void handleEnsureLayout()}
-                            className="rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 font-medium text-ink-primary hover:bg-surface-hover disabled:opacity-50"
-                          >
-                            Pastas
-                          </button>
-                          <button
-                            disabled={driveBusy}
-                            onClick={() => void handleDriveDisconnect()}
-                            className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 font-medium text-warn hover:opacity-90 disabled:opacity-50"
-                          >
-                            Desconectar
-                          </button>
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              disabled={driveBusy}
+                              onClick={() => void handleSyncNow()}
+                              className="flex-1 rounded-lg bg-accent px-2.5 py-1.5 font-medium text-accent-ink hover:opacity-90 disabled:opacity-50"
+                            >
+                              {driveBusy ? 'Sincronizando...' : 'Sincronizar agora'}
+                            </button>
+                            <button
+                              disabled={driveBusy}
+                              onClick={() => void handleEnsureLayout()}
+                              className="rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 font-medium text-ink-primary hover:bg-surface-hover disabled:opacity-50"
+                            >
+                              Pastas
+                            </button>
+                            <button
+                              disabled={driveBusy}
+                              onClick={() => void handleDriveDisconnect()}
+                              className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 font-medium text-warn hover:opacity-90 disabled:opacity-50"
+                            >
+                              Desconectar
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-ink-muted">
+                            Para trocar a conta ou importar outro arquivo <code>.json</code>, clique
+                            em <strong>Desconectar</strong>.
+                          </p>
                         </div>
                       )}
 
