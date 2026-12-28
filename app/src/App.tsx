@@ -2950,8 +2950,8 @@ export function App() {
         }}
       />
 
-      {syncProgress && !settingsOpen && (
-        <div className="fixed bottom-4 left-3 right-3 z-40 sm:left-auto sm:right-6 sm:w-80">
+      {syncProgress && !settingsOpen && !readerDoc && (
+        <div className="pointer-events-none fixed bottom-2.5 right-3 z-30 max-w-[220px]">
           <SyncProgressCard progress={syncProgress} compact />
         </div>
       )}

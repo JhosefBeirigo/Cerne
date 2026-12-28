@@ -48,12 +48,44 @@ export function SyncProgressCard({
         ? 100
         : 0;
 
+  if (compact) {
+    return (
+      <div className="pointer-events-none rounded-full border border-surface-border/80 bg-surface-panel/90 px-2.5 py-1 text-[10px] shadow-md backdrop-blur-sm">
+        <div className="flex items-center gap-1.5">
+          {progress.phase === 'error' ? (
+            <XCircle className="h-3 w-3 shrink-0 text-warn" />
+          ) : progress.done ? (
+            <CheckCircle2 className="h-3 w-3 shrink-0 text-accent" />
+          ) : progress.phase === 'uploading' ? (
+            <CloudUpload className="h-3 w-3 shrink-0 text-accent" />
+          ) : (
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />
+          )}
+          <span className="max-w-[140px] truncate font-medium text-ink-primary">
+            {progress.provider}
+          </span>
+          {total > 0 && (
+            <span className="shrink-0 tabular-nums text-ink-secondary">
+              {doneCount}/{total}
+            </span>
+          )}
+        </div>
+        {total > 0 && !progress.done && (
+          <div className="mt-1 h-0.5 w-full overflow-hidden rounded-full bg-surface-bg">
+            <div
+              className={`h-full rounded-full transition-all duration-150 ${
+                progress.failed > 0 || progress.phase === 'error' ? 'bg-warn' : 'bg-accent'
+              }`}
+              style={{ width: `${pct}%` }}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div
-      className={`rounded-lg border border-surface-border bg-surface-panel/70 ${
-        compact ? 'p-3 shadow-2xl' : 'p-2.5'
-      } text-[11px]`}
-    >
+    <div className="rounded-lg border border-surface-border bg-surface-panel/70 p-2.5 text-[11px]">
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5 font-medium text-ink-primary">
           {progress.phase === 'error' ? (

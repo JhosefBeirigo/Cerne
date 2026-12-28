@@ -12,6 +12,7 @@ import type {
   FoliateTocItem,
   FoliateViewElement,
 } from 'foliate-js/view.js';
+import { buildReaderFontFacesCss } from '../lib/readerFonts';
 
 export interface EpubBookHandle {
   prev: () => void;
@@ -66,8 +67,18 @@ function buildStyles(opts: {
   fontSize: number;
   lineHeight: number;
 }): string {
+  const origin =
+    typeof window !== 'undefined' && window.location
+      ? window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : window.location.protocol && window.location.host
+          ? `${window.location.protocol}//${window.location.host}`
+          : ''
+      : '';
+  const fontFaces = buildReaderFontFacesCss(origin);
   return `
     @namespace epub "http://www.idpf.org/2007/ops";
+    ${fontFaces}
     html {
       color-scheme: light dark;
       background: ${opts.bgColor} !important;
@@ -81,6 +92,12 @@ function buildStyles(opts: {
       line-height: ${opts.lineHeight} !important;
       overflow-wrap: break-word;
       -webkit-text-size-adjust: 100%;
+    }
+    body, p, div, span, li, blockquote, dd, dt, td, th, figcaption, h1, h2, h3, h4, h5, h6 {
+      font-family: ${opts.fontFamily} !important;
+    }
+    p, li, blockquote {
+      line-height: ${opts.lineHeight} !important;
     }
     p {
       text-align: justify;
@@ -96,8 +113,12 @@ function buildStyles(opts: {
       max-width: 100% !important;
       height: auto !important;
     }
-    pre, code {
+    pre, code, kbd, samp {
+      font-family: "Cerne JetBrains Mono", ui-monospace, monospace !important;
       white-space: pre-wrap;
+    }
+    pre *, code * {
+      font-family: inherit !important;
     }
   `;
 }
@@ -389,6 +410,9 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           );
 
           // Zonas de toque Moon+ Reader: esquerda 35% (voltar), centro 30% (menu), direita 35% (avançar).
+          // No modo paginado do foliate-js, o <iframe> tem largura total de todas as páginas do capítulo
+          // (ex.: 6000px) e rola horizontalmente; por isso usamos a posição real na tela via
+          // `frameElement.getBoundingClientRect().left + ce.clientX` relativa ao container visível.
           doc.addEventListener('click', (ce) => {
             if (swiped) {
               swiped = false;
@@ -403,8 +427,18 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               onToggleChromeRef.current();
               return;
             }
-            const width = doc.defaultView?.innerWidth || window.innerWidth || 1;
-            const relX = ce.clientX / width;
+            const frameRect = doc.defaultView?.frameElement?.getBoundingClientRect?.();
+            const hostRect = hostRef.current?.getBoundingClientRect?.();
+            let relX = 0.5;
+            if (frameRect && hostRect && hostRect.width > 0) {
+              const screenX = frameRect.left + ce.clientX;
+              relX = (screenX - hostRect.left) / hostRect.width;
+            } else if (hostRect && hostRect.width > 0) {
+              relX = (ce.clientX % hostRect.width) / hostRect.width;
+            } else {
+              const w = window.innerWidth || 1;
+              relX = (ce.clientX % w) / w;
+            }
             if (relX < 0.35) {
               void view?.prev?.();
             } else if (relX > 0.65) {
@@ -476,18 +510,38 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
         const savedCfi = initialCfiRef.current;
         const canUseCfi = Boolean(savedCfi && savedCfi.startsWith('epubcfi('));
-        if (canUseCfi && savedCfi) {
-          await view.init({ lastLocation: savedCfi });
-        } else if (
-          typeof initialChapterIndexRef.current === 'number' &&
-          initialChapterIndexRef.current > 0
-        ) {
-          await view.init({ showTextStart: false });
-          const total = view.book?.sections?.length ?? 0;
-          const target = Math.max(0, Math.min(Math.max(0, total - 1), initialChapterIndexRef.current));
-          if (target > 0) await view.goTo(target);
-        } else {
-          await view.init({ showTextStart: true });
+        const initPromise = (async () => {
+          if (canUseCfi && savedCfi) {
+            await view.init({ lastLocation: savedCfi });
+          } else if (
+            typeof initialChapterIndexRef.current === 'number' &&
+            initialChapterIndexRef.current > 0
+          ) {
+            await view.init({ showTextStart: false });
+            const total = view.book?.sections?.length ?? 0;
+            const target = Math.max(
+              0,
+              Math.min(Math.max(0, total - 1), initialChapterIndexRef.current),
+            );
+            if (target > 0) await view.goTo(target);
+          } else {
+            await view.init({ showTextStart: true });
+          }
+        })();
+
+        let timeoutId: number | null = null;
+        try {
+          await Promise.race([
+            initPromise,
+            new Promise<never>((_, reject) => {
+              timeoutId = window.setTimeout(
+                () => reject(new Error('tempo esgotado ao renderizar capítulo EPUB')),
+                15_000,
+              );
+            }),
+          ]);
+        } finally {
+          if (timeoutId !== null) window.clearTimeout(timeoutId);
         }
 
         if (!cancelled) setLoading(false);
@@ -569,7 +623,26 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             Abrindo livro…
           </div>
         )}
-        <div ref={hostRef} className="h-full w-full" />
+        <div
+          ref={hostRef}
+          className="h-full w-full"
+          onClick={(e) => {
+            // Fallback para toques nas margens externas (fora do iframe interno do capítulo).
+            if (e.target !== hostRef.current && !(e.target as HTMLElement | null)?.matches?.('foliate-view')) {
+              return;
+            }
+            if (layoutModeRef.current !== 'paged') {
+              onToggleChromeRef.current();
+              return;
+            }
+            const rect = hostRef.current?.getBoundingClientRect();
+            if (!rect || rect.width <= 0) return;
+            const relX = (e.clientX - rect.left) / rect.width;
+            if (relX < 0.35) handlePrev();
+            else if (relX > 0.65) handleNext();
+            else onToggleChromeRef.current();
+          }}
+        />
       </div>
 
       {/* Linha de status minimalista estilo Moon+ Reader / Cool Reader */}

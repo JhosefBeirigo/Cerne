@@ -422,19 +422,26 @@ export function ReaderView({
       setBinaryError(null);
       const cmd = document.zone === 'vault' ? 'vault_read_file' : 'read_document_bytes';
       const args = document.zone === 'vault' ? { entryId: document.id } : { fileId: document.id };
-      void invokeCommand<ArrayBuffer>(cmd, args)
-        .then((buf) => {
+      void invokeCommand<ArrayBuffer | Uint8Array>(cmd, args)
+        .then((raw) => {
           if (cancelled) return;
-          if (buf instanceof ArrayBuffer && buf.byteLength > 0) {
+          const buf: ArrayBuffer | null =
+            raw instanceof ArrayBuffer
+              ? raw
+              : ArrayBuffer.isView(raw)
+                ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice().buffer
+                : null;
+          if (buf && buf.byteLength > 0) {
             setBinaryData(buf);
           } else {
             setBinaryError('Arquivo vazio ou ilegível.');
           }
           setBinaryLoading(false);
         })
-        .catch(() => {
+        .catch((err) => {
           if (!cancelled) {
-            setBinaryError('Não foi possível abrir o arquivo local.');
+            const detail = typeof err === 'string' && err.trim() ? ` (${err.trim()})` : '';
+            setBinaryError(`Não foi possível abrir o arquivo local${detail}.`);
             setBinaryLoading(false);
           }
         });
