@@ -318,9 +318,9 @@ export function FolderManagerView({
         </div>
       </div>
 
-      {/* Área principal dividida: árvore à esquerda, arquivos e ações em lote à direita */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex w-72 shrink-0 flex-col border-r border-surface-border bg-surface-panel p-3">
+      {/* Área principal dividida: no celular empilha verticalmente para boa leitura */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+        <div className="flex max-h-[36vh] w-full shrink-0 flex-col border-b border-surface-border bg-surface-panel p-3 md:max-h-none md:w-72 md:border-b-0 md:border-r">
           <button
             onClick={() => setSelectedFolderId('ALL')}
             className={`mb-2 flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
@@ -338,7 +338,7 @@ export function FolderManagerView({
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
           {/* Barra de filtro e movimentação em lote */}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-[200px] max-w-xs flex-1 items-center gap-2 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-surface-border bg-surface-card px-2.5 py-2 md:max-w-xs md:py-1.5">
               <Search className="h-3.5 w-3.5 text-ink-muted" />
               <input
                 value={filterText}
@@ -349,7 +349,7 @@ export function FolderManagerView({
             </div>
 
             {selectedDocIds.size > 0 && (
-              <div className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent-soft/40 px-2.5 py-1 text-xs">
+              <div className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-accent/40 bg-accent-soft/40 px-2.5 py-1.5 text-xs md:w-auto md:py-1">
                 <span className="font-medium text-accent">
                   {selectedDocIds.size} selecionado(s)
                 </span>

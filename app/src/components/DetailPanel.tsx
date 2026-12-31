@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   BookOpen,
+  ExternalLink,
   Globe,
   ImagePlus,
   Lock,
@@ -469,6 +470,30 @@ export function DetailPanel({
               <BookOpen className="h-4 w-4" />
               Abrir documento
             </button>
+            {isTauriRuntime() && document.zone === 'public' && (
+              <button
+                onClick={() => {
+                  setMetaMsg(null);
+                  void invokeCommand<string>('open_in_external_viewer', {
+                    fileId: document.id,
+                    page: document.currentPage ?? null,
+                    percent: document.readingPercent ?? null,
+                  })
+                    .then((msg) => setMetaMsg(msg))
+                    .catch((err) =>
+                      setMetaMsg(
+                        typeof err === 'string'
+                          ? err
+                          : 'Falha ao abrir em visualizador externo.',
+                      ),
+                    );
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Abrir em visualizador externo
+              </button>
+            )}
             <div className="flex gap-2">
               <button
                 onClick={() => onToggleFavorite(document.id)}

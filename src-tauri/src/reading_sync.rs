@@ -239,11 +239,16 @@ pub fn merge_remote_reading_states(
         .map_err(|_| "falha ao listar arquivos locais".to_string())?;
     let active_ids: HashSet<String> = active_files.iter().map(|f| f.id.clone()).collect();
     let mut sha_to_id: HashMap<String, String> = HashMap::new();
+    let mut name_to_id: HashMap<String, String> = HashMap::new();
     for f in &active_files {
         if let Some(sha) = f.local_sha256.as_deref().filter(|s| !s.trim().is_empty()) {
             sha_to_id
                 .entry(sha.to_ascii_lowercase())
                 .or_insert_with(|| f.id.clone());
+        }
+        let norm_name = f.filename.trim().to_ascii_lowercase();
+        if !norm_name.is_empty() {
+            name_to_id.entry(norm_name).or_insert_with(|| f.id.clone());
         }
     }
 
@@ -267,6 +272,12 @@ pub fn merge_remote_reading_states(
                     .sha256
                     .as_deref()
                     .and_then(|sha| sha_to_id.get(&sha.to_ascii_lowercase()).cloned())
+                    .or_else(|| {
+                        entry
+                            .filename
+                            .as_deref()
+                            .and_then(|n| name_to_id.get(&n.trim().to_ascii_lowercase()).cloned())
+                    })
             };
             let Some(local_id) = local_id else {
                 continue;

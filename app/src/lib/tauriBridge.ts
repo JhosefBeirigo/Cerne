@@ -10,6 +10,10 @@ export type CerneCommand =
   | 'delete_folder'
   | 'create_note'
   | 'import_file'
+  | 'import_file_init'
+  | 'import_file_chunk'
+  | 'import_file_abort'
+  | 'import_file_commit'
   | 'import_folder_dialog'
   | 'read_note_content'
   | 'read_document_bytes'
@@ -37,6 +41,7 @@ export type CerneCommand =
   | 'vault_lock'
   | 'vault_list'
   | 'vault_put_file'
+  | 'vault_put_file_commit'
   | 'vault_read_file'
   | 'vault_delete_entry'
   | 'gdrive_status'
@@ -56,7 +61,9 @@ export type CerneCommand =
   | 'syncthing_pick_bundle_dir'
   | 'syncthing_export_bundle'
   | 'syncthing_import_bundle'
-  | 'syncthing_sync_progress';
+  | 'syncthing_sync_progress'
+  | 'open_in_external_viewer'
+  | 'save_book_quote';
 
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;

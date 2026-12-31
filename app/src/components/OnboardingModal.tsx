@@ -6,6 +6,7 @@ import {
   Cloud,
   Database,
   Folder,
+  FolderOpen,
   HardDrive,
   RefreshCw,
   Sparkles,
@@ -18,6 +19,7 @@ import {
   getStackGroups,
   type StackPresetId,
 } from '../lib/sidebarStacks';
+import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import type { SyncProviderId } from './SettingsModal';
 
 interface OnboardingModalProps {
@@ -91,10 +93,50 @@ export function OnboardingModal({
   onComplete,
 }: OnboardingModalProps) {
   const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [syncthingDir, setSyncthingDir] = useState<string>('');
+  const [syncthingBusy, setSyncthingBusy] = useState(false);
+  const [syncthingMsg, setSyncthingMsg] = useState<string | null>(null);
   useEffect(() => {
-    if (open) setStep(0);
+    if (open) {
+      setStep(0);
+      setSyncthingMsg(null);
+      if (isTauriRuntime()) {
+        void invokeCommand<{
+          saved_dir?: string | null;
+          display_dir?: string | null;
+          detected_dir?: string | null;
+        } | null>('syncthing_get_bundle_info')
+          .then((info) => {
+            const found = info?.display_dir || info?.saved_dir || info?.detected_dir;
+            if (found) {
+              setSyncthingDir(found);
+            }
+          })
+          .catch(() => {});
+      }
+    }
   }, [open]);
   if (!open) return null;
+
+  const handlePickSyncthingDir = async () => {
+    if (!isTauriRuntime()) {
+      setSyncthingMsg('Seleção de pasta disponível no aplicativo instalado (PC/Android).');
+      return;
+    }
+    setSyncthingBusy(true);
+    setSyncthingMsg(null);
+    try {
+      const picked = await invokeCommand<string | null>('syncthing_pick_bundle_dir');
+      if (picked) {
+        setSyncthingDir(picked);
+        setSyncthingMsg('Pasta do Syncthing definida!');
+      }
+    } catch (err) {
+      setSyncthingMsg(typeof err === 'string' ? err : 'Falha ao selecionar pasta.');
+    } finally {
+      setSyncthingBusy(false);
+    }
+  };
 
   const isAndroid =
     typeof window !== 'undefined' &&
@@ -329,6 +371,34 @@ export function OnboardingModal({
                   );
                 })}
               </div>
+              {syncProvider === 'syncthing' && (
+                <div className="space-y-2 rounded-xl border border-accent/40 bg-accent-soft/25 p-3.5">
+                  <div className="text-xs font-semibold text-ink-primary">
+                    Pasta do Syncthing
+                  </div>
+                  <p className="text-[11px] leading-snug text-ink-muted">
+                    Escolha agora a pasta compartilhada com o Syncthing (onde ficam seus livros,
+                    capas e progresso de leitura).
+                  </p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div className="min-w-0 flex-1 truncate rounded-lg border border-surface-border bg-surface-bg px-3 py-2 font-mono text-[11px] text-ink-secondary">
+                      {syncthingDir || 'Nenhuma pasta selecionada'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handlePickSyncthingDir()}
+                      disabled={syncthingBusy}
+                      className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-ink transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {syncthingBusy ? 'Abrindo…' : syncthingDir ? 'Trocar pasta' : 'Escolher pasta'}
+                    </button>
+                  </div>
+                  {syncthingMsg && (
+                    <div className="text-[11px] font-medium text-accent">{syncthingMsg}</div>
+                  )}
+                </div>
+              )}
               {syncProvider !== 'local' && (
                 <p className="text-[10px] text-ink-muted">
                   {isAndroid &&

@@ -42,6 +42,38 @@ struct CopyToTreeArg<'a> {
     mime_type: &'a str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenExternalFileArg<'a> {
+    file_path: &'a str,
+    mime_type: &'a str,
+    page: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PdfPageCountArg<'a> {
+    file_path: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderPdfPageArg<'a> {
+    file_path: &'a str,
+    page: i32,
+    dpi: i32,
+}
+
+#[derive(Deserialize)]
+struct PdfCountResp {
+    count: u32,
+}
+
+#[derive(Deserialize)]
+struct PdfRenderResp {
+    path: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct LoadResp {
     value: Option<String>,
@@ -201,4 +233,62 @@ pub fn copy_file_to_picked_tree(
     } else {
         Err("falha ao copiar arquivo para Syncthing Android".to_string())
     }
+}
+
+pub fn open_external_file(
+    file_path: &str,
+    mime_type: &str,
+    page: u32,
+) -> Result<(), String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: OkResp = handle
+        .run_mobile_plugin(
+            "openExternalFile",
+            OpenExternalFileArg {
+                file_path,
+                mime_type,
+                page: page.min(i32::MAX as u32) as i32,
+            },
+        )
+        .map_err(|e| format!("falha ao abrir visualizador externo no Android: {e}"))?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err("não foi possível abrir o arquivo em outro aplicativo".to_string())
+    }
+}
+
+pub fn pdf_page_count(file_path: &str) -> Result<Option<u32>, String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: PdfCountResp = handle
+        .run_mobile_plugin("pdfPageCount", PdfPageCountArg { file_path })
+        .map_err(|e| format!("falha ao contar páginas no Android: {e}"))?;
+    Ok((resp.count > 0).then_some(resp.count))
+}
+
+pub fn render_pdf_page(file_path: &str, page: u32, dpi: u32) -> Result<Vec<u8>, String> {
+    let handle = PLUGIN_HANDLE
+        .get()
+        .ok_or_else(|| "plugin Android não inicializado".to_string())?;
+    let resp: PdfRenderResp = handle
+        .run_mobile_plugin(
+            "renderPdfPage",
+            RenderPdfPageArg {
+                file_path,
+                page: page.max(1).min(i32::MAX as u32) as i32,
+                dpi: dpi.clamp(72, 160) as i32,
+            },
+        )
+        .map_err(|e| format!("falha ao renderizar PDF no Android: {e}"))?;
+    let path = resp
+        .path
+        .ok_or_else(|| "caminho da página renderizada vazio".to_string())?;
+    let bytes = std::fs::read(&path)
+        .map_err(|_| "falha ao ler imagem renderizada do PDF".to_string())?;
+    let _ = std::fs::remove_file(&path);
+    Ok(bytes)
 }

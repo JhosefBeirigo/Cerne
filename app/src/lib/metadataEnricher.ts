@@ -152,106 +152,158 @@ export async function fetchBookMetadataOnline(
   rawTitle: string,
   rawAuthor?: string,
 ): Promise<OnlineBookMetadata | null> {
-  const cleanTitle = rawTitle
+  // Remove extensão, ruídos comuns e separa "Título — Autor" ou "Título - Autor" quando possível.
+  const stripped = rawTitle
     .replace(/\.(epub|pdf|mobi|azw3)$/i, '')
     .replace(/[_]+/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
-    .replace(/\s*[-–—]\s*.*$/, (m) => (m.length > 20 ? '' : m))
+    .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+  let cleanTitle = stripped;
+  let inferredAuthor = rawAuthor?.trim() || undefined;
+  if (!inferredAuthor) {
+    const splitMatch = stripped.match(/^(.+?)\s+[–—-]\s+(.{2,60})$/);
+    if (splitMatch && splitMatch[1].trim().length >= 2) {
+      cleanTitle = splitMatch[1].trim();
+      inferredAuthor = splitMatch[2].trim();
+    }
+  } else {
+    cleanTitle = cleanTitle.replace(/\s+[–—-]\s+.*$/, '').trim();
+  }
 
   if (!cleanTitle) return null;
 
   let merged: OnlineBookMetadata | null = null;
 
-  // 1) Google Books em português primeiro (sinopse, categorias, páginas e autor em alfabeto latino)
-  try {
-    const query = rawAuthor?.trim()
-      ? `intitle:${cleanTitle}+inauthor:${rawAuthor.trim()}`
-      : cleanTitle;
-    const res = await fetch(
-      `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&langRestrict=pt&maxResults=5`,
-    );
-    if (res.ok) {
-      const json = (await res.json()) as {
-        items?: Array<{
-          volumeInfo?: {
-            title?: string;
-            authors?: string[];
-            publishedDate?: string;
-            pageCount?: number;
-            publisher?: string;
-            language?: string;
-            averageRating?: number;
-            categories?: string[];
-            description?: string;
-            industryIdentifiers?: Array<{ type?: string; identifier?: string }>;
-            imageLinks?: { thumbnail?: string; smallThumbnail?: string };
-          };
-        }>;
+  const parseGoogleBooks = (json: {
+    items?: Array<{
+      volumeInfo?: {
+        title?: string;
+        authors?: string[];
+        publishedDate?: string;
+        pageCount?: number;
+        publisher?: string;
+        language?: string;
+        averageRating?: number;
+        categories?: string[];
+        description?: string;
+        industryIdentifiers?: Array<{ type?: string; identifier?: string }>;
+        imageLinks?: { thumbnail?: string; smallThumbnail?: string };
       };
-      const best =
-        json.items?.find((i) => i.volumeInfo?.description && i.volumeInfo?.pageCount)
-          ?.volumeInfo ?? json.items?.[0]?.volumeInfo;
-      if (best) {
-        const rawCover = best.imageLinks?.thumbnail ?? best.imageLinks?.smallThumbnail;
-        const isbn =
-          best.industryIdentifiers?.find((x) => x.type === 'ISBN_13')?.identifier ??
-          best.industryIdentifiers?.find((x) => x.type === 'ISBN_10')?.identifier;
-        merged = {
-          title: best.title,
-          author: pickLatinAuthor(best.authors),
-          year: best.publishedDate?.slice(0, 4),
-          pageCount: best.pageCount,
-          publisher: best.publisher,
-          language: formatLanguageLabel(best.language),
-          isbn,
-          rating: best.averageRating,
-          categories: cleanCategories(best.categories),
-          description: truncateSummary(best.description),
-          coverUrl: rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : undefined,
-          source: 'Google Books',
-        };
-      }
+    }>;
+  }): OnlineBookMetadata | null => {
+    const items = json.items ?? [];
+    const isPt = (lang?: string) => Boolean(lang && /^pt\b/i.test(lang));
+    const best =
+      items.find((i) => isPt(i.volumeInfo?.language) && i.volumeInfo?.title && i.volumeInfo?.authors?.length)
+        ?.volumeInfo ??
+      items.find((i) => isPt(i.volumeInfo?.language) && i.volumeInfo?.title)?.volumeInfo ??
+      items.find((i) => i.volumeInfo?.title && i.volumeInfo?.authors?.length)?.volumeInfo ??
+      items[0]?.volumeInfo;
+    if (!best?.title) return null;
+    const rawCover = best.imageLinks?.thumbnail ?? best.imageLinks?.smallThumbnail;
+    const isbn =
+      best.industryIdentifiers?.find((x) => x.type === 'ISBN_13')?.identifier ??
+      best.industryIdentifiers?.find((x) => x.type === 'ISBN_10')?.identifier;
+    return {
+      title: best.title,
+      author: pickLatinAuthor(best.authors),
+      year: best.publishedDate?.slice(0, 4),
+      pageCount: best.pageCount,
+      publisher: best.publisher,
+      language: formatLanguageLabel(best.language),
+      isbn,
+      rating: best.averageRating,
+      categories: cleanCategories(best.categories),
+      description: truncateSummary(best.description),
+      coverUrl: rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : undefined,
+      source: 'Google Books',
+    };
+  };
+
+  const fetchJsonWithTimeout = async (url: string, timeoutMs = 4500) => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
     }
-  } catch {
-    // Segue para Open Library
+  };
+
+  // 1) Prioriza edições em português no Google Books (`langRestrict=pt`) para não traduzir títulos para inglês.
+  const gbPrimaryQ = inferredAuthor
+    ? `intitle:${cleanTitle} inauthor:${inferredAuthor}`
+    : cleanTitle;
+  const gbPtParams = new URLSearchParams({
+    q: gbPrimaryQ,
+    langRestrict: 'pt',
+    maxResults: '5',
+  });
+  const olParams = new URLSearchParams({ title: cleanTitle, limit: '5' });
+  if (inferredAuthor) olParams.set('author', inferredAuthor);
+
+  const [gbJson, olJsonRaw] = await Promise.all([
+    fetchJsonWithTimeout(`https://www.googleapis.com/books/v1/volumes?${gbPtParams.toString()}`),
+    fetchJsonWithTimeout(`https://openlibrary.org/search.json?${olParams.toString()}`),
+  ]);
+
+  if (gbJson) {
+    merged = parseGoogleBooks(gbJson);
   }
 
-  // 2) Open Library (fallback ou complemento para ano original, páginas, categorias, sinopse e capa)
+  let olJson = olJsonRaw as {
+    docs?: Array<{
+      key?: string;
+      title?: string;
+      author_name?: string[];
+      first_publish_year?: number;
+      number_of_pages_median?: number;
+      publisher?: string[];
+      language?: string[];
+      isbn?: string[];
+      ratings_average?: number;
+      subject?: string[];
+      cover_i?: number;
+      first_sentence?: string[];
+    }>;
+  } | null;
+
+  // Fallback rápido: se ambos falharam e havia autor, tenta só pelo título (ainda priorizando PT no Google Books).
+  if (!merged && (!olJson?.docs || olJson.docs.length === 0) && inferredAuthor) {
+    const [gbRetry, olRetry] = await Promise.all([
+      fetchJsonWithTimeout(
+        `https://www.googleapis.com/books/v1/volumes?${new URLSearchParams({ q: cleanTitle, langRestrict: 'pt', maxResults: '5' }).toString()}`,
+      ),
+      fetchJsonWithTimeout(
+        `https://openlibrary.org/search.json?${new URLSearchParams({ title: cleanTitle, limit: '5' }).toString()}`,
+      ),
+    ]);
+    if (gbRetry) merged = parseGoogleBooks(gbRetry);
+    if (olRetry) olJson = olRetry as typeof olJson;
+  }
+
+  // 2) Mescla Open Library (complemento ou fallback)
   if (!merged || !merged.description || !merged.pageCount || !merged.categories || !merged.coverUrl) {
     try {
-      const q = new URLSearchParams({ title: cleanTitle, limit: '5' });
-      if (rawAuthor?.trim()) q.set('author', rawAuthor.trim());
-      const res = await fetch(`https://openlibrary.org/search.json?${q.toString()}`);
-      if (res.ok) {
-        const json = (await res.json()) as {
-          docs?: Array<{
-            key?: string;
-            title?: string;
-            author_name?: string[];
-            first_publish_year?: number;
-            number_of_pages_median?: number;
-            publisher?: string[];
-            language?: string[];
-            isbn?: string[];
-            ratings_average?: number;
-            subject?: string[];
-            cover_i?: number;
-            first_sentence?: string[];
-          }>;
-        };
+      const json = olJson;
+      if (json) {
         const best = json.docs?.[0];
         if (best) {
           let workDescription = best.first_sentence?.[0];
           // Se ainda não temos sinopse, consulta /works/<id>.json para descrição completa
           if ((!merged?.description && !workDescription) && best.key?.startsWith('/works/')) {
             try {
-              const workRes = await fetch(`https://openlibrary.org${best.key}.json`);
-              if (workRes.ok) {
-                const workJson = (await workRes.json()) as {
-                  description?: string | { value?: string };
-                };
+              const workJson = (await fetchJsonWithTimeout(
+                `https://openlibrary.org${best.key}.json`,
+              )) as { description?: string | { value?: string } } | null;
+              if (workJson) {
                 if (typeof workJson.description === 'string') {
                   workDescription = workJson.description;
                 } else if (typeof workJson.description?.value === 'string') {
@@ -307,8 +359,16 @@ export async function fetchBookMetadataOnline(
                 (typeof best.ratings_average === 'number'
                   ? Math.round(best.ratings_average * 10) / 10
                   : undefined),
-              categories: merged.categories ?? olCategories,
-              description: merged.description ?? truncateSummary(workDescription),
+              categories:
+                merged.categories ??
+                (merged.language === 'Português' && olLang !== 'Português'
+                  ? undefined
+                  : olCategories),
+              description:
+                merged.description ??
+                (merged.language === 'Português' && olLang !== 'Português'
+                  ? undefined
+                  : truncateSummary(workDescription)),
               coverUrl: merged.coverUrl ?? olCover,
             };
           }

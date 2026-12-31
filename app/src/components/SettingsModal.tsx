@@ -79,8 +79,11 @@ interface GDriveStatusDto {
 
 export type SyncProviderId = 'local' | 'webdav' | 'syncthing' | 's3' | 'gdrive';
 
+export type CoverSize = 'compact' | 'normal' | 'large';
+
 export interface AppSettings {
   defaultView: 'grid' | 'list';
+  coverSize?: CoverSize;
   showContinueShelf: boolean;
   syncReadingProgress: boolean;
   syncIntervalMinutes: number;
@@ -97,6 +100,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultView: 'grid',
+  coverSize: 'normal',
   showContinueShelf: true,
   syncReadingProgress: true,
   syncIntervalMinutes: 15,
@@ -884,6 +888,37 @@ export function SettingsModal({
                     >
                       <List className="h-3.5 w-3.5" /> Lista
                     </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-surface-border bg-surface-card px-3 py-2.5">
+                  <div>
+                    <div className="font-medium text-ink-primary">Tamanho das capas</div>
+                    <div className="text-[11px] text-ink-muted">
+                      Use Compacto para caber mais livros por linha na grade.
+                    </div>
+                  </div>
+                  <div className="flex rounded-lg border border-surface-border bg-surface-bg p-0.5 text-[11px]">
+                    {(
+                      [
+                        { id: 'compact', label: 'Compacto' },
+                        { id: 'normal', label: 'Médio' },
+                        { id: 'large', label: 'Grande' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ ...settings, coverSize: opt.id })}
+                        className={`rounded px-2.5 py-1 transition ${
+                          (settings.coverSize ?? 'normal') === opt.id
+                            ? 'bg-surface-card font-medium text-ink-primary shadow-sm'
+                            : 'text-ink-muted hover:text-ink-primary'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 

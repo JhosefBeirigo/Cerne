@@ -276,10 +276,9 @@ fn read_manifest_as_reading_state(dir: &Path) -> Option<DeviceReadingState> {
             filename: Some(b.filename),
             reading_percent: b.reading_percent,
             position_ref: b.position_ref.unwrap_or_default(),
-            updated_at_ms: b
-                .reading_updated_at_ms
-                .unwrap_or(manifest.exported_at_ms)
-                .max(1),
+            // Nunca usa `manifest.exported_at_ms` como timestamp de leitura: uma re-exportação
+            // da biblioteca no PC não deve sobrescrever o progresso real lido no Android.
+            updated_at_ms: b.reading_updated_at_ms.unwrap_or(1).max(1),
             cfi: b.cfi,
             notes_json: b.notes_json,
         })
@@ -292,6 +291,148 @@ fn read_manifest_as_reading_state(dir: &Path) -> Option<DeviceReadingState> {
         favorites: manifest.favorites,
         entries,
     })
+}
+
+fn atomic_copy_file(src: &Path, dst: &Path) -> bool {
+    if let Some(parent) = dst.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let tmp = dst.with_extension("cerne_tmp");
+    if fs::copy(src, &tmp).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    if fs::rename(&tmp, dst).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    true
+}
+
+fn copy_if_newer(src: &Path, dst: &Path) -> bool {
+    let Ok(src_meta) = fs::metadata(src) else {
+        return false;
+    };
+    if !src_meta.is_file() {
+        return false;
+    }
+    let src_mtime = src_meta.modified().ok();
+    let should_copy = match fs::metadata(dst) {
+        Ok(dst_meta) => match (src_mtime, dst_meta.modified().ok()) {
+            (Some(sm), Some(dm)) => sm > dm,
+            _ => false,
+        },
+        Err(_) => true,
+    };
+    if should_copy {
+        return atomic_copy_file(src, dst);
+    }
+    false
+}
+
+/// Sincronização bidirecional E2EE do Cofre pelo Syncthing.
+/// Copia exclusivamente arquivos já cifrados (`vault_header.bin`, `vault_state.enc` e `vault_blobs/*`),
+/// exige `vault_header.bin` idêntico antes de mesclar estado/blobs (impede corrupção se dois Cofres
+/// distintos forem criados em paralelo) e escreve de volta via SAF no Android.
+fn sync_vault_with_bundle(data_dir: &Path, bundle_dir: &Path) {
+    let bundle_vault = bundle_dir.join("vault");
+    let local_header = data_dir.join("vault_header.bin");
+    let local_state = data_dir.join("vault_state.enc");
+    let bundle_header = bundle_vault.join("vault_header.bin");
+    let bundle_state = bundle_vault.join("vault_state.enc");
+    #[cfg(target_os = "android")]
+    let is_saf_mirror = bundle_dir.to_string_lossy().contains("/cache/syncthing_bundle");
+
+    if !local_header.is_file() && !bundle_header.is_file() {
+        return;
+    }
+    if fs::create_dir_all(&bundle_vault).is_err() {
+        return;
+    }
+
+    // Header (apenas copia se faltar em um dos lados)
+    if local_header.is_file() && !bundle_header.is_file() {
+        if atomic_copy_file(&local_header, &bundle_header) {
+            #[cfg(target_os = "android")]
+            if is_saf_mirror {
+                let _ = crate::android_bridge::copy_file_to_picked_tree(
+                    &bundle_header.to_string_lossy(),
+                    "vault/vault_header.bin",
+                    "application/octet-stream",
+                );
+            }
+        }
+    } else if !local_header.is_file() && bundle_header.is_file() {
+        let _ = atomic_copy_file(&bundle_header, &local_header);
+    }
+
+    // Segurança: só sincroniza estado/blobs se ambos os dispositivos usam o MESMO Cofre (header idêntico).
+    let (Ok(lh), Ok(bh)) = (fs::read(&local_header), fs::read(&bundle_header)) else {
+        return;
+    };
+    if lh != bh {
+        return;
+    }
+
+    // Estado cifrado (LWW bidirecional por mtime, escrita atômica)
+    let pushed_state = copy_if_newer(&local_state, &bundle_state);
+    #[cfg(target_os = "android")]
+    if pushed_state && is_saf_mirror {
+        let _ = crate::android_bridge::copy_file_to_picked_tree(
+            &bundle_state.to_string_lossy(),
+            "vault/vault_state.enc",
+            "application/octet-stream",
+        );
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = pushed_state;
+    let _ = copy_if_newer(&bundle_state, &local_state);
+
+    // Blobs cifrados imutáveis (cópia incremental bidirecional)
+    let local_blobs = data_dir.join("vault_blobs");
+    let bundle_blobs = bundle_vault.join("vault_blobs");
+    if local_blobs.is_dir() {
+        let _ = fs::create_dir_all(&bundle_blobs);
+        if let Ok(entries) = fs::read_dir(&local_blobs) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name() {
+                        let dst = bundle_blobs.join(name);
+                        if !dst.is_file() && atomic_copy_file(&p, &dst) {
+                            #[cfg(target_os = "android")]
+                            if is_saf_mirror {
+                                let rel = format!("vault/vault_blobs/{}", name.to_string_lossy());
+                                let _ = crate::android_bridge::copy_file_to_picked_tree(
+                                    &dst.to_string_lossy(),
+                                    &rel,
+                                    "application/octet-stream",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if bundle_blobs.is_dir() {
+        let _ = fs::create_dir_all(&local_blobs);
+        if let Ok(entries) = fs::read_dir(&bundle_blobs) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name() {
+                        let dst = local_blobs.join(name);
+                        if !dst.is_file() {
+                            let _ = atomic_copy_file(&p, &dst);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn write_device_progress_file(dir: &Path, state: &DeviceReadingState) -> Result<(), String> {
@@ -792,6 +933,8 @@ pub async fn syncthing_export_bundle(
         if let Some(ref reading_state) = local_reading_state {
             let _ = write_device_progress_file(&dir, reading_state);
         }
+        // Sincroniza o Cofre E2EE (apenas arquivos já cifrados: header, state e blobs).
+        sync_vault_with_bundle(&state.data_dir, &dir);
 
         let dir_str = dir.to_string_lossy().into_owned();
         if let Ok(mut db) = state.db.lock() {
@@ -1087,10 +1230,7 @@ pub async fn syncthing_import_bundle(
                     .db
                     .lock()
                     .map_err(|_| "erro de lock no banco".to_string())?;
-                let remote_ts = book
-                    .reading_updated_at_ms
-                    .unwrap_or(manifest.exported_at_ms)
-                    .max(1);
+                let remote_ts = book.reading_updated_at_ms.unwrap_or(1).max(1);
                 if reading_sync::merge_book_reading_entry(
                     &mut db,
                     &book.id,
@@ -1168,6 +1308,8 @@ pub async fn syncthing_import_bundle(
         if let Some(ref reading_state) = local_reading_state {
             let _ = write_device_progress_file(&dir, reading_state);
         }
+        // Sincroniza o Cofre E2EE (apenas arquivos já cifrados: header, state e blobs).
+        sync_vault_with_bundle(&state.data_dir, &dir);
 
         let dir_str = dir.to_string_lossy().into_owned();
         let display_out = saved_display_dir.unwrap_or_else(|| dir_str.clone());

@@ -1,8 +1,13 @@
 package org.cerne.library
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -10,6 +15,8 @@ import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,6 +34,51 @@ class MainActivity : TauriActivity() {
   private var webViewReady = false
   private var webViewRef: WebView? = null
   private val pendingOAuth = AtomicReference<String?>(null)
+  private var storagePermissionPrompted = false
+
+  private fun ensureStoragePermission() {
+    if (storagePermissionPrompted) return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      if (!Environment.isExternalStorageManager()) {
+        storagePermissionPrompted = true
+        try {
+          val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:$packageName")
+          )
+          startActivity(intent)
+        } catch (_: Exception) {
+          try {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+          } catch (_: Exception) {
+            // Sem tela de configuração disponível
+          }
+        }
+      }
+    } else {
+      val needsRead = ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      ) != PackageManager.PERMISSION_GRANTED
+      val needsWrite = Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q &&
+        ContextCompat.checkSelfPermission(
+          this,
+          Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) != PackageManager.PERMISSION_GRANTED
+      if (needsRead || needsWrite) {
+        storagePermissionPrompted = true
+        val perms = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+          arrayOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+          )
+        } else {
+          arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        ActivityCompat.requestPermissions(this, perms, 1001)
+      }
+    }
+  }
 
   /**
    * Ponte JavaScript mínima e sem segredos: expõe **apenas** controle visual de tela cheia
@@ -69,6 +121,8 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     webViewReady = false
     webViewRef = webView
+    // Impede que o zoom de fonte do sistema Android desalinhe a camada de texto dos PDFs.
+    webView.settings.textZoom = 100
     webView.addJavascriptInterface(CerneNativeBridge(), "CerneAndroid")
   }
 
@@ -201,9 +255,16 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     applyInsetsPadding()
     applyBars()
     handleOAuthIntent(intent)
+    ensureStoragePermission()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
   }
 
   override fun onNewIntent(intent: Intent) {

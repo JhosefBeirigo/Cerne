@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Cloud, FileText, Lock, Star } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
 import { getCachedCover, invalidateCachedCover, loadCoverLazy } from '../lib/coverCache';
 import { extractSmartDocSummary } from '../lib/metadataEnricher';
@@ -10,6 +10,7 @@ interface DocumentListProps {
   onSelect: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, doc: LibraryDocument) => void;
   viewMode: 'list' | 'grid';
+  coverSize?: 'compact' | 'normal' | 'large';
   resetKey?: string;
 }
 
@@ -26,7 +27,7 @@ const COVER_ACCENT: Record<LibraryDocument['format'], string> = {
   TXT: 'from-ink-muted/10 via-surface-card to-surface-panel',
 };
 
-function BookCover({ doc }: { doc: LibraryDocument }) {
+const BookCover = memo(function BookCover({ doc }: { doc: LibraryDocument }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [lazyCover, setLazyCover] = useState<string | null>(() => {
     if (doc.coverUrl) return doc.coverUrl;
@@ -91,6 +92,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
           src={effectiveCover}
           alt={`Capa de ${doc.title}`}
           loading="lazy"
+          decoding="async"
           onError={() => {
             invalidateCachedCover(doc.id);
             setBrokenImg(true);
@@ -145,7 +147,7 @@ function BookCover({ doc }: { doc: LibraryDocument }) {
       </div>
     </div>
   );
-}
+});
 
 const INITIAL_VISIBLE = 60;
 const VISIBLE_STEP = 60;
@@ -156,15 +158,65 @@ export function DocumentList({
   onSelect,
   onContextMenu,
   viewMode,
+  coverSize = 'normal',
   resetKey,
 }: DocumentListProps) {
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const lpTimerRef = useRef<number | null>(null);
+  const lpStartRef = useRef<{ x: number; y: number } | null>(null);
+  const lpFiredRef = useRef(false);
+
+  const cancelCardLp = () => {
+    if (lpTimerRef.current !== null) {
+      window.clearTimeout(lpTimerRef.current);
+      lpTimerRef.current = null;
+    }
+    lpStartRef.current = null;
+  };
+
+  const makeCardTouchHandlers = (doc: LibraryDocument) => ({
+    onTouchStart: (e: React.TouchEvent<HTMLButtonElement>) => {
+      const t = e.touches[0];
+      if (!t) return;
+      lpFiredRef.current = false;
+      cancelCardLp();
+      const cx = t.clientX;
+      const cy = t.clientY;
+      lpStartRef.current = { x: cx, y: cy };
+      lpTimerRef.current = window.setTimeout(() => {
+        lpFiredRef.current = true;
+        lpTimerRef.current = null;
+        const synth = {
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          clientX: cx,
+          clientY: cy,
+        } as unknown as React.MouseEvent;
+        onContextMenu(synth, doc);
+      }, 500);
+    },
+    onTouchMove: (e: React.TouchEvent<HTMLButtonElement>) => {
+      const t = e.touches[0];
+      if (!t || !lpStartRef.current) return;
+      if (Math.hypot(t.clientX - lpStartRef.current.x, t.clientY - lpStartRef.current.y) > 12) {
+        cancelCardLp();
+      }
+    },
+    onTouchEnd: cancelCardLp,
+    onTouchCancel: cancelCardLp,
+  });
 
   // Reseta a janela visível ao trocar filtro, pasta, busca ou ordenação.
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE);
   }, [resetKey]);
+
+  useEffect(() => {
+    return () => {
+      cancelCardLp();
+    };
+  }, []);
 
   useEffect(() => {
     if (visibleCount >= documents.length) return;
@@ -200,9 +252,15 @@ export function DocumentList({
   const hasMore = visibleCount < documents.length;
 
   if (viewMode === 'grid') {
+    const gridCls =
+      coverSize === 'compact'
+        ? 'grid grid-cols-3 gap-3 p-3 sm:grid-cols-4 sm:gap-4 sm:p-5 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8'
+        : coverSize === 'large'
+          ? 'grid grid-cols-2 gap-5 p-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
+          : 'grid grid-cols-2 gap-4 p-4 sm:grid-cols-3 sm:gap-5 sm:p-6 lg:grid-cols-4 xl:grid-cols-5';
     return (
       <>
-        <div className="grid grid-cols-2 gap-5 p-6 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+        <div className={gridCls}>
           {visibleDocs.map((doc) => {
             const selected = doc.id === selectedId;
             return (
@@ -217,7 +275,14 @@ export function DocumentList({
                   e.preventDefault();
                   onContextMenu(e, doc);
                 }}
-                onClick={() => onSelect(doc.id)}
+                {...makeCardTouchHandlers(doc)}
+                onClick={() => {
+                  if (lpFiredRef.current) {
+                    lpFiredRef.current = false;
+                    return;
+                  }
+                  onSelect(doc.id);
+                }}
                 className={`group flex flex-col rounded-xl p-1.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md ${
                   selected ? 'ring-2 ring-accent/70' : 'hover:bg-surface-hover/60'
                 }`}
@@ -267,7 +332,14 @@ export function DocumentList({
               e.preventDefault();
               onContextMenu(e, doc);
             }}
-            onClick={() => onSelect(doc.id)}
+            {...makeCardTouchHandlers(doc)}
+            onClick={() => {
+              if (lpFiredRef.current) {
+                lpFiredRef.current = false;
+                return;
+              }
+              onSelect(doc.id);
+            }}
             className={`flex w-full items-start gap-3 px-4 py-3 text-left transition sm:gap-4 sm:px-6 ${
               selected ? 'bg-accent-soft/45' : 'hover:bg-surface-hover/60'
             }`}

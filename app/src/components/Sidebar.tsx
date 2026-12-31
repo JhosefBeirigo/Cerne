@@ -434,15 +434,17 @@ export function Sidebar({
               Recentes
             </span>
           </button>
-          <button
-            className={navBtn(isSelected({ kind: 'favorites' }))}
-            onClick={() => onSelectFilter({ kind: 'favorites' })}
-          >
-            <span className="flex items-center gap-2">
-              <Star className="h-3.5 w-3.5" />
-              Favoritos
-            </span>
-          </button>
+          {(publicDocs.some((d) => d.favorite) || isSelected({ kind: 'favorites' })) && (
+            <button
+              className={navBtn(isSelected({ kind: 'favorites' }))}
+              onClick={() => onSelectFilter({ kind: 'favorites' })}
+            >
+              <span className="flex items-center gap-2">
+                <Star className="h-3.5 w-3.5" />
+                Favoritos
+              </span>
+            </button>
+          )}
           {conflictCount > 0 && (
             <button
               className={navBtn(isSelected({ kind: 'conflicts' }))}
@@ -455,16 +457,18 @@ export function Sidebar({
               <span className="text-[11px] font-medium text-warn">{conflictCount}</span>
             </button>
           )}
-          <button
-            className={navBtn(isSelected({ kind: 'trash' }))}
-            onClick={() => onSelectFilter({ kind: 'trash' })}
-          >
-            <span className="flex items-center gap-2">
-              <Trash2 className="h-3.5 w-3.5" />
-              Lixeira
-            </span>
-            {trashedCount > 0 && <span className="text-[11px] text-ink-muted">{trashedCount}</span>}
-          </button>
+          {(trashedCount > 0 || isSelected({ kind: 'trash' })) && (
+            <button
+              className={navBtn(isSelected({ kind: 'trash' }))}
+              onClick={() => onSelectFilter({ kind: 'trash' })}
+            >
+              <span className="flex items-center gap-2">
+                <Trash2 className="h-3.5 w-3.5" />
+                Lixeira
+              </span>
+              {trashedCount > 0 && <span className="text-[11px] text-ink-muted">{trashedCount}</span>}
+            </button>
+          )}
         </section>
 
         {/* Pilhas por tipo (sempre visíveis na barra lateral, estilo Obsidian) */}
@@ -491,6 +495,11 @@ export function Sidebar({
                   activeFilter.kind === 'stack' &&
                   activeFilter.groupId === group.id &&
                   !activeFilter.childId;
+                const anyChildActive =
+                  activeFilter.kind === 'stack' && activeFilter.groupId === group.id;
+                if (groupDocs.length === 0 && !groupActive && !anyChildActive) {
+                  return null;
+                }
 
                 return (
                   <div key={group.id}>
@@ -533,6 +542,7 @@ export function Sidebar({
                             activeFilter.kind === 'stack' &&
                             activeFilter.groupId === group.id &&
                             activeFilter.childId === child.id;
+                          if (childCount === 0 && !childActive) return null;
                           return (
                             <button
                               key={child.id}

@@ -19,6 +19,7 @@ export interface EpubBookHandle {
   next: () => void;
   goToChapter: (index: number) => void;
   goToPercent: (percent: number) => void;
+  getSelectionText: () => string;
 }
 
 export interface EpubBookReaderProps {
@@ -155,6 +156,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateViewElement | null>(null);
+  const currentIframeDocRef = useRef<Document | null>(null);
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
   const onToggleChromeRef = useRef(onToggleChrome);
@@ -298,6 +300,13 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         const frac = Math.min(1, Math.max(0, percent / 100));
         void viewRef.current?.goToFraction?.(frac);
       },
+      getSelectionText: () => {
+        try {
+          return currentIframeDocRef.current?.getSelection?.()?.toString().trim() ?? '';
+        } catch {
+          return '';
+        }
+      },
     }),
     [handlePrev, handleNext],
   );
@@ -375,6 +384,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           const detail = (ev as CustomEvent<{ doc?: Document }>).detail;
           const doc = detail?.doc;
           if (!doc) return;
+          currentIframeDocRef.current = doc;
 
           // Swipe super responsivo estilo Moon+ Reader (limiar curto de 18px).
           let touchStart: { x: number; y: number; t: number } | null = null;
@@ -409,13 +419,102 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
             { passive: true },
           );
 
+          // Clique longo (500ms) no PC ou Android abre dicionário/tradutor offline e opção de citação.
+          let lpTimer: number | null = null;
+          let lpStart: { x: number; y: number } | null = null;
+          let longPressed = false;
+          let lpClearFlagTimer: number | null = null;
+          const clearLp = () => {
+            if (lpTimer !== null) {
+              window.clearTimeout(lpTimer);
+              lpTimer = null;
+            }
+            lpStart = null;
+          };
+          const extractWordAt = (clientX: number, clientY: number): string => {
+            const sel = doc.getSelection?.()?.toString().trim() ?? '';
+            if (sel) return sel;
+            const docAny = doc as unknown as {
+              caretRangeFromPoint?: (x: number, y: number) => Range | null;
+              caretPositionFromPoint?: (
+                x: number,
+                y: number,
+              ) => { offsetNode: Node; offset: number } | null;
+            };
+            let node: Node | null = null;
+            let offset = 0;
+            if (typeof docAny.caretRangeFromPoint === 'function') {
+              const r = docAny.caretRangeFromPoint(clientX, clientY);
+              if (r) {
+                node = r.startContainer;
+                offset = r.startOffset;
+              }
+            } else if (typeof docAny.caretPositionFromPoint === 'function') {
+              const p = docAny.caretPositionFromPoint(clientX, clientY);
+              if (p) {
+                node = p.offsetNode;
+                offset = p.offset;
+              }
+            }
+            if (!node || node.nodeType !== Node.TEXT_NODE) return '';
+            const txt = node.textContent ?? '';
+            let start = offset;
+            let end = offset;
+            while (start > 0 && /[\p{L}\p{N}'’-]/u.test(txt[start - 1])) start--;
+            while (end < txt.length && /[\p{L}\p{N}'’-]/u.test(txt[end])) end++;
+            return txt.slice(start, end).trim();
+          };
+          doc.addEventListener('pointerdown', (pe) => {
+            if (pe.button !== 0 && pe.pointerType === 'mouse') return;
+            clearLp();
+            longPressed = false;
+            lpStart = { x: pe.clientX, y: pe.clientY };
+            const sx = pe.clientX;
+            const sy = pe.clientY;
+            lpTimer = window.setTimeout(() => {
+              const w = extractWordAt(sx, sy);
+              if (w) {
+                longPressed = true;
+                if (lpClearFlagTimer !== null) window.clearTimeout(lpClearFlagTimer);
+                lpClearFlagTimer = window.setTimeout(() => {
+                  longPressed = false;
+                  lpClearFlagTimer = null;
+                }, 900);
+                window.dispatchEvent(new CustomEvent('cerne-word-lookup', { detail: w }));
+              }
+              lpTimer = null;
+            }, 500);
+          });
+          doc.addEventListener('pointermove', (pe) => {
+            if (!lpStart) return;
+            if (Math.hypot(pe.clientX - lpStart.x, pe.clientY - lpStart.y) > 10) {
+              clearLp();
+            }
+          });
+          doc.addEventListener('pointerup', clearLp);
+          doc.addEventListener('pointercancel', clearLp);
+
+          // Atualiza o texto selecionado continuamente quando o usuário arrasta as alças de seleção.
+          let selTimer: number | null = null;
+          doc.addEventListener('selectionchange', () => {
+            if (selTimer !== null) window.clearTimeout(selTimer);
+            selTimer = window.setTimeout(() => {
+              const sel = doc.getSelection?.()?.toString().trim() ?? '';
+              if (sel) {
+                window.dispatchEvent(new CustomEvent('cerne-selection-update', { detail: sel }));
+              }
+              selTimer = null;
+            }, 120);
+          });
+
           // Zonas de toque Moon+ Reader: esquerda 35% (voltar), centro 30% (menu), direita 35% (avançar).
           // No modo paginado do foliate-js, o <iframe> tem largura total de todas as páginas do capítulo
           // (ex.: 6000px) e rola horizontalmente; por isso usamos a posição real na tela via
           // `frameElement.getBoundingClientRect().left + ce.clientX` relativa ao container visível.
           doc.addEventListener('click', (ce) => {
-            if (swiped) {
+            if (swiped || longPressed) {
               swiped = false;
+              longPressed = false;
               return;
             }
             const target = ce.target as HTMLElement | null;

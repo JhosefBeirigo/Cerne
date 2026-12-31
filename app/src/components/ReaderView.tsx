@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  ExternalLink,
   Eye,
   Keyboard,
   Lock,
@@ -18,6 +19,7 @@ import type { LibraryDocument } from '../lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
 import type { EpubBookHandle } from './EpubBookReader';
+import { WordLookupPopover } from './WordLookupPopover';
 
 const PdfCanvasReader = lazy(() => import('./PdfCanvasReader'));
 const EpubBookReader = lazy(() => import('./EpubBookReader'));
@@ -149,6 +151,7 @@ interface ReaderViewProps {
     cfi?: string,
   ) => void;
   onUpdateContent: (id: string, content: string) => void;
+  onLibraryChanged?: () => void;
 }
 
 export function ReaderView({
@@ -157,6 +160,7 @@ export function ReaderView({
   onClose,
   onUpdateProgress,
   onUpdateContent,
+  onLibraryChanged,
 }: ReaderViewProps) {
   const isEditable = document.format === 'MD' || document.format === 'TXT';
   const isBinaryBook = document.format === 'PDF' || document.format === 'EPUB';
@@ -166,6 +170,212 @@ export function ReaderView({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [lookupText, setLookupText] = useState<string | null>(null);
+  const lookupTextRef = useRef<string | null>(null);
+  lookupTextRef.current = lookupText;
+  const liveSelectionRef = useRef<string>('');
+  const [readerToast, setReaderToast] = useState<string | null>(null);
+  const showReaderToast = useCallback((msg: string) => {
+    setReaderToast(msg);
+    window.setTimeout(() => {
+      setReaderToast((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    const onWordLookup = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        const clean = detail.trim();
+        liveSelectionRef.current = clean;
+        setLookupText(clean);
+      }
+    };
+    const onSelectionUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        const clean = detail.trim();
+        liveSelectionRef.current = clean;
+        // Abre/atualiza o popover sempre que há seleção real (inclusive quando Android dispara pointercancel antes de 500ms).
+        if (lookupTextRef.current !== null || clean.length >= 2) {
+          setLookupText(clean);
+        }
+      }
+    };
+    window.addEventListener('cerne-word-lookup', onWordLookup);
+    window.addEventListener('cerne-selection-update', onSelectionUpdate);
+
+    // Sincroniza seleção de texto fora do iframe (PDF, MD, TXT, DOCX, etc.)
+    let selTimer: number | null = null;
+    const onDocSelectionChange = () => {
+      if (selTimer !== null) window.clearTimeout(selTimer);
+      selTimer = window.setTimeout(() => {
+        const activeEl = window.document.activeElement as HTMLElement | null;
+        if (
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.isContentEditable ||
+            activeEl.closest('[data-cerne-popover="true"]'))
+        ) {
+          selTimer = null;
+          return;
+        }
+        const sel = window.getSelection?.()?.toString().trim() ?? '';
+        if (sel) {
+          liveSelectionRef.current = sel;
+          if (lookupTextRef.current !== null || sel.length >= 2) {
+            setLookupText(sel);
+          }
+        }
+        selTimer = null;
+      }, 120);
+    };
+    window.document.addEventListener('selectionchange', onDocSelectionChange);
+
+    // Clique longo (500ms) fora do iframe EPUB (PDF com camada de texto, MD, TXT, DOCX, etc.)
+    let lpTimer: number | null = null;
+    let lpStart: { x: number; y: number } | null = null;
+    const clearLp = () => {
+      if (lpTimer !== null) {
+        window.clearTimeout(lpTimer);
+        lpTimer = null;
+      }
+      lpStart = null;
+    };
+    const extractWord = (x: number, y: number): string => {
+      const sel = window.getSelection?.()?.toString().trim() ?? '';
+      if (sel) return sel;
+      const docAny = window.document as unknown as {
+        caretRangeFromPoint?: (cx: number, cy: number) => Range | null;
+        caretPositionFromPoint?: (
+          cx: number,
+          cy: number,
+        ) => { offsetNode: Node; offset: number } | null;
+      };
+      let node: Node | null = null;
+      let offset = 0;
+      if (typeof docAny.caretRangeFromPoint === 'function') {
+        const r = docAny.caretRangeFromPoint(x, y);
+        if (r) {
+          node = r.startContainer;
+          offset = r.startOffset;
+        }
+      } else if (typeof docAny.caretPositionFromPoint === 'function') {
+        const p = docAny.caretPositionFromPoint(x, y);
+        if (p) {
+          node = p.offsetNode;
+          offset = p.offset;
+        }
+      }
+      if (!node || node.nodeType !== Node.TEXT_NODE) return '';
+      const txt = node.textContent ?? '';
+      let start = offset;
+      let end = offset;
+      while (start > 0 && /[\p{L}\p{N}'’-]/u.test(txt[start - 1])) start--;
+      while (end < txt.length && /[\p{L}\p{N}'’-]/u.test(txt[end])) end++;
+      return txt.slice(start, end).trim();
+    };
+    const onPointerDown = (pe: PointerEvent) => {
+      const target = pe.target as HTMLElement | null;
+      if (target?.closest('button, input, textarea, select, header, footer, [data-cerne-popover="true"]')) return;
+      if (pe.pointerType === 'mouse' && pe.button !== 0) return;
+      clearLp();
+      lpStart = { x: pe.clientX, y: pe.clientY };
+      const sx = pe.clientX;
+      const sy = pe.clientY;
+      lpTimer = window.setTimeout(() => {
+        const w = extractWord(sx, sy);
+        if (w) setLookupText(w);
+        lpTimer = null;
+      }, 500);
+    };
+    const onPointerMove = (pe: PointerEvent) => {
+      if (!lpStart) return;
+      if (Math.hypot(pe.clientX - lpStart.x, pe.clientY - lpStart.y) > 10) clearLp();
+    };
+    window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', clearLp, { passive: true });
+    window.addEventListener('pointercancel', clearLp, { passive: true });
+
+    return () => {
+      clearLp();
+      if (selTimer !== null) window.clearTimeout(selTimer);
+      window.document.removeEventListener('selectionchange', onDocSelectionChange);
+      window.removeEventListener('cerne-word-lookup', onWordLookup);
+      window.removeEventListener('cerne-selection-update', onSelectionUpdate);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', clearLp);
+      window.removeEventListener('pointercancel', clearLp);
+    };
+  }, []);
+
+  const handleSaveQuote = useCallback(
+    async (quote: string) => {
+      if (!isTauriRuntime()) {
+        showReaderToast('Salvar citações disponível no app instalado.');
+        return;
+      }
+      if (document.zone !== 'public') {
+        showReaderToast('Citações diretas estão disponíveis para livros da Zona Pública.');
+        return;
+      }
+      const iframeSel = epubRef.current?.getSelectionText?.() ?? '';
+      const domSel = window.getSelection?.()?.toString().trim() ?? '';
+      const effectiveQuote = (iframeSel || domSel || liveSelectionRef.current || quote).trim();
+      if (!effectiveQuote) {
+        showReaderToast('Selecione um trecho antes de salvar.');
+        return;
+      }
+      try {
+        const res = await invokeCommand<{
+          note_id: string;
+          note_title: string;
+          created: boolean;
+        }>('save_book_quote', {
+          bookTitle: document.title,
+          quote: effectiveQuote,
+          author: document.author ?? null,
+          page: currentPageRef.current > 0 ? currentPageRef.current : null,
+          comment: null,
+        });
+        showReaderToast(
+          res.created
+            ? `Citação salva em nova nota: "${res.note_title}"`
+            : `Citação adicionada em "${res.note_title}"`,
+        );
+        onLibraryChanged?.();
+        liveSelectionRef.current = '';
+        setLookupText(null);
+      } catch (err) {
+        showReaderToast(typeof err === 'string' ? err : 'Falha ao salvar citação.');
+      }
+    },
+    [document.zone, document.title, document.author, showReaderToast, onLibraryChanged],
+  );
+
+  const totalPagesForExternalRef = useRef(0);
+  const handleOpenExternal = useCallback(() => {
+    if (!isTauriRuntime() || document.zone !== 'public') return;
+    const tp = totalPagesForExternalRef.current > 0
+      ? totalPagesForExternalRef.current
+      : (document.totalPages ?? 0);
+    void invokeCommand<string>('open_in_external_viewer', {
+      fileId: document.id,
+      page: currentPageRef.current > 0 ? currentPageRef.current : null,
+      percent: tp > 0
+        ? Math.round((currentPageRef.current / tp) * 100)
+        : document.readingPercent,
+    })
+      .then((msg) => showReaderToast(msg))
+      .catch((err) =>
+        showReaderToast(
+          typeof err === 'string' ? err : 'Falha ao abrir em visualizador externo.',
+        ),
+      );
+  }, [document.id, document.zone, document.readingPercent, document.totalPages, showReaderToast]);
   const [bookmarks, setBookmarks] = useState<{ page: number; label: string; createdAt: number }[]>([]);
   const [bookNote, setBookNote] = useState('');
   const [annotationsLoaded, setAnnotationsLoaded] = useState(false);
@@ -310,6 +520,7 @@ export function ReaderView({
     pdfPageCount ??
     epubTotalPages ??
     (document.totalPages && document.totalPages > 0 ? document.totalPages : pages.length);
+  totalPagesForExternalRef.current = totalPages;
   const initialPage = useMemo(() => {
     // Não clampa contra as 3 páginas de exemplo antes de o PDF/EPUB informar o total real.
     if (document.currentPage && document.currentPage >= 1) {
@@ -1049,6 +1260,17 @@ export function ReaderView({
               </>
             )}
           </div>
+          {!isEditable && document.zone === 'public' && isTauriRuntime() && (
+            <button
+              onClick={handleOpenExternal}
+              className="rounded-lg border p-1.5 transition hover:opacity-80"
+              style={{ borderColor: t.border }}
+              title="Abrir em visualizador externo (exporta página/.sdr)"
+              aria-label="Abrir em visualizador externo"
+            >
+              <ExternalLink className="h-4 w-4" />
+            </button>
+          )}
           {!isEditable && document.zone === 'public' && (
             <button
               onClick={() => {
@@ -1439,6 +1661,7 @@ export function ReaderView({
                 data={binaryData}
                 fileId={document.id}
                 zone={document.zone}
+                sizeBytes={document.sizeBytes}
                 currentPage={currentPage}
                 maxWidth={prefs.maxWidth}
                 rotation={pdfRotation}
@@ -1618,6 +1841,23 @@ export function ReaderView({
             <ChevronRight className="h-4 w-4" />
           </button>
         </footer>
+      )}
+
+      <WordLookupPopover
+        text={lookupText}
+        onClose={() => setLookupText(null)}
+        onSaveQuote={(q) => void handleSaveQuote(q)}
+        onCopy={(txt) => {
+          void navigator.clipboard?.writeText(txt).catch(() => {});
+          showReaderToast('Texto copiado!');
+        }}
+        themeColors={t}
+      />
+
+      {readerToast && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-xl border border-surface-border bg-surface-card/95 px-4 py-2 text-xs font-medium text-ink-primary shadow-xl backdrop-blur">
+          {readerToast}
+        </div>
       )}
     </div>
   );

@@ -29,9 +29,45 @@ export interface SanitizeFormatRule {
 export interface SanitizeCoverOptions {
   formats: string[];
   onlineFormats: string[];
+  skipIds?: string[];
 }
 
 const RULES_STORAGE_KEY = 'cerne.sanitize.rules.v1';
+const SKIP_DONE_KEY = 'cerne.sanitize.skipDone.v1';
+const DONE_NAMES_KEY = 'cerne.sanitize.doneNames.v1';
+const DONE_COVERS_KEY = 'cerne.sanitize.doneCovers.v1';
+
+function loadIdSet(key: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveIdSet(key: string, set: Set<string>) {
+  const arr = Array.from(set);
+  try {
+    localStorage.setItem(key, JSON.stringify(arr));
+  } catch {
+    // ignore storage errors
+  }
+  if (isTauriRuntime()) {
+    void invokeCommand('set_setting', { key, value: JSON.stringify(arr) }).catch(() => {});
+  }
+}
+
+function loadSkipDone(): boolean {
+  try {
+    const raw = localStorage.getItem(SKIP_DONE_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
+}
 
 interface DuplicateFileDto {
   id: string;
@@ -116,6 +152,7 @@ export function SanitizeLibraryModal({
   const selectionInitRef = useRef(false);
   const [resolvedNames, setResolvedNames] = useState<Map<string, string>>(new Map());
   const [nameBusy, setNameBusy] = useState(false);
+  const nameCancelRef = useRef(false);
   const [nameProgress, setNameProgress] = useState<{
     current: number;
     total: number;
@@ -129,6 +166,35 @@ export function SanitizeLibraryModal({
   const [formatRules, setFormatRules] = useState<Record<string, SanitizeFormatRule>>(() =>
     loadSavedRules(),
   );
+  const [skipSanitized, setSkipSanitized] = useState<boolean>(() => loadSkipDone());
+  const [doneNameIds, setDoneNameIds] = useState<Set<string>>(() => loadIdSet(DONE_NAMES_KEY));
+  const [doneCoverIds, setDoneCoverIds] = useState<Set<string>>(() => loadIdSet(DONE_COVERS_KEY));
+
+  const toggleSkipSanitized = () => {
+    setSkipSanitized((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SKIP_DONE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      if (isTauriRuntime()) {
+        void invokeCommand('set_setting', { key: SKIP_DONE_KEY, value: String(next) }).catch(
+          () => {},
+        );
+      }
+      return next;
+    });
+  };
+
+  const resetSanitizedHistory = () => {
+    const empty = new Set<string>();
+    setDoneNameIds(empty);
+    setDoneCoverIds(empty);
+    saveIdSet(DONE_NAMES_KEY, empty);
+    saveIdSet(DONE_COVERS_KEY, empty);
+    showToast('Histórico de saneamento limpo — todos serão reprocessados.');
+  };
 
   const publicDocs = useMemo(
     () => documents.filter((d) => d.zone === 'public' && !d.deletedAt),
@@ -227,26 +293,58 @@ export function SanitizeLibraryModal({
   const missingCovers = useMemo(
     () =>
       filteredPublicDocs.filter(
-        (d) => (d.format === 'PDF' || d.format === 'EPUB') && !d.coverUrl && !d.hasCover,
+        (d) =>
+          (d.format === 'PDF' || d.format === 'EPUB') &&
+          !d.coverUrl &&
+          !d.hasCover &&
+          (!skipSanitized || !doneCoverIds.has(d.id)),
       ),
-    [filteredPublicDocs],
+    [filteredPublicDocs, skipSanitized, doneCoverIds],
+  );
+
+  const ignoredNamesCount = useMemo(
+    () =>
+      skipSanitized
+        ? filteredPublicDocs.filter((d) => doneNameIds.has(d.id)).length
+        : 0,
+    [filteredPublicDocs, skipSanitized, doneNameIds],
+  );
+
+  const ignoredCoversCount = useMemo(
+    () =>
+      skipSanitized
+        ? filteredPublicDocs.filter(
+            (d) =>
+              (d.format === 'PDF' || d.format === 'EPUB') &&
+              !d.coverUrl &&
+              !d.hasCover &&
+              doneCoverIds.has(d.id),
+          ).length
+        : 0,
+    [filteredPublicDocs, skipSanitized, doneCoverIds],
   );
 
   const renameSuggestions = useMemo(() => {
     const out: Array<{ id: string; format: string; before: string; after: string }> = [];
     for (const d of filteredPublicDocs) {
+      if (skipSanitized && doneNameIds.has(d.id)) continue;
+      const fmt = d.format.toUpperCase();
+      const useOnline = (formatRules[fmt] ?? defaultRuleForFormat(fmt)).online;
       const resolved = resolvedNames.get(d.id);
-      const after =
-        resolved ??
-        (d.format === 'EPUB' || d.author
-          ? formatBookDisplayName(d.title, d.author)
-          : cleanBookTitle(d.title));
+      // Para formatos em modo Online, exibe apenas sugestões vindas da consulta online real
+      // (não polui a lista com limpezas offline simples).
+      const after = useOnline
+        ? resolved
+        : (resolved ??
+          (fmt === 'EPUB' || d.author
+            ? formatBookDisplayName(d.title, d.author)
+            : cleanBookTitle(d.title)));
       if (after && after !== d.title) {
         out.push({ id: d.id, format: d.format, before: d.title, after });
       }
     }
     return out;
-  }, [filteredPublicDocs, resolvedNames]);
+  }, [filteredPublicDocs, resolvedNames, skipSanitized, doneNameIds, formatRules]);
 
   const visibleDupGroups = useMemo(() => {
     if (!dupGroups) return null;
@@ -261,116 +359,206 @@ export function SanitizeLibraryModal({
       selectionInitRef.current = false;
       return;
     }
+    const localCovers = loadIdSet(DONE_COVERS_KEY);
+    const localNames = loadIdSet(DONE_NAMES_KEY);
+    setDoneCoverIds(localCovers);
+    setDoneNameIds(localNames);
+    if (isTauriRuntime()) {
+      void Promise.all([
+        invokeCommand<string | null>('get_setting', { key: DONE_COVERS_KEY }).catch(() => null),
+        invokeCommand<string | null>('get_setting', { key: DONE_NAMES_KEY }).catch(() => null),
+        invokeCommand<string | null>('get_setting', { key: SKIP_DONE_KEY }).catch(() => null),
+      ]).then(([covRaw, nameRaw, skipRaw]) => {
+        if (skipRaw === 'true' || skipRaw === 'false') {
+          setSkipSanitized(skipRaw === 'true');
+        }
+        if (covRaw) {
+          try {
+            const arr = JSON.parse(covRaw) as unknown[];
+            const merged = new Set(localCovers);
+            for (const v of arr) if (typeof v === 'string') merged.add(v);
+            setDoneCoverIds(merged);
+          } catch { /* ignore */ }
+        }
+        if (nameRaw) {
+          try {
+            const arr = JSON.parse(nameRaw) as unknown[];
+            const merged = new Set(localNames);
+            for (const v of arr) if (typeof v === 'string') merged.add(v);
+            setDoneNameIds(merged);
+          } catch { /* ignore */ }
+        }
+      });
+    }
     if (!selectionInitRef.current) {
       selectionInitRef.current = true;
       setSelectedIds(new Set(renameSuggestions.map((s) => s.id)));
     }
-  }, [open, renameSuggestions]);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!open) return null;
 
   const canLookupOnline = (fmt: string) => fmt === 'EPUB' || fmt === 'PDF';
 
   const handleSanitizeNamesByRules = async () => {
-    const targets = filteredPublicDocs.filter((d) => canLookupOnline(d.format.toUpperCase()));
+    const targets = filteredPublicDocs.filter(
+      (d) =>
+        canLookupOnline(d.format.toUpperCase()) && (!skipSanitized || !doneNameIds.has(d.id)),
+    );
     if (targets.length === 0) {
-      setNameStatus('Nenhum arquivo selecionado nas extensões suportadas (EPUB / PDF).');
+      setNameStatus(
+        skipSanitized
+          ? 'Nenhum arquivo novo para analisar (todos já foram sanitizados).'
+          : 'Nenhum arquivo selecionado nas extensões suportadas (EPUB / PDF).',
+      );
       return;
     }
     setNameBusy(true);
+    nameCancelRef.current = false;
     setNameStatus(null);
     let found = 0;
     let saveErrors = 0;
     let offlineCount = 0;
     let onlineCount = 0;
+    let doneCount = 0;
     const nextMap = new Map(resolvedNames);
+    const succeededIds: string[] = [];
 
-    for (let i = 0; i < targets.length; i++) {
-      const doc = targets[i];
-      const fmt = doc.format.toUpperCase();
-      const useOnline = getRule(fmt).online;
-      setNameProgress({
-        current: i + 1,
-        total: targets.length,
-        filename: doc.title,
-        mode: useOnline ? 'online' : 'offline',
-      });
+    // Pool paralelo (6 requisições simultâneas) — deixa a sanitização de centenas de livros ~8-10x mais rápida.
+    const CONCURRENCY = 6;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < targets.length && !nameCancelRef.current) {
+        const myIdx = cursor++;
+        const doc = targets[myIdx];
+        const fmt = doc.format.toUpperCase();
+        const useOnline = getRule(fmt).online;
 
-      if (useOnline) {
-        onlineCount += 1;
-        try {
-          const meta = await fetchBookMetadataOnline(doc.title, doc.author);
-          if (meta?.title) {
-            const full = formatBookDisplayName(meta.title, meta.author ?? doc.author);
-            if (full && full !== doc.title) {
-              nextMap.set(doc.id, full);
-              found += 1;
-            }
-            const serialized = JSON.stringify(meta);
-            if (isTauriRuntime()) {
-              try {
-                await invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized });
-              } catch {
-                saveErrors += 1;
-              }
-            } else {
-              try {
-                localStorage.setItem(`cerne.meta.${doc.id}`, serialized);
-              } catch {
-                saveErrors += 1;
-              }
-            }
-          }
-        } catch {
-          // ignore individual failure
-        }
-      } else {
-        offlineCount += 1;
-        if (fmt === 'EPUB' && isTauriRuntime()) {
+        if (useOnline) {
+          onlineCount += 1;
           try {
-            const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>(
-              'read_document_bytes',
-              { fileId: doc.id },
-            );
-            const buf =
-              raw instanceof ArrayBuffer
-                ? raw
-                : raw instanceof Uint8Array
-                  ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
-                  : new Uint8Array(raw).buffer;
-            const meta = await extractEpubTitleAuthor(buf);
-            if (meta?.title || meta?.author) {
-              const full = formatBookDisplayName(
-                meta.title ?? doc.title,
-                meta.author ?? doc.author,
-              );
-              if (full && full !== doc.title) {
-                nextMap.set(doc.id, full);
-                found += 1;
+            const meta = await fetchBookMetadataOnline(doc.title, doc.author);
+            let docSaveFailed = false;
+              if (meta?.title) {
+                // Só substitui o título se o metadado online estiver em português;
+                // se vier em outro idioma (ex.: inglês), preserva o título original em português
+                // e só adiciona o autor caso o título ainda não contenha um autor ("— ").
+                const isPortugueseMeta = meta.language === 'Português';
+                const safeTitle = isPortugueseMeta ? meta.title : cleanBookTitle(doc.title);
+                const full =
+                  !isPortugueseMeta && safeTitle.includes(' — ')
+                    ? safeTitle
+                    : formatBookDisplayName(safeTitle, meta.author ?? doc.author);
+                if (full && full !== doc.title) {
+                  nextMap.set(doc.id, full);
+                  found += 1;
+                }
+                const serialized = JSON.stringify(meta);
+                if (isTauriRuntime()) {
+                  try {
+                    await invokeCommand('set_setting', { key: `meta.${doc.id}`, value: serialized });
+                  } catch {
+                    saveErrors += 1;
+                    docSaveFailed = true;
+                  }
+                } else {
+                  try {
+                    localStorage.setItem(`cerne.meta.${doc.id}`, serialized);
+                  } catch {
+                    saveErrors += 1;
+                    docSaveFailed = true;
+                  }
+                }
+                if (!docSaveFailed) succeededIds.push(doc.id);
               }
-            }
           } catch {
-            // ignore individual failure
+            // ignore individual failure — não marca como concluído
           }
         } else {
-          const cleaned =
-            doc.author ? formatBookDisplayName(doc.title, doc.author) : cleanBookTitle(doc.title);
-          if (cleaned && cleaned !== doc.title) {
-            nextMap.set(doc.id, cleaned);
-            found += 1;
+          offlineCount += 1;
+          if (fmt === 'EPUB' && isTauriRuntime()) {
+            try {
+              const raw = await invokeCommand<ArrayBuffer | Uint8Array | number[]>(
+                'read_document_bytes',
+                { fileId: doc.id },
+              );
+              const buf =
+                raw instanceof ArrayBuffer
+                  ? raw
+                  : raw instanceof Uint8Array
+                    ? (raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer)
+                    : new Uint8Array(raw).buffer;
+              const meta = await extractEpubTitleAuthor(buf);
+              if (meta?.title || meta?.author) {
+                const full = formatBookDisplayName(
+                  meta.title ?? doc.title,
+                  meta.author ?? doc.author,
+                );
+                if (full && full !== doc.title) {
+                  nextMap.set(doc.id, full);
+                  found += 1;
+                }
+              }
+              succeededIds.push(doc.id);
+            } catch {
+              // ignore individual failure
+            }
+          } else {
+            const cleaned =
+              doc.author ? formatBookDisplayName(doc.title, doc.author) : cleanBookTitle(doc.title);
+            if (cleaned && cleaned !== doc.title) {
+              nextMap.set(doc.id, cleaned);
+              found += 1;
+            }
+            succeededIds.push(doc.id);
           }
         }
+
+        doneCount += 1;
+        setNameProgress({
+          current: doneCount,
+          total: targets.length,
+          filename: doc.title,
+          mode: useOnline ? 'online' : 'offline',
+        });
       }
-    }
+    };
+
+    const workers = Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => worker());
+    await Promise.all(workers);
 
     setResolvedNames(nextMap);
+    // Seleciona automaticamente as novas sugestões encontradas para revisão imediata.
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const [id, suggested] of nextMap.entries()) {
+        const orig = targets.find((t) => t.id === id)?.title;
+        if (orig && suggested !== orig) next.add(id);
+      }
+      return next;
+    });
+    // Não marca como concluído quem acabou de gerar sugestão pendente — senão ela sumiria da lista antes da revisão.
+    setDoneNameIds((prev) => {
+      const nextDoneNames = new Set(prev);
+      for (const id of succeededIds) {
+        const suggested = nextMap.get(id);
+        const original = targets.find((t) => t.id === id)?.title;
+        const hasPendingSuggestion = Boolean(suggested && original && suggested !== original);
+        if (!hasPendingSuggestion) {
+          nextDoneNames.add(id);
+        }
+      }
+      saveIdSet(DONE_NAMES_KEY, nextDoneNames);
+      return nextDoneNames;
+    });
     setNameProgress(null);
     const errSuffix = saveErrors > 0 ? ` (${saveErrors} falha(s) ao salvar metadados)` : '';
+    const cancelSuffix = nameCancelRef.current ? ' · pausado' : '';
     const detail = `online: ${onlineCount}, offline: ${offlineCount}`;
     setNameStatus(
       found > 0
-        ? `${found} sugestão(ões) prontas (${detail})!${errSuffix}`
-        : `Nenhum nome adicional encontrado (${detail}).${errSuffix}`,
+        ? `${found} sugestão(ões) prontas (${detail}${cancelSuffix})!${errSuffix}`
+        : `Nenhum nome adicional encontrado (${detail}${cancelSuffix}).${errSuffix}`,
     );
     setNameBusy(false);
   };
@@ -387,9 +575,13 @@ export function SanitizeLibraryModal({
   const handleApplyRenames = () => {
     const targets = renameSuggestions.filter((s) => selectedIds.has(s.id));
     if (targets.length === 0) return;
+    const nextDoneNames = new Set(doneNameIds);
     for (const item of targets) {
       onRenameDocument(item.id, item.after);
+      nextDoneNames.add(item.id);
     }
+    setDoneNameIds(nextDoneNames);
+    saveIdSet(DONE_NAMES_KEY, nextDoneNames);
     showToast(`${targets.length} nome(s) sanitizado(s)!`);
     setSelectedIds(new Set());
   };
@@ -585,6 +777,27 @@ export function SanitizeLibraryModal({
               );
             })}
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-surface-border/60 pt-2">
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-ink-secondary">
+              <input
+                type="checkbox"
+                checked={skipSanitized}
+                onChange={toggleSkipSanitized}
+                className="h-3.5 w-3.5 accent-accent"
+              />
+              <span>Ignorar já sanitizados (fazer só dos novos)</span>
+            </label>
+            {(doneNameIds.size > 0 || doneCoverIds.size > 0) && (
+              <button
+                type="button"
+                onClick={resetSanitizedHistory}
+                className="rounded border border-surface-border bg-surface-card px-2 py-0.5 text-[10px] text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+              >
+                Reprocessar todos ({Math.max(doneNameIds.size, doneCoverIds.size)})
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Tabs */}
@@ -675,6 +888,7 @@ export function SanitizeLibraryModal({
                       onExtractCovers({
                         formats: enabledFormats.filter((f) => f === 'PDF' || f === 'EPUB'),
                         onlineFormats,
+                        skipIds: skipSanitized ? Array.from(doneCoverIds) : undefined,
                       })
                     }
                     disabled={missingCovers.length === 0}
@@ -683,6 +897,11 @@ export function SanitizeLibraryModal({
                     <BookImage className="h-4 w-4" />
                     Buscar capas ({missingCovers.length})
                   </button>
+                )}
+                {ignoredCoversCount > 0 && (
+                  <p className="mt-2 text-[10px] text-ink-muted">
+                    {ignoredCoversCount} arquivo(s) já processado(s) ignorado(s).
+                  </p>
                 )}
               </div>
 
@@ -710,8 +929,19 @@ export function SanitizeLibraryModal({
                     className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-accent-ink transition hover:opacity-90 disabled:opacity-50"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    {nameBusy ? 'Analisando…' : 'Analisar nomes pelas regras acima'}
+                    {nameBusy ? 'Analisando (6x paralelo)…' : 'Analisar nomes pelas regras acima'}
                   </button>
+                  {nameBusy && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        nameCancelRef.current = true;
+                      }}
+                      className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-1.5 text-[11px] font-medium text-warn transition hover:opacity-90"
+                    >
+                      Parar
+                    </button>
+                  )}
                 </div>
 
                 {nameProgress && (
@@ -741,6 +971,11 @@ export function SanitizeLibraryModal({
 
                 {nameStatus && !nameProgress && (
                   <div className="pt-1 text-[11px] text-ink-secondary">{nameStatus}</div>
+                )}
+                {ignoredNamesCount > 0 && (
+                  <div className="text-[10px] text-ink-muted">
+                    {ignoredNamesCount} arquivo(s) já sanitizado(s) ignorado(s).
+                  </div>
                 )}
               </div>
 

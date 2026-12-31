@@ -45,6 +45,25 @@ class CopyToTreeArg {
   var mimeType: String = "application/octet-stream"
 }
 
+@InvokeArg
+class OpenExternalFileArg {
+  var filePath: String = ""
+  var mimeType: String = "application/octet-stream"
+  var page: Int = 0
+}
+
+@InvokeArg
+class PdfPageCountArg {
+  var filePath: String = ""
+}
+
+@InvokeArg
+class RenderPdfPageArg {
+  var filePath: String = ""
+  var page: Int = 1
+  var dpi: Int = 130
+}
+
 /**
  * Plugin nativo Tauri v2 (Rust <-> Kotlin) — **não exposto ao JavaScript da WebView**.
  * Conecta o `kwallet.rs` e o `gdrive_sync.rs` ao `AndroidSecureStore` (AES-256-GCM no
@@ -389,6 +408,169 @@ class CerneAndroidPlugin(private val activity: Activity) : Plugin(activity) {
     }.start()
   }
 
+  @Command
+  fun openExternalFile(invoke: Invoke) {
+    val args = invoke.parseArgs(OpenExternalFileArg::class.java)
+    val srcFile = File(args.filePath)
+    if (!srcFile.isFile) {
+      invoke.reject("arquivo não encontrado para abrir externamente")
+      return
+    }
+    try {
+      val extDir = File(activity.cacheDir, "external_open")
+      extDir.mkdirs()
+      val target = File(extDir, srcFile.name)
+      if (srcFile.absolutePath != target.absolutePath) {
+        srcFile.copyTo(target, overwrite = true)
+      }
+      // Copia sidecar .sdr se existir (compatível com KOReader)
+      val srcSdr = File(srcFile.parentFile, "${srcFile.nameWithoutExtension}.sdr")
+      if (srcSdr.isDirectory) {
+        val dstSdr = File(extDir, srcSdr.name)
+        dstSdr.mkdirs()
+        srcSdr.listFiles()?.forEach { f ->
+          if (f.isFile) f.copyTo(File(dstSdr, f.name), overwrite = true)
+        }
+      }
+      val authority = "${activity.packageName}.fileprovider"
+      val uri = androidx.core.content.FileProvider.getUriForFile(activity, authority, target)
+      val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, args.mimeType.ifBlank { "*/*" })
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (args.page > 0) {
+          putExtra("page", args.page)
+          putExtra("PageNumber", args.page)
+          putExtra("com.adobe.reader.page", args.page)
+        }
+      }
+      val chooser = Intent.createChooser(intent, "Abrir com visualizador externo").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      activity.startActivity(chooser)
+      invoke.resolve(JSObject().apply { put("ok", true) })
+    } catch (e: Exception) {
+      invoke.reject("não foi possível abrir o arquivo em outro aplicativo: ${e.message}")
+    }
+  }
+
+  private val pdfRenderLock = Any()
+  private var cachedPdfPath: String? = null
+  private var cachedPfd: android.os.ParcelFileDescriptor? = null
+  private var cachedRenderer: android.graphics.pdf.PdfRenderer? = null
+
+  private fun closePdfRendererLocked() {
+    try { cachedRenderer?.close() } catch (_: Exception) {}
+    try { cachedPfd?.close() } catch (_: Exception) {}
+    cachedRenderer = null
+    cachedPfd = null
+    cachedPdfPath = null
+  }
+
+  private fun getOrOpenPdfRendererLocked(file: File): android.graphics.pdf.PdfRenderer {
+    val abs = file.absolutePath
+    val existing = cachedRenderer
+    if (existing != null && cachedPdfPath == abs) {
+      return existing
+    }
+    closePdfRendererLocked()
+
+    val pfd = android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    val renderer = try {
+      android.graphics.pdf.PdfRenderer(pfd)
+    } catch (e: Exception) {
+      try { pfd.close() } catch (_: Exception) {}
+      throw e
+    }
+    cachedPfd = pfd
+    cachedRenderer = renderer
+    cachedPdfPath = abs
+    return renderer
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onDestroy() {
+    synchronized(pdfRenderLock) {
+      closePdfRendererLocked()
+    }
+    super.onDestroy()
+  }
+
+  @Command
+  fun pdfPageCount(invoke: Invoke) {
+    val args = invoke.parseArgs(PdfPageCountArg::class.java)
+    val file = File(args.filePath)
+    if (!file.isFile) {
+      invoke.resolve(JSObject().apply { put("count", 0) })
+      return
+    }
+    Thread {
+      synchronized(pdfRenderLock) {
+        try {
+          val renderer = getOrOpenPdfRendererLocked(file)
+          invoke.resolve(JSObject().apply { put("count", renderer.pageCount) })
+        } catch (_: Exception) {
+          closePdfRendererLocked()
+          invoke.resolve(JSObject().apply { put("count", 0) })
+        }
+      }
+    }.start()
+  }
+
+  @Command
+  fun renderPdfPage(invoke: Invoke) {
+    val args = invoke.parseArgs(RenderPdfPageArg::class.java)
+    val file = File(args.filePath)
+    if (!file.isFile) {
+      invoke.reject("PDF não encontrado")
+      return
+    }
+    val targetPageIdx = (args.page - 1).coerceAtLeast(0)
+    val safeDpi = args.dpi.coerceIn(72, 160)
+    Thread {
+      synchronized(pdfRenderLock) {
+        try {
+          val renderer = getOrOpenPdfRendererLocked(file)
+          if (renderer.pageCount <= 0) {
+            invoke.reject("PDF sem páginas")
+            return@Thread
+          }
+          val idx = targetPageIdx.coerceIn(0, renderer.pageCount - 1)
+          renderer.openPage(idx).use { page ->
+            val scale = safeDpi / 72f
+            val maxDim = 1600
+            var width = (page.width * scale).toInt().coerceAtLeast(1)
+            var height = (page.height * scale).toInt().coerceAtLeast(1)
+            if (width > maxDim || height > maxDim) {
+              val shrink = minOf(maxDim.toFloat() / width, maxDim.toFloat() / height)
+              width = (width * shrink).toInt().coerceAtLeast(1)
+              height = (height * shrink).toInt().coerceAtLeast(1)
+            }
+            val bitmap = android.graphics.Bitmap.createBitmap(
+              width,
+              height,
+              android.graphics.Bitmap.Config.ARGB_8888
+            )
+            try {
+              bitmap.eraseColor(android.graphics.Color.WHITE)
+              page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+              // Nome único evita race condition entre escrita no Kotlin e leitura/remoção no Rust.
+              val outFile = File(activity.cacheDir, "cerne_pdf_page_${idx}_${safeDpi}_${System.nanoTime()}.jpg")
+              FileOutputStream(outFile).use { fos ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, fos)
+              }
+              invoke.resolve(JSObject().apply { put("path", outFile.absolutePath) })
+            } finally {
+              bitmap.recycle()
+            }
+          }
+        } catch (e: Exception) {
+          closePdfRendererLocked()
+          invoke.reject("falha ao renderizar página do PDF no Android: ${e.message}")
+        }
+      }
+    }.start()
+  }
+
   private fun findChildDocumentId(treeUri: Uri, parentDocId: String, targetName: String): String? {
     val resolver = activity.contentResolver
     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
@@ -439,13 +621,15 @@ class CerneAndroidPlugin(private val activity: Activity) : Plugin(activity) {
       DocumentsContract.Document.COLUMN_DOCUMENT_ID,
       DocumentsContract.Document.COLUMN_DISPLAY_NAME,
       DocumentsContract.Document.COLUMN_MIME_TYPE,
-      DocumentsContract.Document.COLUMN_SIZE
+      DocumentsContract.Document.COLUMN_SIZE,
+      DocumentsContract.Document.COLUMN_LAST_MODIFIED
     )
     resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
       val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
       val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
       val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
       val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+      val mtimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
       while (cursor.moveToNext()) {
         val childId = cursor.getString(idIdx) ?: continue
         val rawName = cursor.getString(nameIdx) ?: continue
@@ -454,12 +638,13 @@ class CerneAndroidPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val mime = cursor.getString(mimeIdx) ?: ""
         val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+        val lastModified = if (mtimeIdx >= 0 && !cursor.isNull(mtimeIdx)) cursor.getLong(mtimeIdx) else 0L
         val dst = File(targetDir, rawName)
         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
           val allowed = if (onlyProgressJson) {
             rawName == "progress"
           } else {
-            rawName == "files" || rawName == "covers" || rawName == "progress"
+            rawName == "files" || rawName == "covers" || rawName == "progress" || rawName == "vault" || rawName == "vault_blobs"
           }
           if (allowed) {
             dst.mkdirs()
@@ -468,12 +653,13 @@ class CerneAndroidPlugin(private val activity: Activity) : Plugin(activity) {
           continue
         }
         val isJson = rawName.endsWith(".json", ignoreCase = true)
+        val isMutableState = isJson || rawName.equals("vault_state.enc", ignoreCase = true)
         if (onlyProgressJson && !isJson) {
           continue
         }
-        // Arquivos JSON (cerne-sync.json e progress/*.json) podem mudar de conteúdo mantendo
-        // o mesmo tamanho em bytes; sempre atualiza JSONs, pulando apenas binários com mesmo tamanho.
-        if (!isJson && size >= 0 && dst.isFile && dst.length() == size) {
+        // JSONs e vault_state.enc podem mudar de conteúdo mantendo o mesmo tamanho em bytes;
+        // sempre atualiza esses arquivos, pulando apenas binários imutáveis com mesmo tamanho.
+        if (!isMutableState && size >= 0 && dst.isFile && dst.length() == size) {
           continue
         }
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
@@ -486,7 +672,9 @@ class CerneAndroidPlugin(private val activity: Activity) : Plugin(activity) {
           }
           if (tmp.isFile) {
             if (dst.exists()) dst.delete()
-            tmp.renameTo(dst)
+            if (tmp.renameTo(dst) && lastModified > 0L) {
+              dst.setLastModified(lastModified)
+            }
           }
         } catch (_: Exception) {
           if (tmp.exists()) tmp.delete()

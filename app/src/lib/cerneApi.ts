@@ -41,6 +41,8 @@ export interface LibraryDocument {
   format: DocFormat;
   sizeBytes: number;
   updatedAt: string;
+  updatedAtMs?: number;
+  readingUpdatedAtMs?: number;
   readingPercent: number;
   currentPage?: number;
   totalPages?: number;

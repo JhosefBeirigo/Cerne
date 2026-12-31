@@ -579,3 +579,51 @@ select optgroup {
 .cerne-slide-in-right {
   animation: cerne-slide-in-right 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Camada oficial do PDF.js v6 TextLayer para seleção/dicionário/citações alinhados pixel a pixel */
+.cerne-pdf-text-layer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+  --total-scale-factor: 1;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.cerne-pdf-text-layer span,
+.cerne-pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.cerne-pdf-text-layer > :not(.markedContent),
+.cerne-pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.cerne-pdf-text-layer .markedContent {
+  display: contents;
+}
+.cerne-pdf-text-layer ::selection {
+  background: rgba(90, 163, 140, 0.35);
+}

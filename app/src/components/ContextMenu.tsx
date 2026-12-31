@@ -1,4 +1,4 @@
-import { BookOpen, FolderInput, Pencil, RotateCcw, Star, Trash2 } from 'lucide-react';
+import { BookOpen, ExternalLink, FolderInput, Pencil, RotateCcw, Sparkles, Star, Trash2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { FolderItem, LibraryDocument } from '../lib/cerneApi';
 
@@ -14,6 +14,8 @@ interface ContextMenuProps {
   onMove: (docId: string, folderId: string) => void;
   onDelete: (id: string) => void;
   onRestore?: (id: string) => void;
+  onSanitizeBook?: (doc: LibraryDocument) => void;
+  onOpenExternal?: (doc: LibraryDocument) => void;
 }
 
 export function ContextMenu({
@@ -28,6 +30,8 @@ export function ContextMenu({
   onMove,
   onDelete,
   onRestore,
+  onSanitizeBook,
+  onOpenExternal,
 }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -126,6 +130,30 @@ export function ContextMenu({
             <Pencil className="h-3.5 w-3.5 text-ink-muted" />
             Renomear
           </button>
+          {onSanitizeBook && document.zone === 'public' && (document.format === 'EPUB' || document.format === 'PDF') && (
+            <button
+              className={itemCls}
+              onClick={() => {
+                onSanitizeBook(document);
+                onClose();
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-accent" />
+              Sanitizar (capa + nome)
+            </button>
+          )}
+          {onOpenExternal && document.zone === 'public' && (
+            <button
+              className={itemCls}
+              onClick={() => {
+                onOpenExternal(document);
+                onClose();
+              }}
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-ink-muted" />
+              Abrir em visualizador externo
+            </button>
+          )}
 
           {targetFolders.length > 0 && (
             <>

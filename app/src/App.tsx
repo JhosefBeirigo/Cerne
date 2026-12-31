@@ -73,6 +73,8 @@ interface BackendLibrarySnapshot {
     folder: string;
     format: DocFormat;
     size_bytes: number;
+    updated_at_ms?: number;
+    reading_updated_at_ms?: number | null;
     reading_percent: number;
     current_page?: number | null;
     total_pages?: number | null;
@@ -82,6 +84,50 @@ interface BackendLibrarySnapshot {
     has_cover?: boolean;
     deleted_at?: string | null;
   }[];
+}
+
+const RECENT_OPENED_STORAGE_KEY = 'cerne.recentOpened.v1';
+
+function loadRecentOpenedMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(RECENT_OPENED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, number> = {};
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          out[k] = v;
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function formatUpdatedAt(ms?: number, fallback = 'Local'): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return fallback;
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (sameDay) return `Hoje, ${hh}:${mm}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate()
+  ) {
+    return `Ontem, ${hh}:${mm}`;
+  }
+  return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
 }
 
 function parseTheme(saved: string | null): ThemeId {
@@ -125,6 +171,10 @@ function parseSettings(raw: string | null): AppSettings {
           : DEFAULT_SETTINGS.indexedFormats;
         return {
           defaultView: parsed.defaultView === 'list' ? 'list' : 'grid',
+          coverSize:
+            parsed.coverSize === 'compact' || parsed.coverSize === 'large'
+              ? parsed.coverSize
+              : 'normal',
           showContinueShelf:
             typeof parsed.showContinueShelf === 'boolean'
               ? parsed.showContinueShelf
@@ -208,6 +258,22 @@ export function App() {
   const [activeFilter, setActiveFilter] = useState<NavFilter>({ kind: 'all' });
   const [formatFilter, setFormatFilter] = useState<DocFormat | 'ALL'>('ALL');
   const [sortBy, setSortBy] = useState<SortBy>('recent');
+  const [recentOpenedMap, setRecentOpenedMap] = useState<Record<string, number>>(() =>
+    loadRecentOpenedMap(),
+  );
+  const openDocumentInReader = useCallback((docId: string) => {
+    const ts = Date.now();
+    setRecentOpenedMap((prev) => {
+      const next = { ...prev, [docId]: ts };
+      try {
+        localStorage.setItem(RECENT_OPENED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+    setReaderDocId(docId);
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [ftsMatchIds, setFtsMatchIds] = useState<Set<string> | null>(null);
   const [viewMode, setViewMode] = useState<'list' | 'grid'>(() => loadSavedSettings().defaultView);
@@ -226,7 +292,9 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [continueOpen, setContinueOpen] = useState(true);
+  const [continueOpen, setContinueOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  );
   const [fileDropActive, setFileDropActive] = useState(false);
   const [importProgress, setImportProgress] = useState<{
     folder_name: string;
@@ -371,7 +439,12 @@ export function App() {
             folder: d.folder,
             format: d.format,
             sizeBytes: d.size_bytes,
-            updatedAt: 'Local',
+            updatedAt: formatUpdatedAt(
+              d.reading_updated_at_ms || d.updated_at_ms || 0,
+              'Local',
+            ),
+            updatedAtMs: d.updated_at_ms ?? 0,
+            readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
             readingPercent: Math.round(d.reading_percent),
             currentPage: d.current_page ?? undefined,
             totalPages: d.total_pages ?? undefined,
@@ -496,7 +569,12 @@ export function App() {
                 folder: d.folder,
                 format: d.format,
                 sizeBytes: d.size_bytes,
-                updatedAt: 'Agora',
+                updatedAt: formatUpdatedAt(
+                  d.reading_updated_at_ms || d.updated_at_ms || 0,
+                  'Local',
+                ),
+                updatedAtMs: d.updated_at_ms ?? 0,
+                readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
                 readingPercent: Math.round(d.reading_percent),
                 currentPage: d.current_page ?? undefined,
                 totalPages: d.total_pages ?? undefined,
@@ -825,6 +903,7 @@ export function App() {
           (d) =>
             d.zone === 'public' &&
             !d.deletedAt &&
+            d.format !== 'PDF' &&
             d.readingPercent > 0 &&
             d.readingPercent < 100,
         )
@@ -885,13 +964,28 @@ export function App() {
       );
     });
 
-    if (sortBy === 'title') {
+    if (activeFilter.kind !== 'recent' && sortBy === 'title') {
       return [...list].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
     }
-    if (sortBy === 'progress') {
+    if (activeFilter.kind !== 'recent' && sortBy === 'progress') {
       return [...list].sort((a, b) => b.readingPercent - a.readingPercent);
     }
-    return list;
+    // Prioriza sempre livros efetivamente abertos/lidos (`recentOpenedMap` ou `readingUpdatedAtMs`),
+    // pois a importação em lote via Syncthing atribui o mesmo `local_mtime_ms` a todos os arquivos.
+    const lastReadOrOpen = (d: LibraryDocument) =>
+      Math.max(recentOpenedMap[d.id] ?? 0, d.readingUpdatedAtMs ?? 0);
+    return [...list].sort((a, b) => {
+      const aRead = lastReadOrOpen(a);
+      const bRead = lastReadOrOpen(b);
+      if (aRead > 0 || bRead > 0) {
+        if (aRead === 0) return 1;
+        if (bRead === 0) return -1;
+        if (bRead !== aRead) return bRead - aRead;
+      }
+      const mtimeDiff = (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0);
+      if (mtimeDiff !== 0) return mtimeDiff;
+      return a.title.localeCompare(b.title, 'pt-BR');
+    });
   }, [
     documents,
     activeFilter,
@@ -902,12 +996,28 @@ export function App() {
     ftsMatchIds,
     folders,
     settings.stacksPreset,
+    recentOpenedMap,
   ]);
 
   const selectedDoc = useMemo(
     () => filteredDocuments.find((d) => d.id === selectedId) ?? null,
     [filteredDocuments, selectedId],
   );
+
+  const isNotesActiveView = useMemo(
+    () =>
+      (activeFilter.kind === 'format' && activeFilter.format === 'MD') ||
+      (activeFilter.kind === 'stack' &&
+        (activeFilter.groupId === 'notas' ||
+          activeFilter.childId === 'notas' ||
+          activeFilter.childId === 'citacoes')) ||
+      (activeFilter.kind === 'folder' &&
+        /^(notas|citações|citacoes)$/i.test(
+          folders.find((f) => f.id === activeFilter.folderId)?.name ?? '',
+        )),
+    [activeFilter, folders],
+  );
+  const effectiveViewMode: 'list' | 'grid' = isNotesActiveView ? 'list' : viewMode;
 
   const conflictDoc = useMemo(
     () =>
@@ -1341,22 +1451,71 @@ export function App() {
     }
 
     const filesArr = Array.from(fileList);
+    if (filesArr.length === 0) return;
     if (isTauriRuntime() && targetFolder.zone === 'public') {
       void (async () => {
         const added: LibraryDocument[] = [];
         let failed = 0;
-        for (const file of filesArr) {
+        setImportProgress({
+          folder_name: targetFolder.name,
+          current: 0,
+          total: filesArr.length,
+          imported: 0,
+          skipped: 0,
+          filename: filesArr[0]?.name ?? '',
+        });
+        for (let idx = 0; idx < filesArr.length; idx++) {
+          const file = filesArr[idx];
+          setImportProgress({
+            folder_name: targetFolder.name,
+            current: idx + 1,
+            total: filesArr.length,
+            imported: added.length,
+            skipped: failed,
+            filename: file.name,
+          });
           if (file.size > 64 * 1024 * 1024) {
             failed++;
             continue;
           }
           try {
-            const buf = await file.arrayBuffer();
+            // Envio em chunks de 512 KB (base64) evita criar um Array JS de 50M+ inteiros
+            // e evita travamentos/GCs de 200MB+ no JavaBridge do Android.
+            const CHUNK_SIZE = 512 * 1024;
+            const uploadId = await invokeCommand<string>('import_file_init');
+            try {
+              for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+                const sliceBuf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+                const bytes = new Uint8Array(sliceBuf);
+                let binary = '';
+                const step = 0x8000;
+                for (let i = 0; i < bytes.length; i += step) {
+                  binary += String.fromCharCode(...bytes.subarray(i, i + step));
+                }
+                const chunkB64 = btoa(binary);
+                await invokeCommand('import_file_chunk', {
+                  uploadId,
+                  chunkB64,
+                });
+                const pctInFile = Math.min(99, Math.round(((offset + bytes.length) / Math.max(1, file.size)) * 100));
+                setImportProgress({
+                  folder_name: targetFolder.name,
+                  current: idx + 1,
+                  total: filesArr.length,
+                  imported: added.length,
+                  skipped: failed,
+                  filename: `${file.name} (${pctInFile}%)`,
+                });
+              }
+            } catch (chunkErr) {
+              void invokeCommand('import_file_abort', { uploadId }).catch(() => {});
+              throw chunkErr;
+            }
             const created = await invokeCommand<BackendLibrarySnapshot['documents'][number]>(
-              'import_file',
+              'import_file_commit',
               {
+                uploadId,
                 filename: file.name,
-                bytes: Array.from(new Uint8Array(buf)),
                 folderId: targetFolder.id,
               },
             );
@@ -1369,33 +1528,40 @@ export function App() {
               format: created.format,
               sizeBytes: created.size_bytes,
               updatedAt: 'Agora',
+              updatedAtMs: created.updated_at_ms ?? Date.now(),
               readingPercent: 0,
               downloaded: true,
               excerpt: created.excerpt,
             });
-            // Extrai capa automaticamente (1ª página do PDF ou capa do EPUB) e persiste.
-            if (created.format === 'PDF' || created.format === 'EPUB') {
-              void (created.format === 'PDF' ? extractPdfCover(buf) : extractEpubCover(buf))
-                .then((coverUrl) => {
-                  if (!coverUrl) return;
-                  void invokeCommand('save_cover', {
-                    fileId: created.id,
-                    coverDataUrl: coverUrl,
-                  })
-                    .then(() => {
-                      setCachedCover(created.id, coverUrl);
-                      setDocuments((prev) =>
-                        prev.map((d) => (d.id === created.id ? { ...d, hasCover: true } : d)),
-                      );
-                    })
-                    .catch(() => {});
-                })
+            // Extrai capa automaticamente apenas para arquivos menores (<= 20 MB) para não estourar RAM no Android.
+            if ((created.format === 'PDF' || created.format === 'EPUB') && file.size <= 20 * 1024 * 1024) {
+              void file
+                .arrayBuffer()
+                .then((buf) =>
+                  (created.format === 'PDF' ? extractPdfCover(buf) : extractEpubCover(buf)).then(
+                    (coverUrl) => {
+                      if (!coverUrl) return;
+                      void invokeCommand('save_cover', {
+                        fileId: created.id,
+                        coverDataUrl: coverUrl,
+                      })
+                        .then(() => {
+                          setCachedCover(created.id, coverUrl);
+                          setDocuments((prev) =>
+                            prev.map((d) => (d.id === created.id ? { ...d, hasCover: true } : d)),
+                          );
+                        })
+                        .catch(() => {});
+                    },
+                  ),
+                )
                 .catch(() => {});
             }
           } catch {
             failed++;
           }
         }
+        setImportProgress(null);
         if (added.length > 0) {
           setDocuments((prev) => [...added, ...prev]);
           setSelectedId(added[0].id);
@@ -1417,18 +1583,61 @@ export function App() {
       void (async () => {
         const added: LibraryDocument[] = [];
         let failed = 0;
-        for (const file of filesArr) {
+        setImportProgress({
+          folder_name: targetFolder.name,
+          current: 0,
+          total: filesArr.length,
+          imported: 0,
+          skipped: 0,
+          filename: filesArr[0]?.name ?? '',
+        });
+        for (let idx = 0; idx < filesArr.length; idx++) {
+          const file = filesArr[idx];
+          setImportProgress({
+            folder_name: targetFolder.name,
+            current: idx + 1,
+            total: filesArr.length,
+            imported: added.length,
+            skipped: failed,
+            filename: file.name,
+          });
           if (file.size > 64 * 1024 * 1024) {
             failed++;
             continue;
           }
           try {
-            const buf = await file.arrayBuffer();
+            const CHUNK_SIZE = 512 * 1024;
+            const uploadId = await invokeCommand<string>('import_file_init');
+            try {
+              for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+                const sliceBuf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+                const bytes = new Uint8Array(sliceBuf);
+                let binary = '';
+                const step = 0x8000;
+                for (let i = 0; i < bytes.length; i += step) {
+                  binary += String.fromCharCode(...bytes.subarray(i, i + step));
+                }
+                const chunkB64 = btoa(binary);
+                await invokeCommand('import_file_chunk', { uploadId, chunkB64 });
+                const pctInFile = Math.min(99, Math.round(((offset + bytes.length) / Math.max(1, file.size)) * 100));
+                setImportProgress({
+                  folder_name: targetFolder.name,
+                  current: idx + 1,
+                  total: filesArr.length,
+                  imported: added.length,
+                  skipped: failed,
+                  filename: `${file.name} (${pctInFile}%)`,
+                });
+              }
+            } catch (chunkErr) {
+              void invokeCommand('import_file_abort', { uploadId }).catch(() => {});
+              throw chunkErr;
+            }
             const created = await invokeCommand<BackendLibrarySnapshot['documents'][number]>(
-              'vault_put_file',
+              'vault_put_file_commit',
               {
+                uploadId,
                 logicalPath: `${targetFolder.name}/${file.name}`,
-                bytes: Array.from(new Uint8Array(buf)),
               },
             );
             added.push({
@@ -1448,6 +1657,7 @@ export function App() {
             failed++;
           }
         }
+        setImportProgress(null);
         if (added.length > 0) {
           setDocuments((prev) => [...added, ...prev]);
           setSelectedId(added[0].id);
@@ -1623,12 +1833,14 @@ export function App() {
       (options?.formats ?? ['PDF', 'EPUB']).map((f) => f.toUpperCase()),
     );
     const onlineSet = new Set((options?.onlineFormats ?? []).map((f) => f.toUpperCase()));
+    const skipSet = new Set(options?.skipIds ?? []);
     const targets = documentsRef.current.filter(
       (d) =>
         d.zone === 'public' &&
         !d.deletedAt &&
         !d.coverUrl &&
         !d.hasCover &&
+        !skipSet.has(d.id) &&
         (d.format === 'PDF' || d.format === 'EPUB') &&
         allowedFormats.has(d.format.toUpperCase()),
     );
@@ -1692,6 +1904,20 @@ export function App() {
           setDocuments((prev) =>
             prev.map((d) => (d.id === doc.id ? { ...d, hasCover: true } : d)),
           );
+          try {
+            const raw = localStorage.getItem('cerne.sanitize.doneCovers.v1');
+            const arr = raw ? (JSON.parse(raw) as unknown[]) : [];
+            const s = new Set(arr.filter((v): v is string => typeof v === 'string'));
+            s.add(doc.id);
+            const serialized = JSON.stringify(Array.from(s));
+            localStorage.setItem('cerne.sanitize.doneCovers.v1', serialized);
+            void invokeCommand('set_setting', {
+              key: 'cerne.sanitize.doneCovers.v1',
+              value: serialized,
+            }).catch(() => {});
+          } catch {
+            // ignore storage errors
+          }
           generated++;
         }
       } catch {
@@ -2065,7 +2291,12 @@ export function App() {
                 folder: d.folder,
                 format: d.format,
                 sizeBytes: d.size_bytes,
-                updatedAt: 'Agora',
+                updatedAt: formatUpdatedAt(
+                  d.reading_updated_at_ms || d.updated_at_ms || 0,
+                  'Local',
+                ),
+                updatedAtMs: d.updated_at_ms ?? 0,
+                readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
                 readingPercent: Math.round(d.reading_percent),
                 currentPage: d.current_page ?? undefined,
                 totalPages: d.total_pages ?? undefined,
@@ -2529,7 +2760,7 @@ export function App() {
             <button
               onClick={() => setViewMode('list')}
               className={`rounded-md p-1.5 transition ${
-                viewMode === 'list'
+                effectiveViewMode === 'list'
                   ? 'bg-surface-hover text-ink-primary'
                   : 'text-ink-muted hover:text-ink-primary'
               }`}
@@ -2540,7 +2771,7 @@ export function App() {
             <button
               onClick={() => setViewMode('grid')}
               className={`rounded-md p-1.5 transition ${
-                viewMode === 'grid'
+                effectiveViewMode === 'grid'
                   ? 'bg-surface-hover text-ink-primary'
                   : 'text-ink-muted hover:text-ink-primary'
               }`}
@@ -2561,7 +2792,7 @@ export function App() {
             onDeleteFolder={handleDeleteFolder}
             onMoveDocument={handleMoveDocument}
             onOpenAutoOrganize={() => setAutoOrgOpen(true)}
-            onOpenDocument={(docId) => setReaderDocId(docId)}
+            onOpenDocument={(docId) => openDocumentInReader(docId)}
           />
         ) : (
         <div className="flex-1 overflow-y-auto">
@@ -2583,7 +2814,7 @@ export function App() {
                   {continueReadingDocs.map((doc) => (
                     <button
                       key={doc.id}
-                      onClick={() => setReaderDocId(doc.id)}
+                      onClick={() => openDocumentInReader(doc.id)}
                       className="group flex items-center gap-3 rounded-xl border border-surface-border/80 bg-surface-card p-3 text-left transition hover:border-accent/50 hover:bg-surface-hover/50"
                     >
                       <div className="flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-surface-border bg-surface-panel text-[9px] font-semibold text-ink-muted shadow-sm">
@@ -2628,7 +2859,8 @@ export function App() {
             selectedId={selectedId}
             onSelect={setSelectedId}
             onContextMenu={(e, doc) => setContextMenu({ x: e.clientX, y: e.clientY, doc })}
-            viewMode={viewMode}
+            viewMode={effectiveViewMode}
+            coverSize={settings.coverSize ?? 'normal'}
             resetKey={`${JSON.stringify(activeFilter)}|${formatFilter}|${sortBy}|${searchQuery}`}
           />
         </div>
@@ -2679,7 +2911,7 @@ export function App() {
         <DetailPanel
           document={selectedDoc}
           onClose={() => setSelectedId(null)}
-          onOpenReader={(id) => setReaderDocId(id)}
+          onOpenReader={(id) => openDocumentInReader(id)}
           onOpenConflict={(id) => setConflictDocId(id)}
           onToggleFavorite={handleToggleFavorite}
           onUpdateCover={handleUpdateCover}
@@ -2699,6 +2931,47 @@ export function App() {
           }}
           onUpdateProgress={handleUpdateProgress}
           onUpdateContent={handleUpdateContent}
+          onLibraryChanged={() => {
+            if (!isTauriRuntime()) return;
+            void invokeCommand<BackendLibrarySnapshot>('list_library')
+              .then((snap) => {
+                setFolders((prev) => [
+                  ...snap.folders,
+                  ...prev.filter((f) => f.zone === 'vault'),
+                ]);
+                setDocuments((prev) => {
+                  const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+                  return [
+                    ...snap.documents.map((d) => ({
+                      id: d.id,
+                      zone: d.zone,
+                      title: d.title,
+                      logicalPath: d.logical_path,
+                      folder: d.folder,
+                      format: d.format,
+                      sizeBytes: d.size_bytes,
+                      updatedAt: formatUpdatedAt(
+                        recentOpenedMap[d.id] || d.reading_updated_at_ms || d.updated_at_ms || 0,
+                        'Local',
+                      ),
+                      updatedAtMs: d.updated_at_ms ?? 0,
+                      readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
+                      readingPercent: Math.round(d.reading_percent),
+                      currentPage: d.current_page ?? undefined,
+                      totalPages: d.total_pages ?? undefined,
+                      downloaded: d.downloaded,
+                      favorite: favMap.get(d.id) ?? false,
+                      excerpt: d.excerpt,
+                      coverUrl: d.cover_url ?? undefined,
+                      hasCover: Boolean(d.has_cover || d.cover_url),
+                      deletedAt: d.deleted_at ?? undefined,
+                    })),
+                    ...prev.filter((d) => d.zone === 'vault'),
+                  ];
+                });
+              })
+              .catch(() => {});
+          }}
         />
       )}
 
@@ -2715,6 +2988,68 @@ export function App() {
           onMove={handleMoveDocument}
           onDelete={handleDeleteDocument}
           onRestore={handleRestoreDocument}
+          onSanitizeBook={(doc) => {
+            showToast(`Buscando capa e nome online de "${doc.title}"…`);
+            void (async () => {
+              try {
+                const { fetchBookMetadataOnline, fetchCoverAsDataUrl } = await import(
+                  './lib/metadataEnricher'
+                );
+                const { cleanBookTitle, formatBookDisplayName } = await import(
+                  './lib/filenameSanitizer'
+                );
+                const meta = await fetchBookMetadataOnline(doc.title, doc.author);
+                if (!meta) {
+                  showToast('Nenhum metadado online encontrado para este livro.');
+                  return;
+                }
+                const isPt = meta.language === 'Português';
+                const safeTitle = meta.title && isPt ? meta.title : cleanBookTitle(doc.title);
+                const nextTitle =
+                  !isPt && safeTitle.includes(' — ')
+                    ? safeTitle
+                    : formatBookDisplayName(safeTitle, meta.author ?? doc.author);
+                if (nextTitle && nextTitle !== doc.title) {
+                  handleRenameDocument(doc.id, nextTitle);
+                }
+                if (isTauriRuntime()) {
+                  void invokeCommand('set_setting', {
+                    key: `meta.${doc.id}`,
+                    value: JSON.stringify(meta),
+                  }).catch(() => {});
+                } else {
+                  try {
+                    localStorage.setItem(`cerne.meta.${doc.id}`, JSON.stringify(meta));
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (meta.coverUrl) {
+                  const dataUrl = await fetchCoverAsDataUrl(meta.coverUrl);
+                  if (dataUrl) {
+                    handleUpdateCover(doc.id, dataUrl);
+                  }
+                }
+                showToast(`"${nextTitle}" sanitizado com sucesso!`);
+              } catch {
+                showToast('Falha ao sanitizar livro online.');
+              }
+            })();
+          }}
+          onOpenExternal={(doc) => {
+            if (!isTauriRuntime() || doc.zone !== 'public') return;
+            void invokeCommand<string>('open_in_external_viewer', {
+              fileId: doc.id,
+              page: doc.currentPage ?? null,
+              percent: doc.readingPercent ?? null,
+            })
+              .then((msg) => showToast(msg))
+              .catch((err) =>
+                showToast(
+                  typeof err === 'string' ? err : 'Falha ao abrir em visualizador externo.',
+                ),
+              );
+          }}
         />
       )}
 

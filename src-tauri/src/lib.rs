@@ -113,6 +113,8 @@ pub struct DocumentDto {
     pub folder: String,
     pub format: String,
     pub size_bytes: i64,
+    pub updated_at_ms: i64,
+    pub reading_updated_at_ms: Option<i64>,
     pub reading_percent: f64,
     pub current_page: Option<u32>,
     pub total_pages: Option<u32>,
@@ -548,6 +550,8 @@ fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
                 folder: f.parent_folder_id.unwrap_or_default(),
                 format: ext_to_format(&f.extension),
                 size_bytes: f.size_bytes,
+                updated_at_ms: f.local_mtime_ms.unwrap_or(0),
+                reading_updated_at_ms: f.reading_updated_at_ms,
                 reading_percent: f.reading_percent,
                 current_page,
                 total_pages,
@@ -727,6 +731,8 @@ fn create_note(
         folder: folder.id,
         format: "MD".to_string(),
         size_bytes,
+        updated_at_ms: now,
+        reading_updated_at_ms: None,
         reading_percent: 0.0,
         current_page: None,
         total_pages: None,
@@ -736,6 +742,118 @@ fn create_note(
         has_cover: false,
         deleted_at: None,
     })
+}
+
+fn decode_b64_chunk(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut buf = [0u8; 4];
+    let mut len = 0usize;
+    let mut pad = 0usize;
+    for &b in bytes {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            pad += 1;
+            buf[len] = 0;
+            len += 1;
+        } else if let Some(v) = val(b) {
+            buf[len] = v;
+            len += 1;
+        } else {
+            return Err("chunk base64 inválido".to_string());
+        }
+        if len == 4 {
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if pad < 2 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+            }
+            if pad < 1 {
+                out.push((buf[2] << 6) | buf[3]);
+            }
+            len = 0;
+            pad = 0;
+        }
+    }
+    if len != 0 {
+        return Err("chunk base64 incompleto".to_string());
+    }
+    Ok(out)
+}
+
+fn safe_upload_tmp_path(data_dir: &Path, upload_id: &str) -> Result<PathBuf, String> {
+    if !upload_id.starts_with("up-")
+        || upload_id.len() > 48
+        || !upload_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    {
+        return Err("identificador de upload inválido".to_string());
+    }
+    let dir = data_dir.join("tmp");
+    fs::create_dir_all(&dir).map_err(|_| "falha ao criar pasta temporária".to_string())?;
+    Ok(dir.join(upload_id))
+}
+
+#[tauri::command]
+fn import_file_init(state: State<'_, AppState>) -> Result<String, String> {
+    let id = format!("up-{}", random_hex_id(16)?);
+    let path = safe_upload_tmp_path(&state.data_dir, &id)?;
+    fs::File::create(&path).map_err(|_| "falha ao iniciar upload temporário".to_string())?;
+    Ok(id)
+}
+
+#[tauri::command]
+fn import_file_chunk(
+    state: State<'_, AppState>,
+    upload_id: String,
+    chunk_b64: String,
+) -> Result<(), String> {
+    use std::io::Write;
+    let path = safe_upload_tmp_path(&state.data_dir, &upload_id)?;
+    let decoded = decode_b64_chunk(&chunk_b64)?;
+    let meta = fs::metadata(&path).map_err(|_| "upload temporário não encontrado".to_string())?;
+    if meta.len().saturating_add(decoded.len() as u64) > MAX_IMPORT_BYTES as u64 {
+        let _ = fs::remove_file(&path);
+        return Err("arquivo excede o limite de 64 MiB".to_string());
+    }
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .map_err(|_| "falha ao gravar chunk temporário".to_string())?;
+    f.write_all(&decoded)
+        .map_err(|_| "falha ao gravar dados do arquivo".to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn import_file_abort(state: State<'_, AppState>, upload_id: String) -> Result<(), String> {
+    if let Ok(path) = safe_upload_tmp_path(&state.data_dir, &upload_id) {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_file_commit(
+    state: State<'_, AppState>,
+    upload_id: String,
+    filename: String,
+    folder_id: String,
+) -> Result<DocumentDto, String> {
+    let path = safe_upload_tmp_path(&state.data_dir, &upload_id)?;
+    let bytes = fs::read(&path).map_err(|_| "falha ao ler arquivo temporário".to_string())?;
+    let _ = fs::remove_file(&path);
+    import_file(state, filename, bytes, folder_id).await
 }
 
 /// Importa um arquivo local (PDF, EPUB, DOCX, MD, TXT) para a Zona Pública, persiste em disco/SQLite
@@ -889,6 +1007,8 @@ async fn import_file(
         folder: folder.id,
         format: ext_to_format(&ext),
         size_bytes,
+        updated_at_ms: now_ms(),
+        reading_updated_at_ms: None,
         reading_percent: 0.0,
         current_page: None,
         total_pages: None,
@@ -1128,6 +1248,318 @@ fn update_note(state: State<'_, AppState>, file_id: String, content: String) -> 
         .map_err(|_| "não foi possível atualizar a nota".to_string())?;
     let _ = db.enqueue_outbox_file("UPLOAD", &file_id, None, now);
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SaveQuoteResult {
+    pub note_id: String,
+    pub note_title: String,
+    pub created: bool,
+}
+
+fn sanitize_external_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '-',
+            _ if c.is_control() => ' ',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "documento".to_string()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+/// Salva uma citação de um livro em uma nota Markdown dedicada (`Citações — <Livro>.md`).
+/// Se a nota daquele livro já existir, acrescenta a nova citação dentro dela.
+#[tauri::command]
+fn save_book_quote(
+    state: State<'_, AppState>,
+    book_title: String,
+    quote: String,
+    author: Option<String>,
+    page: Option<u32>,
+    comment: Option<String>,
+) -> Result<SaveQuoteResult, String> {
+    let clean_quote = quote.trim();
+    if clean_quote.is_empty() {
+        return Err("selecione um trecho para salvar como citação".to_string());
+    }
+    let mut clean_book = sanitize_external_filename(&book_title);
+    while clean_book.len() > 100 {
+        clean_book.pop();
+    }
+    let clean_book = clean_book.trim().to_string();
+    let note_title = format!("Citações — {clean_book}");
+    let target_filename = normalize_logical_path_nfc(&format!("{note_title}.md"));
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(p) = page.filter(|p| *p > 0) {
+        meta_parts.push(format!("pág. {p}"));
+    }
+    let now = now_ms();
+    let block_quote: String = clean_quote
+        .lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut entry = format!("\n{block_quote}\n");
+    if !meta_parts.is_empty() {
+        entry.push_str(&format!("> — {}\n", meta_parts.join(" · ")));
+    }
+    if let Some(c) = comment.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        entry.push_str(&format!("\n*Nota:* {c}\n"));
+    }
+
+    let existing = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        let files = db
+            .list_active_files()
+            .map_err(|_| "falha ao listar arquivos".to_string())?;
+        files.into_iter().find(|f| {
+            f.extension.eq_ignore_ascii_case("md")
+                && f.filename.eq_ignore_ascii_case(&target_filename)
+        })
+    };
+
+    if let Some(existing_file) = existing {
+        let target_path = safe_local_file_path(&state.data_dir, &existing_file.id)?;
+        let current = fs::read_to_string(&target_path).unwrap_or_default();
+        let separator = if current.trim_end().is_empty() {
+            ""
+        } else {
+            "\n---\n"
+        };
+        let next_content = format!("{}{separator}{entry}", current.trim_end());
+        let bytes = next_content.as_bytes();
+        if bytes.len() > MAX_NOTE_BYTES {
+            return Err("a nota de citações deste livro atingiu o limite de 2 MiB".to_string());
+        }
+        let size_bytes = i64::try_from(bytes.len()).map_err(|_| "tamanho inválido".to_string())?;
+        let digest = sha256_hex(bytes);
+        write_private_file_atomic(&target_path, bytes)?;
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.update_file_content(&existing_file.id, &next_content, size_bytes, &digest, now)
+            .map_err(|_| "falha ao atualizar nota de citações".to_string())?;
+        let _ = db.enqueue_outbox_file("UPLOAD", &existing_file.id, None, now);
+        return Ok(SaveQuoteResult {
+            note_id: existing_file.id,
+            note_title,
+            created: false,
+        });
+    }
+
+    // Garante uma pasta de notas/citações existente.
+    let folder = {
+        let mut db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        let folders = db
+            .list_user_folders()
+            .map_err(|_| "falha ao listar pastas".to_string())?;
+        if let Some(f) = folders
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case("Citações") || f.name.eq_ignore_ascii_case("Citacoes"))
+            .or_else(|| folders.iter().find(|f| f.name.eq_ignore_ascii_case("Notas")))
+            .cloned()
+        {
+            f
+        } else {
+            let folder_id = format!("fld-{}", random_hex_id(8)?);
+            db.create_user_folder(&folder_id, "Citações", now)
+                .map_err(|_| "não foi possível criar pasta Citações".to_string())?;
+            db.list_user_folders()
+                .map_err(|_| "falha ao listar pastas".to_string())?
+                .into_iter()
+                .find(|f| f.id == folder_id)
+                .or_else(|| folders.into_iter().next())
+                .ok_or_else(|| "nenhuma pasta disponível para salvar citações".to_string())?
+        }
+    };
+
+    let mut initial = format!("# {clean_book}\n");
+    if let Some(a) = author.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        initial.push_str(&format!("*{a}*\n"));
+    }
+    initial.push_str(&entry);
+
+    let bytes = initial.as_bytes();
+    let size_bytes = i64::try_from(bytes.len()).map_err(|_| "tamanho inválido".to_string())?;
+    let relative_path = normalize_logical_path_nfc(&format!("{}/{target_filename}", folder.logical_path));
+    validate_logical_path(&relative_path).map_err(|_| "caminho lógico inválido".to_string())?;
+
+    let id = format!("doc-{}", random_hex_id(16)?);
+    let digest = sha256_hex(bytes);
+    let target_file = safe_local_file_path(&state.data_dir, &id)?;
+    write_private_file_atomic(&target_file, bytes)?;
+
+    let mut db = state
+        .db
+        .lock()
+        .map_err(|_| "erro de lock no banco".to_string())?;
+    db.insert_local_file(&NewLocalFile {
+        id: &id,
+        parent_folder_id: Some(&folder.id),
+        relative_path: &relative_path,
+        filename: &target_filename,
+        extension: "md",
+        mime_type: ext_to_mime("md"),
+        size_bytes,
+        sha256: &digest,
+        now_ms: now,
+        body_text: Some(&initial),
+    })
+    .map_err(|_| {
+        let _ = fs::remove_file(&target_file);
+        "não foi possível registrar a nota de citações".to_string()
+    })?;
+    let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now);
+
+    Ok(SaveQuoteResult {
+        note_id: id,
+        note_title,
+        created: true,
+    })
+}
+
+/// Exporta o documento para uma pasta temporária com sidecar `.sdr/metadata.<ext>.lua` (compatível
+/// com KOReader) contendo a página/percentual atual, e abre em um visualizador externo.
+#[tauri::command]
+fn open_in_external_viewer(
+    state: State<'_, AppState>,
+    file_id: String,
+    page: Option<u32>,
+    percent: Option<f64>,
+) -> Result<String, String> {
+    let src_path = safe_local_file_path(&state.data_dir, &file_id)?;
+    if !src_path.is_file() {
+        return Err("arquivo local não encontrado".to_string());
+    }
+    let rec = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|_| "erro de lock no banco".to_string())?;
+        db.list_active_files()
+            .map_err(|_| "falha ao consultar biblioteca".to_string())?
+            .into_iter()
+            .find(|f| f.id == file_id)
+            .ok_or_else(|| "documento não encontrado".to_string())?
+    };
+
+    let ext = rec.extension.to_ascii_lowercase();
+    let safe_name = sanitize_external_filename(&rec.filename);
+    let final_name = if safe_name.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        safe_name
+    } else {
+        format!("{safe_name}.{ext}")
+    };
+    let stem = Path::new(&final_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("documento");
+
+    let ext_dir = state.data_dir.join("external_open");
+    fs::create_dir_all(&ext_dir)
+        .map_err(|_| "falha ao criar pasta temporária de abertura externa".to_string())?;
+    let dst_path = ext_dir.join(&final_name);
+    fs::copy(&src_path, &dst_path)
+        .map_err(|_| "falha ao copiar arquivo para abertura externa".to_string())?;
+
+    let (saved_page, _saved_total) = parse_page_position(rec.reading_position_ref.as_deref());
+    let effective_page = page.filter(|p| *p > 0).or(saved_page).unwrap_or(0);
+    let effective_pct = percent
+        .unwrap_or(rec.reading_percent)
+        .clamp(0.0, 100.0)
+        / 100.0;
+
+    // Exporta sidecar KOReader open-source (.sdr/metadata.<ext>.lua)
+    let sdr_dir = ext_dir.join(format!("{stem}.sdr"));
+    if fs::create_dir_all(&sdr_dir).is_ok() {
+        let mut lua = String::from("-- Exportado pelo Cerne (compatível com KOReader)\nreturn {\n");
+        lua.push_str(&format!("    [\"percent_finished\"] = {effective_pct:.6},\n"));
+        lua.push_str("    [\"summary\"] = {\n        [\"status\"] = \"reading\",\n    },\n");
+        if effective_page > 0 {
+            lua.push_str(&format!("    [\"last_page\"] = {effective_page},\n"));
+        }
+        if let Some(pos) = rec.reading_position_ref.as_deref() {
+            if pos.starts_with("epubcfi(") {
+                let escaped = pos.replace('\\', "\\\\").replace('"', "\\\"");
+                lua.push_str(&format!("    [\"cerne_epubcfi\"] = \"{escaped}\",\n"));
+            }
+        }
+        lua.push_str("}\n");
+        let _ = fs::write(sdr_dir.join(format!("metadata.{ext}.lua")), lua);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        android_bridge::open_external_file(
+            &dst_path.to_string_lossy(),
+            &rec.mime_type,
+            effective_page,
+        )?;
+        return Ok("Aberto no seletor de visualizadores do Android".to_string());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        use std::process::{Command, Stdio};
+        let path_str = dst_path.to_string_lossy().to_string();
+
+        // Em PDF com página conhecida, tenta leitores Linux que aceitam flag de página.
+        if ext == "pdf" && effective_page > 0 {
+            let page_str = effective_page.to_string();
+            let candidates: &[(&str, &[&str])] = &[
+                ("okular", &["-p", &page_str, &path_str]),
+                ("evince", &["-p", &page_str, &path_str]),
+                ("zathura", &["-P", &page_str, &path_str]),
+                ("mupdf", &[&path_str, &page_str]),
+            ];
+            for (bin, args) in candidates {
+                if let Ok(mut cmd) = Command::new(bin)
+                    .args(*args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    if let Ok(Some(status)) = cmd.try_wait() {
+                        if !status.success() {
+                            continue;
+                        }
+                    }
+                    return Ok(format!("Aberto em {bin} na página {effective_page}"));
+                }
+            }
+        }
+
+        Command::new("xdg-open")
+            .arg(&path_str)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("falha ao abrir visualizador externo: {e}"))?;
+        if effective_page > 0 {
+            Ok(format!(
+                "Aberto no aplicativo padrão (sidecar .sdr exportado com pág. {effective_page})"
+            ))
+        } else {
+            Ok("Aberto no aplicativo padrão (sidecar .sdr exportado)".to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -2063,7 +2495,11 @@ async fn pdf_page_count(
             }
             Ok(None)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "android")]
+        {
+            return android_bridge::pdf_page_count(&pdf_path.to_string_lossy());
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let _ = pdf_path;
             Ok(None)
@@ -2147,10 +2583,18 @@ async fn render_pdf_page(
 
             Err("nenhum renderizador PDF nativo disponível (instale `mupdf-tools`)".to_string())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "android")]
+        {
+            return android_bridge::render_pdf_page(
+                &pdf_path.to_string_lossy(),
+                safe_page,
+                safe_dpi,
+            );
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let _ = (pdf_path, safe_page, safe_dpi);
-            Err("renderização PDF nativa disponível apenas no Linux".to_string())
+            Err("renderização PDF nativa disponível apenas no Linux/Android".to_string())
         }
     })
     .await
@@ -2543,6 +2987,8 @@ fn entry_to_vault_doc(
         folder: folder_id.clone(),
         format: ext_to_format(&ext),
         size_bytes: vault_store::blob_ciphertext_size(data_dir, &entry.head_blob_uuid),
+        updated_at_ms: 0,
+        reading_updated_at_ms: None,
         reading_percent: 0.0,
         current_page: None,
         total_pages: None,
@@ -2630,6 +3076,20 @@ async fn vault_put_file(
     })
     .await
     .map_err(|_| "falha ao gravar arquivo no Cofre E2EE".to_string())?
+}
+
+#[tauri::command]
+async fn vault_put_file_commit(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    upload_id: String,
+    logical_path: String,
+    entry_id: Option<String>,
+) -> Result<DocumentDto, String> {
+    let path = safe_upload_tmp_path(&state.data_dir, &upload_id)?;
+    let bytes = fs::read(&path).map_err(|_| "falha ao ler arquivo temporário do Cofre".to_string())?;
+    let _ = fs::remove_file(&path);
+    vault_put_file(app, logical_path, bytes, entry_id).await
 }
 
 #[tauri::command]
@@ -2779,10 +3239,16 @@ pub fn run() {
             delete_folder,
             create_note,
             import_file,
+            import_file_init,
+            import_file_chunk,
+            import_file_abort,
+            import_file_commit,
             import_folder_dialog,
             read_note_content,
             read_document_bytes,
             update_note,
+            save_book_quote,
+            open_in_external_viewer,
             update_reading_progress,
             get_cover,
             save_cover,
@@ -2806,6 +3272,7 @@ pub fn run() {
             vault_lock,
             vault_list,
             vault_put_file,
+            vault_put_file_commit,
             vault_read_file,
             vault_delete_entry,
             gdrive_sync::gdrive_status,

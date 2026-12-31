@@ -1,14 +1,40 @@
-/** Cache LRU em memória (por contagem e bytes) para carregamento sob demanda (lazy) de capas via IPC `get_cover`. */
+/** Cache LRU em memória (por contagem e bytes) com fila de concorrência para carregamento sob demanda (lazy) de capas via IPC `get_cover`. */
 
 import { invokeCommand, isTauriRuntime } from './tauriBridge';
 
-const MAX_CACHED_COVERS = 80;
-const MAX_CACHED_BYTES = 24 * 1024 * 1024; // 24 MiB aproximados
+const IS_ANDROID = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+const MAX_CACHED_COVERS = IS_ANDROID ? 48 : 80;
+const MAX_CACHED_BYTES = (IS_ANDROID ? 12 : 24) * 1024 * 1024;
 const MAX_ENTRY_BYTES = 4 * 1024 * 1024; // ignora capas individuais gigantes
+const MAX_CONCURRENT_IPC = IS_ANDROID ? 2 : 4;
+
 const cache = new Map<string, string | null>();
 const inflight = new Map<string, Promise<string | null>>();
 const versions = new Map<string, number>();
 let totalBytes = 0;
+
+let activeIpc = 0;
+const queue: Array<() => void> = [];
+
+function runQueued<T>(fn: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const start = () => {
+      activeIpc++;
+      fn()
+        .then(resolve, reject)
+        .finally(() => {
+          activeIpc--;
+          const next = queue.shift();
+          if (next) next();
+        });
+    };
+    if (activeIpc < MAX_CONCURRENT_IPC) {
+      start();
+    } else {
+      queue.push(start);
+    }
+  });
+}
 
 function entryBytes(val: string | null): number {
   return val ? val.length : 0; // strings base64 são ASCII (1 byte/char no V8/JSC)
@@ -56,7 +82,7 @@ export function loadCoverLazy(fileId: string): Promise<string | null> {
   if (existing) return existing;
 
   const myVersion = versions.get(fileId) ?? 0;
-  const task = invokeCommand<string | null>('get_cover', { fileId })
+  const task = runQueued(() => invokeCommand<string | null>('get_cover', { fileId }))
     .then((url) => {
       const normalized = url ?? null;
       if ((versions.get(fileId) ?? 0) === myVersion) {
