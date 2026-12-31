@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -7,7 +8,7 @@ interface MarkdownNoteReaderProps {
   borderColor: string;
 }
 
-export default function MarkdownNoteReader({
+const MarkdownNoteReader = memo(function MarkdownNoteReader({
   content,
   textColor,
   borderColor,
@@ -103,4 +104,6 @@ export default function MarkdownNoteReader({
       </ReactMarkdown>
     </article>
   );
-}
+});
+
+export default MarkdownNoteReader;

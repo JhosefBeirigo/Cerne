@@ -10,8 +10,11 @@
 #[cfg(target_os = "android")]
 mod android_bridge;
 mod cloud_providers;
+mod cover_commands;
 mod gdrive_sync;
 mod kwallet;
+mod offline_dict;
+mod pdf_commands;
 mod reading_sync;
 mod syncthing_bundle;
 mod vault_store;
@@ -22,6 +25,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use cover_commands::list_cover_versions;
+pub(crate) use cover_commands::safe_cover_file_path;
 
 use core_domain::{normalize_logical_path_nfc, validate_entity_id, validate_logical_path};
 use rand::RngCore;
@@ -39,10 +45,10 @@ use zeroize::Zeroizing;
 
 const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB
 const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024; // 64 MiB
-const MAX_COVER_DATA_URL_BYTES: usize = 6 * 1024 * 1024; // 6 MiB base64 (~4.5 MiB imagem)
 const MAX_PASSWORD_BYTES: usize = 1024;
 const MIN_PASSWORD_CHARS: usize = 10;
 const VAULT_AUTO_LOCK_MS: i64 = 5 * 60 * 1000; // 5 min de inatividade
+const NOTE_EXCERPT_SETTING_PREFIX: &str = "note.excerpt.";
 
 struct UnlockedVault {
     dek: Dek,
@@ -113,6 +119,7 @@ pub struct DocumentDto {
     pub folder: String,
     pub format: String,
     pub size_bytes: i64,
+    pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub reading_updated_at_ms: Option<i64>,
     pub reading_percent: f64,
@@ -122,6 +129,7 @@ pub struct DocumentDto {
     pub excerpt: String,
     pub cover_url: Option<String>,
     pub has_cover: bool,
+    pub cover_version: Option<i64>,
     pub deleted_at: Option<String>,
 }
 
@@ -152,7 +160,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn random_hex_id(bytes_len: usize) -> Result<String, String> {
+pub(crate) fn random_hex_id(bytes_len: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes_len];
     rand::rngs::OsRng
         .try_fill_bytes(&mut buf)
@@ -175,17 +183,7 @@ fn safe_local_file_path(data_dir: &Path, file_id: &str) -> Result<PathBuf, Strin
     Ok(candidate)
 }
 
-fn safe_cover_file_path(data_dir: &Path, file_id: &str) -> Result<PathBuf, String> {
-    validate_entity_id(file_id).map_err(|_| "identificador de arquivo inválido".to_string())?;
-    let covers_dir = data_dir.join("covers");
-    let candidate = covers_dir.join(format!("{file_id}.cover"));
-    if candidate.parent() != Some(covers_dir.as_path()) {
-        return Err("caminho de capa fora do diretório de dados".to_string());
-    }
-    Ok(candidate)
-}
-
-fn open_readonly_safe(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_readonly_safe(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -196,39 +194,22 @@ fn open_readonly_safe(path: &Path) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
-fn is_valid_cover_data_url(url: &str) -> bool {
-    if url.len() > MAX_COVER_DATA_URL_BYTES {
-        return false;
-    }
-    // Verifica prefixo + assinatura mágica base64 (PNG=iVBORw0K, JPEG=/9j/, WebP=UklGR).
-    if let Some(b64) = url.strip_prefix("data:image/png;base64,") {
-        return b64.starts_with("iVBORw0K");
-    }
-    if let Some(b64) = url.strip_prefix("data:image/jpeg;base64,") {
-        return b64.starts_with("/9j/");
-    }
-    if let Some(b64) = url.strip_prefix("data:image/webp;base64,") {
-        return b64.starts_with("UklGR");
-    }
-    false
+fn make_note_excerpt(text: &str) -> String {
+    text.chars().take(160).collect()
 }
 
-fn read_cover_data_url(data_dir: &Path, file_id: &str) -> Option<String> {
-    let path = safe_cover_file_path(data_dir, file_id).ok()?;
-    let file = open_readonly_safe(&path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
+fn encode_cached_excerpt(mtime_ms: i64, excerpt: &str) -> String {
+    format!("{mtime_ms}\n{excerpt}")
+}
+
+fn decode_cached_excerpt(raw: &str, expected_mtime_ms: i64) -> Option<String> {
+    let (ts_str, body) = raw.split_once('\n')?;
+    let cached_ts = ts_str.parse::<i64>().ok()?;
+    if cached_ts == expected_mtime_ms {
+        Some(body.to_string())
+    } else {
+        None
     }
-    let mut buf = Vec::new();
-    file.take(MAX_COVER_DATA_URL_BYTES as u64 + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > MAX_COVER_DATA_URL_BYTES {
-        return None;
-    }
-    String::from_utf8(buf)
-        .ok()
-        .filter(|s| is_valid_cover_data_url(s))
 }
 
 fn parse_page_position(pos_ref: Option<&str>) -> (Option<u32>, Option<u32>) {
@@ -304,7 +285,7 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_private_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -500,78 +481,118 @@ fn harden_linux_process() {
 fn harden_linux_process() {}
 
 #[tauri::command]
-fn list_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String> {
-    let (folders, mut files) = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| "erro de lock no banco".to_string())?;
-        let folders = db
-            .list_user_folders()
-            .map_err(|_| "falha ao listar pastas".to_string())?;
-        let mut active = db
-            .list_active_files()
-            .map_err(|_| "falha ao listar arquivos".to_string())?;
-        let trashed = db
-            .list_trashed_files()
-            .map_err(|_| "falha ao listar lixeira".to_string())?;
-        active.extend(trashed);
-        (folders, active)
-    };
-    let folder_dtos = folders
-        .into_iter()
-        .map(|f| FolderDto {
-            id: f.id,
-            name: f.name,
-            zone: "public",
-        })
-        .collect();
-    let doc_dtos = files
-        .drain(..)
-        .map(|f| {
-            let excerpt = if !f.is_deleted
-                && matches!(f.extension.to_ascii_lowercase().as_str(), "md" | "txt")
-            {
-                read_note_excerpt(&state.data_dir, &f.id)
-            } else {
-                String::new()
-            };
-            let (current_page, total_pages) =
-                parse_page_position(f.reading_position_ref.as_deref());
-            let has_cover = !f.is_deleted
-                && safe_cover_file_path(&state.data_dir, &f.id)
-                    .map(|p| p.is_file())
-                    .unwrap_or(false);
-            DocumentDto {
+async fn list_library(app: tauri::AppHandle) -> Result<LibrarySnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let data_dir = state.data_dir.clone();
+
+        let (folders, mut files, cached_excerpts) = {
+            let db = state
+                .db
+                .lock()
+                .map_err(|_| "erro de lock no banco".to_string())?;
+            let folders = db
+                .list_user_folders()
+                .map_err(|_| "falha ao listar pastas".to_string())?;
+            let mut active = db
+                .list_active_files()
+                .map_err(|_| "falha ao listar arquivos".to_string())?;
+            let trashed = db
+                .list_trashed_files()
+                .map_err(|_| "falha ao listar lixeira".to_string())?;
+            active.extend(trashed);
+            let cached_excerpts = db
+                .list_settings_by_prefix(NOTE_EXCERPT_SETTING_PREFIX)
+                .unwrap_or_default();
+            (folders, active, cached_excerpts)
+        };
+
+        // Uma única leitura do diretório `covers/` substitui N chamadas `stat()` em loop
+        // e coleta o mtime de cada capa para invalidar cache do protocolo `cerne-cover://` após sync.
+        let cover_versions = list_cover_versions(&data_dir);
+        let mut excerpts_to_backfill: Vec<(String, String)> = Vec::new();
+
+        let folder_dtos = folders
+            .into_iter()
+            .map(|f| FolderDto {
                 id: f.id,
+                name: f.name,
                 zone: "public",
-                title: display_title_from_filename(&f.filename),
-                logical_path: f.relative_path,
-                folder: f.parent_folder_id.unwrap_or_default(),
-                format: ext_to_format(&f.extension),
-                size_bytes: f.size_bytes,
-                updated_at_ms: f.local_mtime_ms.unwrap_or(0),
-                reading_updated_at_ms: f.reading_updated_at_ms,
-                reading_percent: f.reading_percent,
-                current_page,
-                total_pages,
-                downloaded: f.is_downloaded,
-                excerpt,
-                // Capas são carregadas sob demanda via `get_cover` para evitar JSON de dezenas de MB no IPC.
-                cover_url: None,
-                has_cover,
-                deleted_at: if f.is_deleted {
-                    Some("Lixeira".to_string())
+            })
+            .collect();
+        let doc_dtos = files
+            .drain(..)
+            .map(|f| {
+                let mtime_ms = f.local_mtime_ms.unwrap_or(0);
+                let excerpt = if !f.is_deleted
+                    && matches!(f.extension.to_ascii_lowercase().as_str(), "md" | "txt")
+                {
+                    if let Some(cached) = cached_excerpts
+                        .get(&f.id)
+                        .and_then(|raw| decode_cached_excerpt(raw, mtime_ms))
+                    {
+                        cached
+                    } else {
+                        let read = read_note_excerpt(&data_dir, &f.id);
+                        excerpts_to_backfill.push((
+                            format!("{NOTE_EXCERPT_SETTING_PREFIX}{}", f.id),
+                            encode_cached_excerpt(mtime_ms, &read),
+                        ));
+                        read
+                    }
                 } else {
+                    String::new()
+                };
+                let (current_page, total_pages) =
+                    parse_page_position(f.reading_position_ref.as_deref());
+                let cover_version = if f.is_deleted {
                     None
-                },
-            }
+                } else {
+                    cover_versions.get(&f.id).copied()
+                };
+                let has_cover = cover_version.is_some();
+                DocumentDto {
+                    id: f.id,
+                    zone: "public",
+                    title: display_title_from_filename(&f.filename),
+                    logical_path: f.relative_path,
+                    folder: f.parent_folder_id.unwrap_or_default(),
+                    format: ext_to_format(&f.extension),
+                    size_bytes: f.size_bytes,
+                    created_at_ms: f.created_time_ms.or(f.local_mtime_ms).unwrap_or(0),
+                    updated_at_ms: mtime_ms,
+                    reading_updated_at_ms: f.reading_updated_at_ms,
+                    reading_percent: f.reading_percent,
+                    current_page,
+                    total_pages,
+                    downloaded: f.is_downloaded,
+                    excerpt,
+                    // Capas são servidas pelo protocolo binário `cerne-cover://` sem trafegar Base64 em JSON.
+                    cover_url: None,
+                    has_cover,
+                    cover_version,
+                    deleted_at: if f.is_deleted {
+                        Some("Lixeira".to_string())
+                    } else {
+                        None
+                    },
+                }
+            })
+            .collect();
+
+        if !excerpts_to_backfill.is_empty()
+            && let Ok(mut db) = state.db.lock()
+        {
+            let _ = db.set_settings_batch(&excerpts_to_backfill);
+        }
+
+        Ok(LibrarySnapshot {
+            folders: folder_dtos,
+            documents: doc_dtos,
         })
-        .collect();
-    Ok(LibrarySnapshot {
-        folders: folder_dtos,
-        documents: doc_dtos,
     })
+    .await
+    .map_err(|_| "falha ao carregar biblioteca".to_string())?
 }
 
 #[tauri::command]
@@ -714,6 +735,10 @@ fn create_note(
             body_text: Some(&content),
         });
         if r.is_ok() {
+            let _ = db.set_setting(
+                &format!("{NOTE_EXCERPT_SETTING_PREFIX}{id}"),
+                &encode_cached_excerpt(now, &make_note_excerpt(&content)),
+            );
             let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now);
         }
         r
@@ -731,6 +756,7 @@ fn create_note(
         folder: folder.id,
         format: "MD".to_string(),
         size_bytes,
+        created_at_ms: now,
         updated_at_ms: now,
         reading_updated_at_ms: None,
         reading_percent: 0.0,
@@ -740,6 +766,7 @@ fn create_note(
         excerpt: content.chars().take(160).collect(),
         cover_url: None,
         has_cover: false,
+        cover_version: None,
         deleted_at: None,
     })
 }
@@ -1007,6 +1034,7 @@ async fn import_file(
         folder: folder.id,
         format: ext_to_format(&ext),
         size_bytes,
+        created_at_ms: now_ms(),
         updated_at_ms: now_ms(),
         reading_updated_at_ms: None,
         reading_percent: 0.0,
@@ -1016,6 +1044,7 @@ async fn import_file(
         excerpt,
         cover_url: None,
         has_cover: false,
+        cover_version: None,
         deleted_at: None,
     })
 }
@@ -1102,11 +1131,9 @@ fn update_reading_progress(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let same_progress = existing_prog
-        .as_ref()
-        .is_some_and(|(cur_pos, cur_pct, _)| {
-            cur_pos == &pos_ref && (cur_pct - percent).abs() < 0.01
-        });
+    let same_progress = existing_prog.as_ref().is_some_and(|(cur_pos, cur_pct, _)| {
+        cur_pos == &pos_ref && (cur_pct - percent).abs() < 0.01
+    });
     let same_cfi = match (&clean_cfi, &existing_cfi) {
         (Some(new_c), Some(old_c)) => new_c == old_c,
         (None, _) => true,
@@ -1116,8 +1143,9 @@ fn update_reading_progress(
         return Ok(false);
     }
 
+    let hlc_ts = reading_sync::hlc_tick_ms(&mut db);
     let ok = db
-        .upsert_reading_progress(&file_id, percent, &pos_ref, now_ms())
+        .upsert_reading_progress(&file_id, percent, &pos_ref, hlc_ts)
         .map_err(|_| "não foi possível salvar o progresso de leitura".to_string())?;
     if !ok {
         return Err("documento não encontrado".to_string());
@@ -1126,52 +1154,6 @@ fn update_reading_progress(
         let _ = db.set_setting(&cfi_key, c);
     }
     Ok(true)
-}
-
-#[tauri::command]
-async fn get_cover(state: State<'_, AppState>, file_id: String) -> Result<Option<String>, String> {
-    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
-    let data_dir = state.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || Ok(read_cover_data_url(&data_dir, &file_id)))
-        .await
-        .map_err(|_| "falha ao ler capa local".to_string())?
-}
-
-#[tauri::command]
-async fn save_cover(
-    state: State<'_, AppState>,
-    file_id: String,
-    cover_data_url: String,
-) -> Result<(), String> {
-    let cover_path = safe_cover_file_path(&state.data_dir, &file_id)?;
-    let exists = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| "erro de lock no banco".to_string())?;
-        db.has_active_file(&file_id)
-            .map_err(|_| "falha ao consultar documento".to_string())?
-    };
-    if !exists {
-        return Err("documento não encontrado".to_string());
-    }
-    if cover_data_url.is_empty() {
-        return tauri::async_runtime::spawn_blocking(move || match fs::remove_file(&cover_path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err("falha ao remover capa local".to_string()),
-        })
-        .await
-        .map_err(|_| "falha na tarefa de remoção de capa".to_string())?;
-    }
-    if !is_valid_cover_data_url(&cover_data_url) {
-        return Err("capa inválida ou excede 6 MiB (use PNG, JPEG ou WebP)".to_string());
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        write_private_file_atomic(&cover_path, cover_data_url.as_bytes())
-    })
-    .await
-    .map_err(|_| "falha na tarefa de gravação de capa".to_string())?
 }
 
 #[tauri::command]
@@ -1246,6 +1228,10 @@ fn update_note(state: State<'_, AppState>, file_id: String, content: String) -> 
     let now = now_ms();
     db.update_file_content(&file_id, &content, size_bytes, &digest, now)
         .map_err(|_| "não foi possível atualizar a nota".to_string())?;
+    let _ = db.set_setting(
+        &format!("{NOTE_EXCERPT_SETTING_PREFIX}{file_id}"),
+        &encode_cached_excerpt(now, &make_note_excerpt(&content)),
+    );
     let _ = db.enqueue_outbox_file("UPLOAD", &file_id, None, now);
     Ok(())
 }
@@ -1351,6 +1337,10 @@ fn save_book_quote(
             .map_err(|_| "erro de lock no banco".to_string())?;
         db.update_file_content(&existing_file.id, &next_content, size_bytes, &digest, now)
             .map_err(|_| "falha ao atualizar nota de citações".to_string())?;
+        let _ = db.set_setting(
+            &format!("{NOTE_EXCERPT_SETTING_PREFIX}{}", existing_file.id),
+            &encode_cached_excerpt(now, &make_note_excerpt(&next_content)),
+        );
         let _ = db.enqueue_outbox_file("UPLOAD", &existing_file.id, None, now);
         return Ok(SaveQuoteResult {
             note_id: existing_file.id,
@@ -1370,8 +1360,14 @@ fn save_book_quote(
             .map_err(|_| "falha ao listar pastas".to_string())?;
         if let Some(f) = folders
             .iter()
-            .find(|f| f.name.eq_ignore_ascii_case("Citações") || f.name.eq_ignore_ascii_case("Citacoes"))
-            .or_else(|| folders.iter().find(|f| f.name.eq_ignore_ascii_case("Notas")))
+            .find(|f| {
+                f.name.eq_ignore_ascii_case("Citações") || f.name.eq_ignore_ascii_case("Citacoes")
+            })
+            .or_else(|| {
+                folders
+                    .iter()
+                    .find(|f| f.name.eq_ignore_ascii_case("Notas"))
+            })
             .cloned()
         {
             f
@@ -1396,7 +1392,8 @@ fn save_book_quote(
 
     let bytes = initial.as_bytes();
     let size_bytes = i64::try_from(bytes.len()).map_err(|_| "tamanho inválido".to_string())?;
-    let relative_path = normalize_logical_path_nfc(&format!("{}/{target_filename}", folder.logical_path));
+    let relative_path =
+        normalize_logical_path_nfc(&format!("{}/{target_filename}", folder.logical_path));
     validate_logical_path(&relative_path).map_err(|_| "caminho lógico inválido".to_string())?;
 
     let id = format!("doc-{}", random_hex_id(16)?);
@@ -1424,6 +1421,10 @@ fn save_book_quote(
         let _ = fs::remove_file(&target_file);
         "não foi possível registrar a nota de citações".to_string()
     })?;
+    let _ = db.set_setting(
+        &format!("{NOTE_EXCERPT_SETTING_PREFIX}{id}"),
+        &encode_cached_excerpt(now, &make_note_excerpt(&initial)),
+    );
     let _ = db.enqueue_outbox_file("UPLOAD", &id, None, now);
 
     Ok(SaveQuoteResult {
@@ -1479,16 +1480,15 @@ fn open_in_external_viewer(
 
     let (saved_page, _saved_total) = parse_page_position(rec.reading_position_ref.as_deref());
     let effective_page = page.filter(|p| *p > 0).or(saved_page).unwrap_or(0);
-    let effective_pct = percent
-        .unwrap_or(rec.reading_percent)
-        .clamp(0.0, 100.0)
-        / 100.0;
+    let effective_pct = percent.unwrap_or(rec.reading_percent).clamp(0.0, 100.0) / 100.0;
 
     // Exporta sidecar KOReader open-source (.sdr/metadata.<ext>.lua)
     let sdr_dir = ext_dir.join(format!("{stem}.sdr"));
     if fs::create_dir_all(&sdr_dir).is_ok() {
         let mut lua = String::from("-- Exportado pelo Cerne (compatível com KOReader)\nreturn {\n");
-        lua.push_str(&format!("    [\"percent_finished\"] = {effective_pct:.6},\n"));
+        lua.push_str(&format!(
+            "    [\"percent_finished\"] = {effective_pct:.6},\n"
+        ));
         lua.push_str("    [\"summary\"] = {\n        [\"status\"] = \"reading\",\n    },\n");
         if effective_page > 0 {
             lua.push_str(&format!("    [\"last_page\"] = {effective_page},\n"));
@@ -1577,10 +1577,15 @@ fn rename_document(
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
-    let now = now_ms();
+    let now = reading_sync::hlc_tick_ms(&mut db);
     let new_rel = db
         .rename_file(&file_id, &clean, now)
         .map_err(|_| "não foi possível renomear o documento".to_string())?;
+    reading_sync::set_setting_ts(
+        &mut db,
+        &format!("{}{}", reading_sync::SETTING_RENAME_TS_PREFIX, file_id),
+        now,
+    );
     let _ = db.enqueue_outbox_file("MOVE_RENAME", &file_id, None, now);
     Ok(new_rel)
 }
@@ -1598,9 +1603,15 @@ fn move_document(
         .db
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
+    let now = now_ms();
     db.move_file_to_folder(&file_id, &target_folder_id)
         .map_err(|_| "não foi possível mover o documento".to_string())?;
-    let _ = db.enqueue_outbox_file("MOVE_RENAME", &file_id, None, now_ms());
+    reading_sync::set_setting_ts(
+        &mut db,
+        &format!("{}{}", reading_sync::SETTING_RENAME_TS_PREFIX, file_id),
+        now,
+    );
+    let _ = db.enqueue_outbox_file("MOVE_RENAME", &file_id, None, now);
     Ok(())
 }
 
@@ -1673,6 +1684,9 @@ fn delete_document(state: State<'_, AppState>, file_id: String) -> Result<(), St
             let ok = db
                 .purge_file(&file_id)
                 .map_err(|_| "não foi possível excluir o documento".to_string())?;
+            if ok {
+                let _ = db.delete_setting(&format!("{NOTE_EXCERPT_SETTING_PREFIX}{file_id}"));
+            }
             (ok, ok)
         }
     };
@@ -1986,7 +2000,7 @@ fn pick_directory_native() -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -2279,330 +2293,6 @@ async fn import_folder_dialog(
     }))
 }
 
-#[tauri::command]
-async fn extract_pdf_cover_native(
-    state: State<'_, AppState>,
-    file_id: String,
-) -> Result<Option<String>, String> {
-    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
-    let active = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| "erro de lock no banco".to_string())?;
-        db.has_active_file(&file_id)
-            .map_err(|_| "falha ao consultar documento".to_string())?
-    };
-    if !active {
-        return Err("documento não encontrado".to_string());
-    }
-    let pdf_path = safe_local_file_path(&state.data_dir, &file_id)?;
-    let cover_path = safe_cover_file_path(&state.data_dir, &file_id)?;
-
-    tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
-        #[cfg(target_os = "linux")]
-        {
-            if !Path::new("/usr/bin/pdftoppm").is_file() {
-                return Ok(None);
-            }
-            let nonce = random_hex_id(6).unwrap_or_else(|_| "0".to_string());
-            let tmp_prefix = cover_path.with_extension(format!("tmp_cov_{nonce}"));
-            let mut cmd = std::process::Command::new("/usr/bin/pdftoppm");
-            cmd.args([
-                "-png",
-                "-f",
-                "1",
-                "-l",
-                "1",
-                "-singlefile",
-                "-scale-to",
-                "360",
-            ])
-            .arg(&pdf_path)
-            .arg(&tmp_prefix);
-            let ok =
-                run_cmd_timeout_bounded(&mut cmd, std::time::Duration::from_secs(20), 64 * 1024)
-                    .is_some();
-            let generated_png = tmp_prefix.with_extension("png");
-            if !ok || !generated_png.is_file() {
-                let _ = fs::remove_file(&generated_png);
-                return Ok(None);
-            }
-            let png_bytes = read_file_bounded(&generated_png, 3 * 1024 * 1024);
-            let _ = fs::remove_file(&generated_png);
-            let Ok(bytes) = png_bytes else {
-                return Ok(None);
-            };
-            // Reutiliza o mesmo helper base64 simples sem novas dependências.
-            const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            let mut b64 = String::with_capacity(bytes.len().div_ceil(3) * 4);
-            for chunk in bytes.chunks(3) {
-                let b0 = chunk[0] as u32;
-                let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-                let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-                let n = (b0 << 16) | (b1 << 8) | b2;
-                b64.push(B64[((n >> 18) & 63) as usize] as char);
-                b64.push(B64[((n >> 12) & 63) as usize] as char);
-                b64.push(if chunk.len() > 1 {
-                    B64[((n >> 6) & 63) as usize] as char
-                } else {
-                    '='
-                });
-                b64.push(if chunk.len() > 2 {
-                    B64[(n & 63) as usize] as char
-                } else {
-                    '='
-                });
-            }
-            let data_url = format!("data:image/png;base64,{b64}");
-            let _ = write_private_file_atomic(&cover_path, data_url.as_bytes());
-            Ok(Some(data_url))
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (pdf_path, cover_path);
-            Ok(None)
-        }
-    })
-    .await
-    .map_err(|_| "falha ao extrair capa PDF nativa".to_string())?
-}
-
-#[cfg(target_os = "linux")]
-fn run_cmd_timeout_bounded(
-    cmd: &mut std::process::Command,
-    timeout: std::time::Duration,
-    max_stdout: usize,
-) -> Option<Vec<u8>> {
-    // Limita concorrência de subprocessos PDF (máx. 2 simultâneos) para evitar saturação de CPU/RAM.
-    static PDF_SEM: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> =
-        std::sync::OnceLock::new();
-    const MAX_SLOTS: usize = 2;
-    let (lock, cvar) =
-        PDF_SEM.get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
-    let mut active = lock.lock().ok()?;
-    while *active >= MAX_SLOTS {
-        active = cvar.wait(active).ok()?;
-    }
-    *active += 1;
-    drop(active);
-
-    struct SlotGuard<'a>(&'a std::sync::Mutex<usize>, &'a std::sync::Condvar);
-    impl Drop for SlotGuard<'_> {
-        fn drop(&mut self) {
-            if let Ok(mut n) = self.0.lock() {
-                *n = n.saturating_sub(1);
-                self.1.notify_one();
-            }
-        }
-    }
-    let _guard = SlotGuard(lock, cvar);
-
-    let mut child = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut stdout_pipe = child.stdout.take()?;
-    let reader = std::thread::spawn(move || -> Option<Vec<u8>> {
-        let mut buf = Vec::new();
-        stdout_pipe
-            .by_ref()
-            .take(max_stdout as u64 + 1)
-            .read_to_end(&mut buf)
-            .ok()?;
-        if buf.len() > max_stdout {
-            return None;
-        }
-        Some(buf)
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let bytes = reader.join().ok().flatten()?;
-    if matches!(status, Some(s) if s.success()) {
-        Some(bytes)
-    } else {
-        None
-    }
-}
-
-#[tauri::command]
-async fn pdf_page_count(
-    state: State<'_, AppState>,
-    file_id: String,
-) -> Result<Option<u32>, String> {
-    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
-    let active = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| "erro de lock no banco".to_string())?;
-        db.has_active_file(&file_id)
-            .map_err(|_| "falha ao consultar documento".to_string())?
-    };
-    if !active {
-        return Err("documento não encontrado".to_string());
-    }
-    let pdf_path = safe_local_file_path(&state.data_dir, &file_id)?;
-
-    tauri::async_runtime::spawn_blocking(move || -> Result<Option<u32>, String> {
-        #[cfg(target_os = "linux")]
-        {
-            let timeout = std::time::Duration::from_secs(15);
-            const MAX_META_BYTES: usize = 64 * 1024;
-            // Prioriza MuPDF (`mutool`, mesmo motor do SumatraPDF, AGPLv3).
-            if Path::new("/usr/bin/mutool").is_file() {
-                if let Some(pdf_str) = pdf_path.to_str() {
-                    let mut cmd = std::process::Command::new("/usr/bin/mutool");
-                    cmd.args(["show", pdf_str, "trailer/Root/Pages/Count"]);
-                    if let Some(stdout) = run_cmd_timeout_bounded(&mut cmd, timeout, MAX_META_BYTES)
-                    {
-                        if let Ok(n) = String::from_utf8_lossy(&stdout).trim().parse::<u32>() {
-                            if n > 0 {
-                                return Ok(Some(n));
-                            }
-                        }
-                    }
-                }
-            }
-            // Fallback nativo: Poppler (`pdfinfo`).
-            if Path::new("/usr/bin/pdfinfo").is_file() {
-                let mut cmd = std::process::Command::new("/usr/bin/pdfinfo");
-                cmd.arg(&pdf_path);
-                if let Some(stdout) = run_cmd_timeout_bounded(&mut cmd, timeout, MAX_META_BYTES) {
-                    for line in String::from_utf8_lossy(&stdout).lines() {
-                        if let Some(rest) = line.strip_prefix("Pages:") {
-                            if let Ok(n) = rest.trim().parse::<u32>() {
-                                if n > 0 {
-                                    return Ok(Some(n));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(None)
-        }
-        #[cfg(target_os = "android")]
-        {
-            return android_bridge::pdf_page_count(&pdf_path.to_string_lossy());
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            let _ = pdf_path;
-            Ok(None)
-        }
-    })
-    .await
-    .map_err(|_| "falha ao contar páginas do PDF".to_string())?
-}
-
-/// Renderiza uma única página PDF nativamente em PNG via IPC binário (`tauri::ipc::Response`).
-/// Prioriza **MuPDF** (`mutool draw`, mesmo motor C do SumatraPDF) com fallback automático para Poppler (`pdftoppm`).
-#[tauri::command]
-async fn render_pdf_page(
-    state: State<'_, AppState>,
-    file_id: String,
-    page: u32,
-    dpi: Option<u32>,
-) -> Result<tauri::ipc::Response, String> {
-    validate_entity_id(&file_id).map_err(|_| "identificador de documento inválido".to_string())?;
-    let safe_page = page.max(1);
-    let safe_dpi = dpi.unwrap_or(130).clamp(72, 220);
-
-    let active = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| "erro de lock no banco".to_string())?;
-        db.has_active_file(&file_id)
-            .map_err(|_| "falha ao consultar documento".to_string())?
-    };
-    if !active {
-        return Err("documento não encontrado".to_string());
-    }
-    let pdf_path = safe_local_file_path(&state.data_dir, &file_id)?;
-
-    let png_bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
-        #[cfg(target_os = "linux")]
-        {
-            let page_str = safe_page.to_string();
-            let dpi_str = safe_dpi.to_string();
-            let timeout = std::time::Duration::from_secs(20);
-            const MAX_RENDERED_PAGE_BYTES: usize = 16 * 1024 * 1024;
-
-            // 1) MuPDF (`mutool draw`) — motor C nativo do SumatraPDF.
-            if Path::new("/usr/bin/mutool").is_file() {
-                let mut cmd = std::process::Command::new("/usr/bin/mutool");
-                cmd.args(["draw", "-q", "-F", "png", "-r", &dpi_str, "-o", "-"])
-                    .arg(&pdf_path)
-                    .arg(&page_str);
-                if let Some(stdout) =
-                    run_cmd_timeout_bounded(&mut cmd, timeout, MAX_RENDERED_PAGE_BYTES)
-                {
-                    if !stdout.is_empty() {
-                        return Ok(stdout);
-                    }
-                }
-            }
-
-            // 2) Fallback nativo: Poppler (`pdftoppm -png`).
-            if Path::new("/usr/bin/pdftoppm").is_file() {
-                let mut cmd = std::process::Command::new("/usr/bin/pdftoppm");
-                cmd.args([
-                    "-png",
-                    "-r",
-                    &dpi_str,
-                    "-f",
-                    &page_str,
-                    "-l",
-                    &page_str,
-                    "-singlefile",
-                ])
-                .arg(&pdf_path);
-                if let Some(stdout) =
-                    run_cmd_timeout_bounded(&mut cmd, timeout, MAX_RENDERED_PAGE_BYTES)
-                {
-                    if !stdout.is_empty() {
-                        return Ok(stdout);
-                    }
-                }
-            }
-
-            Err("nenhum renderizador PDF nativo disponível (instale `mupdf-tools`)".to_string())
-        }
-        #[cfg(target_os = "android")]
-        {
-            return android_bridge::render_pdf_page(
-                &pdf_path.to_string_lossy(),
-                safe_page,
-                safe_dpi,
-            );
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            let _ = (pdf_path, safe_page, safe_dpi);
-            Err("renderização PDF nativa disponível apenas no Linux/Android".to_string())
-        }
-    })
-    .await
-    .map_err(|_| "falha na tarefa de renderização PDF".to_string())??;
-
-    Ok(tauri::ipc::Response::new(png_bytes))
-}
-
 fn load_index_policy(db: &StorageDb) -> (usize, Option<Vec<String>>) {
     let raw = db.get_setting("ui.settings").ok().flatten();
     let Some(json_str) = raw else {
@@ -2680,7 +2370,16 @@ fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result
         .lock()
         .map_err(|_| "erro de lock no banco".to_string())?;
     db.set_setting(&key, &value)
-        .map_err(|_| "não foi possível salvar a configuração".to_string())
+        .map_err(|_| "não foi possível salvar a configuração".to_string())?;
+    if let Some(id) = key.strip_prefix("meta.") {
+        let ts = reading_sync::hlc_tick_ms(&mut db);
+        reading_sync::set_setting_ts(
+            &mut db,
+            &format!("{}{}", reading_sync::SETTING_META_TS_PREFIX, id),
+            ts,
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2987,6 +2686,7 @@ fn entry_to_vault_doc(
         folder: folder_id.clone(),
         format: ext_to_format(&ext),
         size_bytes: vault_store::blob_ciphertext_size(data_dir, &entry.head_blob_uuid),
+        created_at_ms: 0,
         updated_at_ms: 0,
         reading_updated_at_ms: None,
         reading_percent: 0.0,
@@ -2996,6 +2696,7 @@ fn entry_to_vault_doc(
         excerpt: String::new(),
         cover_url: None,
         has_cover: false,
+        cover_version: None,
         deleted_at: None,
     };
     let folder = FolderDto {
@@ -3087,7 +2788,8 @@ async fn vault_put_file_commit(
     entry_id: Option<String>,
 ) -> Result<DocumentDto, String> {
     let path = safe_upload_tmp_path(&state.data_dir, &upload_id)?;
-    let bytes = fs::read(&path).map_err(|_| "falha ao ler arquivo temporário do Cofre".to_string())?;
+    let bytes =
+        fs::read(&path).map_err(|_| "falha ao ler arquivo temporário do Cofre".to_string())?;
     let _ = fs::remove_file(&path);
     vault_put_file(app, logical_path, bytes, entry_id).await
 }
@@ -3161,7 +2863,10 @@ pub fn run() {
 
     harden_linux_process();
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
+        "cerne-cover",
+        cover_commands::handle_cover_protocol_request,
+    );
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android_bridge::init());
     if let Err(err) = builder
@@ -3250,11 +2955,12 @@ pub fn run() {
             save_book_quote,
             open_in_external_viewer,
             update_reading_progress,
-            get_cover,
-            save_cover,
-            extract_pdf_cover_native,
-            pdf_page_count,
-            render_pdf_page,
+            cover_commands::get_cover,
+            cover_commands::save_cover,
+            offline_dict::lookup_offline_word,
+            pdf_commands::extract_pdf_cover_native,
+            pdf_commands::pdf_page_count,
+            pdf_commands::render_pdf_page,
             rename_document,
             move_document,
             trash_document,

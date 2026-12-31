@@ -26,6 +26,7 @@ pub struct FileRecord {
     pub size_bytes: i64,
     pub local_sha256: Option<String>,
     pub local_mtime_ms: Option<i64>,
+    pub created_time_ms: Option<i64>,
     pub is_downloaded: bool,
     pub is_deleted: bool,
     pub deleted_at_ms: Option<i64>,
@@ -455,12 +456,12 @@ impl StorageDb {
         let mut stmt = self.conn.prepare(
             "SELECT f.seq, f.id, f.parent_folder_id, f.relative_path, f.filename,
                     f.extension, f.mime_type, f.size_bytes, f.local_sha256, f.local_mtime_ms,
-                    f.is_downloaded, f.is_deleted, f.deleted_at_ms, f.sync_status,
+                    f.created_time_ms, f.is_downloaded, f.is_deleted, f.deleted_at_ms, f.sync_status,
                     COALESCE(rp.percent, 0.0), rp.position_ref, rp.updated_at_ms
                FROM files f
                LEFT JOIN reading_progress rp ON rp.file_id = f.id
               WHERE f.is_deleted = ?1
-              ORDER BY COALESCE(f.local_mtime_ms, 0) DESC, f.seq DESC;",
+              ORDER BY COALESCE(f.created_time_ms, f.local_mtime_ms, 0) DESC, f.seq DESC;",
         )?;
         let rows = stmt
             .query_map(params![flag], |r| {
@@ -475,13 +476,14 @@ impl StorageDb {
                     size_bytes: r.get(7)?,
                     local_sha256: r.get(8)?,
                     local_mtime_ms: r.get(9)?,
-                    is_downloaded: r.get::<_, i64>(10)? != 0,
-                    is_deleted: r.get::<_, i64>(11)? != 0,
-                    deleted_at_ms: r.get(12)?,
-                    sync_status: r.get(13)?,
-                    reading_percent: r.get(14)?,
-                    reading_position_ref: r.get(15)?,
-                    reading_updated_at_ms: r.get(16)?,
+                    created_time_ms: r.get(10)?,
+                    is_downloaded: r.get::<_, i64>(11)? != 0,
+                    is_deleted: r.get::<_, i64>(12)? != 0,
+                    deleted_at_ms: r.get(13)?,
+                    sync_status: r.get(14)?,
+                    reading_percent: r.get(15)?,
+                    reading_position_ref: r.get(16)?,
+                    reading_updated_at_ms: r.get(17)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -653,7 +655,10 @@ impl StorageDb {
                 if updated_at_ms > cur_ts {
                     true
                 } else if updated_at_ms == cur_ts {
-                    percent > cur_pct || (percent == cur_pct && clean_pos != cur_pos && !cur_pos.starts_with("page:"))
+                    percent > cur_pct
+                        || (percent == cur_pct
+                            && clean_pos != cur_pos
+                            && !cur_pos.starts_with("page:"))
                 } else {
                     false
                 }
@@ -1087,6 +1092,86 @@ impl StorageDb {
         )?;
         Ok(())
     }
+
+    /// Lista todas as entradas de `app_settings` cuja chave começa com `prefix`,
+    /// retornando um mapa com a chave já sem o prefixo (sufixo -> valor).
+    pub fn list_settings_by_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<std::collections::HashMap<String, String>, StorageError> {
+        if prefix.is_empty() || prefix.len() > 120 || prefix.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument(
+                "prefixo de configuração inválido",
+            ));
+        }
+        let mut upper = prefix.to_string();
+        let last = upper.pop().unwrap();
+        let next_char = char::from_u32(last as u32 + 1).ok_or(StorageError::InvalidArgument(
+            "prefixo de configuração inválido",
+        ))?;
+        upper.push(next_char);
+
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, value FROM app_settings WHERE key >= ?1 AND key < ?2;")?;
+        let mut map = std::collections::HashMap::new();
+        let rows = stmt.query_map(params![prefix, upper], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (k, v) = row?;
+            if let Some(suffix) = k.strip_prefix(prefix) {
+                map.insert(suffix.to_string(), v);
+            }
+        }
+        Ok(map)
+    }
+
+    /// Grava várias entradas em `app_settings` dentro de uma única transação.
+    pub fn set_settings_batch(&mut self, entries: &[(String, String)]) -> Result<(), StorageError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.ensure_writable()?;
+        for (key, value) in entries {
+            if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
+                return Err(StorageError::InvalidArgument(
+                    "chave de configuração inválida",
+                ));
+            }
+            if value.len() > 64 * 1024 {
+                return Err(StorageError::InvalidArgument(
+                    "valor de configuração excede 64 KiB",
+                ));
+            }
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            )?;
+            for (key, value) in entries {
+                stmt.execute(params![key, value])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&mut self, key: &str) -> Result<(), StorageError> {
+        self.ensure_writable()?;
+        if key.is_empty() || key.len() > 128 || key.chars().any(|c| c.is_control()) {
+            return Err(StorageError::InvalidArgument(
+                "chave de configuração inválida",
+            ));
+        }
+        self.conn
+            .execute("DELETE FROM app_settings WHERE key = ?1;", params![key])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1229,12 +1314,27 @@ mod tests {
         assert!(db.purge_file("doc-2").unwrap());
         assert!(!db.purge_file("doc-2").unwrap());
 
-        // Settings persistência em app_settings.
+        // Settings persistência em app_settings, prefix scan, batch e delete.
         db.set_setting("ui.theme", "dracula").unwrap();
         assert_eq!(
             db.get_setting("ui.theme").unwrap().as_deref(),
             Some("dracula")
         );
+        db.set_settings_batch(&[
+            ("note.excerpt.a".to_string(), "texto A".to_string()),
+            ("note.excerpt.b".to_string(), "texto B".to_string()),
+        ])
+        .unwrap();
+        let prefixed = db.list_settings_by_prefix("note.excerpt.").unwrap();
+        assert_eq!(prefixed.len(), 2);
+        assert_eq!(prefixed.get("a").map(String::as_str), Some("texto A"));
+        assert_eq!(prefixed.get("b").map(String::as_str), Some("texto B"));
+        db.delete_setting("note.excerpt.a").unwrap();
+        assert_eq!(
+            db.list_settings_by_prefix("note.excerpt.").unwrap().len(),
+            1
+        );
+        assert!(db.list_settings_by_prefix("").is_err());
 
         // Soft delete da pasta cascateia para o arquivo e limpa FTS5.
         let removed = db.soft_delete_user_folder("f2", 99).unwrap();

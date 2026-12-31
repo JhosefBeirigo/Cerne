@@ -50,7 +50,7 @@ export function SyncProgressCard({
 
   if (compact) {
     return (
-      <div className="pointer-events-none rounded-full border border-surface-border/80 bg-surface-panel/90 px-2.5 py-1 text-[10px] shadow-md backdrop-blur-sm">
+      <div className="pointer-events-none rounded-full border border-surface-border/80 bg-surface-panel/98 px-2.5 py-1 text-[10px] shadow-md">
         <div className="flex items-center gap-1.5">
           {progress.phase === 'error' ? (
             <XCircle className="h-3 w-3 shrink-0 text-warn" />
@@ -73,7 +73,7 @@ export function SyncProgressCard({
         {total > 0 && !progress.done && (
           <div className="mt-1 h-0.5 w-full overflow-hidden rounded-full bg-surface-bg">
             <div
-              className={`h-full rounded-full transition-all duration-150 ${
+              className={`h-full rounded-full transition-[width] duration-150 ${
                 progress.failed > 0 || progress.phase === 'error' ? 'bg-warn' : 'bg-accent'
               }`}
               style={{ width: `${pct}%` }}

@@ -21,6 +21,7 @@ export type CerneCommand =
   | 'update_reading_progress'
   | 'get_cover'
   | 'save_cover'
+  | 'lookup_offline_word'
   | 'extract_pdf_cover_native'
   | 'pdf_page_count'
   | 'render_pdf_page'

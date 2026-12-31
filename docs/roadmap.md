@@ -1,13 +1,14 @@
 # Roadmap de Interface — Cerne
 
-Notas de funcionalidades planejadas para as próximas etapas visuais.
+Estado das funcionalidades planejadas e entregas recentes (`v1.7.0`).
 
-## Leitor de Livros (item 5 — futuro)
-- **Modo foco total:** esconder barra superior e controles ao clicar no centro da página (toque/clique simples para mostrar novamente).
-- **Personalização independente do tema do app:**
-  - Temas de leitura dedicados: Papel (claro), Sépia, Escuro e AMOLED (preto puro).
-  - Tipografia: alternância entre fonte serifada e sans-serif.
-  - Controle de tamanho da fonte, largura máxima da coluna de texto e entrelinha/espaçamento entre parágrafos.
-  - Margens ajustáveis (desktop e mobile).
-- **Sincronização de páginas/progresso entre dispositivos:**
-  - Integração com `ReadingV1` (`crates/sync-engine`) — merge LWW por `updated_hlc` por `entry_uuid`, preservando `position_ref` (EPUB CFI / página PDF) e `percent`.
+## Entregue
+- **Modo foco total:** barra superior e controles ocultáveis ao tocar/clicar no centro da página.
+- **Temas independentes de leitura:** Papel (claro), Sépia, Escuro e AMOLED (preto puro), além de tipografia serifada/sans-serif, tamanho de fonte, largura máxima, entrelinha e margens ajustáveis.
+- **Sincronização de progresso, metadados e capas entre dispositivos:** LWW com Hybrid Logical Clock (`core_domain::Hlc`) via Syncthing, Google Drive BYOC, WebDAV e S3, preservando `position_ref` (EPUB CFI / página PDF), notas e favoritos.
+- **Dicionário e tradutor offline em Rust:** índice SQLite read-only (`offline_dict_v1.db`), ativado por seleção/toque longo no desktop e Android.
+- **Desempenho e fluidez:** protocolo binário `cerne-cover://` com thumbnails compactos, `list_library` assíncrono, lista/grade virtualizada adaptativa à escala de fonte e code-splitting com `React.lazy`.
+
+## Próximos passos
+- Modularização contínua dos componentes mais extensos (`SettingsModal`, `ReaderView`, `App.tsx`) em hooks e subcomponentes dedicados.
+- Expansão da suíte de testes unitários frontend (`vitest`) e integração contínua no CI.

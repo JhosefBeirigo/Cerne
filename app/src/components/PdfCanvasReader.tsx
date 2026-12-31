@@ -34,6 +34,9 @@ interface PdfCanvasReaderProps {
   onLoadedPages: (numPages: number) => void;
   onVisiblePageChange?: (page: number) => void;
   onFallbackRequestBytes?: () => void;
+  onToggleZoom?: () => void;
+  onSwipePage?: (delta: -1 | 1) => void;
+  onPinchZoom?: (scaleDelta: number) => void;
 }
 
 function toImageBlob(raw: ArrayBuffer | Uint8Array | number[]): Blob {
@@ -68,27 +71,81 @@ export default function PdfCanvasReader({
   onLoadedPages,
   onVisiblePageChange,
   onFallbackRequestBytes,
+  onToggleZoom,
+  onSwipePage,
+  onPinchZoom,
 }: PdfCanvasReaderProps) {
   const useNative = Boolean(isTauriRuntime() && fileId && zone === 'public');
   const [nativeFailed, setNativeFailed] = useState(false);
+  const touchSwipeRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const pinchDistRef = useRef<number | null>(null);
 
-  const rotateStyle =
-    rotation % 360 !== 0
-      ? { transform: `rotate(${rotation}deg)`, transformOrigin: 'center center' }
-      : undefined;
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      touchSwipeRef.current = null;
+      const [a, b] = [e.touches[0], e.touches[1]];
+      pinchDistRef.current = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    } else if (e.touches.length === 1 && layoutMode === 'paged') {
+      pinchDistRef.current = null;
+      touchSwipeRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        t: Date.now(),
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchDistRef.current !== null && onPinchZoom) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const ratio = dist / Math.max(1, pinchDistRef.current);
+      if (Math.abs(ratio - 1) > 0.08) {
+        pinchDistRef.current = dist;
+        onPinchZoom(ratio);
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      pinchDistRef.current = null;
+    }
+    const start = touchSwipeRef.current;
+    touchSwipeRef.current = null;
+    if (!start || layoutMode !== 'paged' || !onSwipePage) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    if (window.getSelection()?.toString().trim()) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const dt = Math.max(1, Date.now() - start.t);
+    const isFlick = Math.abs(dx) > 36 && Math.abs(dx) / dt > 0.25 && Math.abs(dx) > Math.abs(dy) * 1.4;
+    const isSwipe = Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.5;
+    if (isFlick || isSwipe) {
+      onSwipePage(dx < 0 ? 1 : -1);
+    }
+  };
 
   if (useNative && !nativeFailed && fileId) {
     return (
-      <div style={rotateStyle} className="transition-transform duration-200">
+      <div
+        className="w-full"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
         <NativeMuPdfReader
           fileId={fileId}
           sizeBytes={sizeBytes}
           page={page}
           maxWidth={maxWidth}
+          rotation={rotation}
           theme={theme}
           layoutMode={layoutMode}
           onLoadedPages={onLoadedPages}
           onVisiblePageChange={onVisiblePageChange}
+          onToggleZoom={onToggleZoom}
           onFallback={() => {
             setNativeFailed(true);
             onFallbackRequestBytes?.();
@@ -105,16 +162,23 @@ export default function PdfCanvasReader({
   }
 
   return (
-    <PdfJsFallbackReader
-      data={data}
-      page={page}
-      maxWidth={maxWidth}
-      rotation={rotation}
-      theme={theme}
+    <div
+      className="w-full"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+    >
+      <PdfJsFallbackReader
+        data={data}
+        page={page}
+        maxWidth={maxWidth}
+        rotation={rotation}
+        theme={theme}
         layoutMode={layoutMode}
         onLoadedPages={onLoadedPages}
         onVisiblePageChange={onVisiblePageChange}
       />
+    </div>
   );
 }
 
@@ -123,20 +187,24 @@ function NativeMuPdfReader({
   sizeBytes,
   page,
   maxWidth,
+  rotation,
   theme,
   layoutMode,
   onLoadedPages,
   onVisiblePageChange,
+  onToggleZoom,
   onFallback,
 }: {
   fileId: string;
   sizeBytes?: number;
   page: number;
   maxWidth: number;
+  rotation: number;
   theme: ReaderTheme;
   layoutMode: 'paged' | 'scroll';
   onLoadedPages: (numPages: number) => void;
   onVisiblePageChange?: (page: number) => void;
+  onToggleZoom?: () => void;
   onFallback: () => void;
 }) {
   const [imgUrl, setImgUrl] = useState<string | null>(null);
@@ -209,9 +277,17 @@ function NativeMuPdfReader({
   }, []);
 
   const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
-  const dpi = isAndroid
+  const targetDpi = isAndroid
     ? Math.min(130, Math.max(96, Math.round((maxWidth / 600) * 110)))
     : Math.min(200, Math.max(110, Math.round((maxWidth / 600) * 130)));
+  const [dpi, setDpi] = useState(targetDpi);
+
+  // Debounce de 150ms no DPI para evitar múltiplos renders concorrentes durante cliques rápidos em +/-.
+  useEffect(() => {
+    if (targetDpi === dpi) return;
+    const t = window.setTimeout(() => setDpi(targetDpi), 150);
+    return () => window.clearTimeout(t);
+  }, [targetDpi, dpi]);
 
   // Limpa blob URLs ao desmontar ou trocar de arquivo.
   useEffect(() => {
@@ -223,18 +299,6 @@ function NativeMuPdfReader({
       cache.clear();
     };
   }, [fileId]);
-
-  // Em modo scroll, revoga URLs antigas de outro DPI para evitar vazamento de memória.
-  useEffect(() => {
-    if (layoutMode !== 'scroll') return;
-    const suffix = `:${dpi}`;
-    for (const [k, u] of cacheRef.current.entries()) {
-      if (!k.endsWith(suffix)) {
-        URL.revokeObjectURL(u);
-        cacheRef.current.delete(k);
-      }
-    }
-  }, [dpi, layoutMode]);
 
   // Obtém total de páginas via MuPDF/pdfinfo; sem backend nativo (ex.: Android),
   // faz fallback imediato para pdfjs-dist offline.
@@ -257,6 +321,18 @@ function NativeMuPdfReader({
       cancelled = true;
     };
   }, [fileId]);
+
+  const evictPage = useCallback(
+    (targetPage: number, targetDpi: number) => {
+      const key = `${fileId}:${targetPage}:${targetDpi}`;
+      const existing = cacheRef.current.get(key);
+      if (existing) {
+        URL.revokeObjectURL(existing);
+        cacheRef.current.delete(key);
+      }
+    },
+    [fileId],
+  );
 
   const fetchPage = useCallback(
     (targetPage: number): Promise<string> => {
@@ -364,11 +440,14 @@ function NativeMuPdfReader({
             page={p}
             dpi={dpi}
             maxWidth={maxWidth}
+            rotation={rotation}
             imgFilter={imgFilter}
             fetchPage={fetchPage}
+            evictPage={evictPage}
             getTextContent={getPageTextContent}
             textDocRef={textDocRef}
             textDocReady={textDocReady}
+            onToggleZoom={onToggleZoom}
             onVisible={(vp) => {
               lastProgrammaticPageRef.current = vp;
               onVisiblePageChange?.(vp);
@@ -380,6 +459,11 @@ function NativeMuPdfReader({
     );
   }
 
+  const pageRotateStyle =
+    rotation % 360 !== 0
+      ? { transform: `rotate(${rotation}deg)`, transformOrigin: 'center center' }
+      : undefined;
+
   return (
     <div className="flex w-full flex-col items-center">
       {loading && !imgUrl && (
@@ -387,12 +471,18 @@ function NativeMuPdfReader({
       )}
       {imgUrl && (
         <div
-          className="relative w-full"
-          style={{ maxWidth, containerType: 'inline-size' as const }}
+          className="relative w-full transition-transform duration-200"
+          style={{ maxWidth, containerType: 'inline-size' as const, ...pageRotateStyle }}
+          onDoubleClick={(e) => {
+            if (window.getSelection()?.toString().trim()) return;
+            e.stopPropagation();
+            onToggleZoom?.();
+          }}
         >
           <img
             src={imgUrl}
             alt={`Página ${page}`}
+            decoding="async"
             className="cerne-fade-in h-auto w-full select-none rounded-lg shadow-lg transition-opacity duration-200"
             style={{
               filter: imgFilter,
@@ -487,39 +577,56 @@ function LazyNativePdfPage({
   page,
   dpi,
   maxWidth,
+  rotation,
   imgFilter,
   fetchPage,
+  evictPage,
   getTextContent,
   textDocRef,
   textDocReady,
+  onToggleZoom,
   onVisible,
   onFirstPageError,
 }: {
   page: number;
   dpi: number;
   maxWidth: number;
+  rotation: number;
   imgFilter: string;
   fetchPage: (p: number) => Promise<string>;
+  evictPage: (p: number, dpi: number) => void;
   getTextContent: (p: number) => Promise<PdfTextSpan | null>;
   textDocRef: React.MutableRefObject<PDFDocumentProxy | null>;
   textDocReady: number;
+  onToggleZoom?: () => void;
   onVisible?: (p: number) => void;
   onFirstPageError?: () => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const [isNearViewport, setIsNearViewport] = useState(false);
   const [error, setError] = useState(false);
   const attemptedRef = useRef(false);
+  const activeDpiRef = useRef<number | null>(null);
+  const prevDpiRef = useRef<number>(dpi);
+  const keepMountedRef = useRef(true);
+  const loadGenRef = useRef(0);
   const onVisibleRef = useRef(onVisible);
   onVisibleRef.current = onVisible;
   const onFirstPageErrorRef = useRef(onFirstPageError);
   onFirstPageErrorRef.current = onFirstPageError;
 
-  // Invalida imagem já carregada quando o zoom/DPI muda.
+  // Ao mudar DPI após um carregamento prévio, mantém a imagem anterior visível com leve
+  // transparência até o novo DPI ficar pronto (revogando a URL antiga só na substituição).
   useEffect(() => {
+    if (prevDpiRef.current === dpi) return;
+    prevDpiRef.current = dpi;
     attemptedRef.current = false;
-    setUrl(null);
     setError(false);
+    if (activeDpiRef.current !== null) {
+      setReloading(true);
+    }
   }, [dpi]);
 
   useEffect(() => {
@@ -529,20 +636,32 @@ function LazyNativePdfPage({
     const loadNow = () => {
       if (attemptedRef.current) return;
       attemptedRef.current = true;
+      keepMountedRef.current = true;
+      const myGen = ++loadGenRef.current;
       void fetchPage(page)
         .then((u) => {
-          if (!cancelled) {
-            setUrl(u);
-          } else {
-            // Se este effect foi recriado antes da resposta, permite tentar de novo no próximo ciclo.
-            attemptedRef.current = false;
-          }
-        })
-        .catch(() => {
-          if (cancelled) {
+          if (cancelled || loadGenRef.current !== myGen || !keepMountedRef.current) {
+            // Página saiu da janela de 1400px ou effect foi cancelado antes da resposta.
+            if (!keepMountedRef.current) {
+              evictPage(page, dpi);
+            }
             attemptedRef.current = false;
             return;
           }
+          const prevDpi = activeDpiRef.current;
+          activeDpiRef.current = dpi;
+          setUrl(u);
+          setReloading(false);
+          if (prevDpi !== null && prevDpi !== dpi) {
+            evictPage(page, prevDpi);
+          }
+        })
+        .catch(() => {
+          if (cancelled || loadGenRef.current !== myGen) {
+            attemptedRef.current = false;
+            return;
+          }
+          setReloading(false);
           if (onFirstPageErrorRef.current) {
             onFirstPageErrorRef.current();
           } else {
@@ -552,11 +671,33 @@ function LazyNativePdfPage({
     };
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
+        const intersecting = entries.some((e) => e.isIntersecting);
+        setIsNearViewport(intersecting);
+        if (intersecting) {
           loadNow();
         }
       },
       { rootMargin: '600px 0px 600px 0px', threshold: 0 },
+    );
+    // Descarrega imagens e Blob URLs de páginas muito distantes (>1400px) para evitar OOM em PDFs longos no Android.
+    const unloadObserver = new IntersectionObserver(
+      (entries) => {
+        const keepMounted = entries.some((e) => e.isIntersecting);
+        keepMountedRef.current = keepMounted;
+        if (!keepMounted) {
+          loadGenRef.current += 1;
+          attemptedRef.current = false;
+          const prevDpi = activeDpiRef.current;
+          activeDpiRef.current = null;
+          setUrl(null);
+          setReloading(false);
+          if (prevDpi !== null) {
+            evictPage(page, prevDpi);
+          }
+          evictPage(page, dpi);
+        }
+      },
+      { rootMargin: '1400px 0px 1400px 0px', threshold: 0 },
     );
     const visibleObserver = new IntersectionObserver(
       (entries) => {
@@ -567,13 +708,21 @@ function LazyNativePdfPage({
       { rootMargin: '-25% 0px -55% 0px', threshold: 0 },
     );
     observer.observe(el);
+    unloadObserver.observe(el);
     visibleObserver.observe(el);
     return () => {
       cancelled = true;
+      loadGenRef.current += 1;
       observer.disconnect();
+      unloadObserver.disconnect();
       visibleObserver.disconnect();
     };
-  }, [page, dpi, fetchPage]);
+  }, [page, dpi, fetchPage, evictPage]);
+
+  const pageRotateStyle =
+    rotation % 360 !== 0
+      ? { transform: `rotate(${rotation}deg)`, transformOrigin: 'center center' }
+      : undefined;
 
   return (
     <div
@@ -583,19 +732,30 @@ function LazyNativePdfPage({
       style={{ maxWidth, minHeight: url ? undefined : Math.round(maxWidth * 1.38) }}
     >
       {url ? (
-        <div className="relative w-full" style={{ containerType: 'inline-size' as const }}>
+        <div
+          className="relative w-full transition-transform duration-200"
+          style={{ containerType: 'inline-size' as const, ...pageRotateStyle }}
+          onDoubleClick={(e) => {
+            if (window.getSelection()?.toString().trim()) return;
+            e.stopPropagation();
+            onToggleZoom?.();
+          }}
+        >
           <img
             src={url}
             alt={`Página ${page}`}
-            className="cerne-fade-in h-auto w-full select-none rounded-lg"
-            style={{ filter: imgFilter }}
+            decoding="async"
+            className="cerne-fade-in h-auto w-full select-none rounded-lg transition-opacity duration-150"
+            style={{ filter: imgFilter, opacity: reloading ? 0.8 : 1 }}
           />
-          <PdfTextOverlay
-            page={page}
-            getTextContent={getTextContent}
-            textDocRef={textDocRef}
-            textDocReady={textDocReady}
-          />
+          {isNearViewport && (
+            <PdfTextOverlay
+              page={page}
+              getTextContent={getTextContent}
+              textDocRef={textDocRef}
+              textDocReady={textDocReady}
+            />
+          )}
         </div>
       ) : error ? (
         <span className="py-12 text-xs opacity-60">Falha ao renderizar página {page}</span>

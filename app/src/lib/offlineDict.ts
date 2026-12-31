@@ -1,8 +1,12 @@
 /**
  * Dicionário de definições em português (Wikcionário / Kaikki.org, 73 mil+ verbetes)
  * + tradutor offline EN ↔ PT (FreeDict).
- * Todos os JSONs em `/dict/*.json` são carregados sob demanda (lazy) no primeiro clique longo.
+ * - No runtime Tauri (Desktop e Android): delega a consulta ao backend Rust (`lookup_offline_word`),
+ *   com 0 MB no heap JavaScript e resposta em <1 ms.
+ * - No modo navegador (`vite dev`): carrega os JSONs em `/dict/*.json` sob demanda.
  */
+
+import { invokeCommand, isTauriRuntime } from './tauriBridge';
 
 export interface OfflineLookupResult {
   word: string;
@@ -132,6 +136,12 @@ function findPtDefinition(
 export async function lookupOfflineWord(rawInput: string): Promise<OfflineLookupResult | null> {
   const cleaned = normalizeWord(rawInput);
   if (!cleaned) return null;
+
+  if (isTauriRuntime()) {
+    return invokeCommand<OfflineLookupResult | null>('lookup_offline_word', {
+      query: rawInput,
+    });
+  }
 
   await ensureLoaded();
   const ptDef = ptDefCache ?? {};

@@ -146,8 +146,15 @@ export function OnboardingModal({
   const previewGroups = getStackGroups(stacksPreset);
 
   return (
-    <div className="cerne-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div className="cerne-pop flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-surface-border bg-surface-card shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 sm:items-center sm:p-4"
+    >
+      <div
+        className="cerne-pop flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:max-h-[90vh] sm:rounded-2xl"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-surface-border px-6 py-4">
           <div className="flex items-center gap-3">
@@ -355,10 +362,17 @@ export function OnboardingModal({
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-ink-primary">
                             <span className={active ? 'text-accent' : ''}>{opt.title}</span>
-                            {opt.badge && (
-                              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[9px] font-semibold text-accent">
-                                {opt.badge}
+                            {isAndroid &&
+                            (opt.id === 'webdav' || opt.id === 's3' || opt.id === 'gdrive') ? (
+                              <span className="rounded bg-surface-panel px-1.5 py-0.5 text-[9px] font-semibold text-ink-muted">
+                                Somente Desktop
                               </span>
+                            ) : (
+                              opt.badge && (
+                                <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[9px] font-semibold text-accent">
+                                  {opt.badge}
+                                </span>
+                              )
                             )}
                           </div>
                           <div className="mt-0.5 text-[11px] leading-snug opacity-85">

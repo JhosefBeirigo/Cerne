@@ -17,7 +17,7 @@ interface PaletteItem {
   hint?: string;
   group: 'Ações' | 'Documentos' | 'Temas';
   icon: typeof Search;
-  run: () => void;
+  run: (shiftKey?: boolean) => void;
 }
 
 interface CommandPaletteProps {
@@ -26,6 +26,7 @@ interface CommandPaletteProps {
   vaultUnlocked: boolean;
   onClose: () => void;
   onSelectDoc: (id: string) => void;
+  onOpenDoc?: (id: string) => void;
   onNewNote: () => void;
   onOpenAutoOrg: () => void;
   onToggleVault: () => void;
@@ -40,6 +41,7 @@ export function CommandPalette({
   vaultUnlocked,
   onClose,
   onSelectDoc,
+  onOpenDoc,
   onNewNote,
   onOpenAutoOrg,
   onToggleVault,
@@ -123,7 +125,13 @@ export function CommandPalette({
             hint: d.author ? `${d.author} · ${d.format}` : d.format,
             group: 'Documentos',
             icon: Search,
-            run: () => onSelectDoc(d.id),
+            run: (shiftKey?: boolean) => {
+              if (!shiftKey && onOpenDoc) {
+                onOpenDoc(d.id);
+              } else {
+                onSelectDoc(d.id);
+              }
+            },
           }));
 
     const all = [...actions, ...docItems, ...themeItems];
@@ -140,6 +148,7 @@ export function CommandPalette({
     documents,
     vaultUnlocked,
     onSelectDoc,
+    onOpenDoc,
     onNewNote,
     onOpenAutoOrg,
     onToggleVault,
@@ -166,14 +175,14 @@ export function CommandPalette({
       setActiveIndex((i) => (items.length === 0 ? 0 : (i - 1 + items.length) % items.length));
     } else if (e.key === 'Enter' && items[activeIndex]) {
       e.preventDefault();
-      items[activeIndex].run();
+      items[activeIndex].run(e.shiftKey);
       onClose();
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[15vh] backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[15vh]"
       onClick={onClose}
     >
       <div

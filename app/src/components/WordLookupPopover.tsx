@@ -5,7 +5,7 @@ import { lookupOfflineWord, type OfflineLookupResult } from '../lib/offlineDict'
 interface WordLookupPopoverProps {
   text: string | null;
   onClose: () => void;
-  onSaveQuote: (quote: string) => void;
+  onSaveQuote: (quote: string, comment?: string) => void;
   onCopy: (text: string) => void;
   themeColors: {
     bg: string;
@@ -27,6 +27,11 @@ export function WordLookupPopover({
   const [result, setResult] = useState<OfflineLookupResult | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
+  const [quoteComment, setQuoteComment] = useState('');
+
+  useEffect(() => {
+    setQuoteComment('');
+  }, [text]);
 
   useEffect(() => {
     if (!text) {
@@ -70,7 +75,7 @@ export function WordLookupPopover({
   return (
     <div
       data-cerne-popover="true"
-      className="fixed inset-x-3 bottom-16 z-40 mx-auto max-w-md rounded-2xl border p-3.5 shadow-2xl backdrop-blur-md sm:bottom-14"
+      className="fixed inset-x-3 bottom-16 z-40 mx-auto max-w-md rounded-2xl border p-3.5 shadow-2xl sm:bottom-14"
       style={{
         backgroundColor: t.panel,
         borderColor: t.border,
@@ -161,26 +166,37 @@ export function WordLookupPopover({
       )}
 
       <div
-        className="mt-3 flex flex-wrap items-center gap-2 border-t pt-2.5"
+        className="mt-3 space-y-2 border-t pt-2.5"
         style={{ borderColor: t.border }}
       >
-        <button
-          type="button"
-          onClick={() => onSaveQuote(trimmed)}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
-        >
-          <BookMarked className="h-3.5 w-3.5" />
-          Salvar citação
-        </button>
-        <button
-          type="button"
-          onClick={() => onCopy(trimmed)}
-          className="flex items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-85"
-          style={{ borderColor: t.border }}
-        >
-          <Copy className="h-3.5 w-3.5" />
-          Copiar
-        </button>
+        <input
+          type="text"
+          value={quoteComment}
+          onChange={(e) => setQuoteComment(e.target.value)}
+          placeholder="Comentário opcional na citação..."
+          maxLength={240}
+          className="w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+          style={{ borderColor: t.border, color: t.text }}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onSaveQuote(trimmed, quoteComment.trim() || undefined)}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-accent-ink transition hover:opacity-90"
+          >
+            <BookMarked className="h-3.5 w-3.5" />
+            Salvar citação
+          </button>
+          <button
+            type="button"
+            onClick={() => onCopy(trimmed)}
+            className="flex items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-85"
+            style={{ borderColor: t.border }}
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copiar
+          </button>
+        </div>
       </div>
     </div>
   );

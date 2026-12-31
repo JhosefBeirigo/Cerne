@@ -41,6 +41,7 @@ export interface LibraryDocument {
   format: DocFormat;
   sizeBytes: number;
   updatedAt: string;
+  createdAtMs?: number;
   updatedAtMs?: number;
   readingUpdatedAtMs?: number;
   readingPercent: number;
@@ -55,6 +56,7 @@ export interface LibraryDocument {
   /** Data URL / caminho local da capa (extraída do EPUB, 1ª página do PDF ou adicionada manualmente). */
   coverUrl?: string;
   hasCover?: boolean;
+  coverVersion?: number;
 }
 
 export interface FolderItem {

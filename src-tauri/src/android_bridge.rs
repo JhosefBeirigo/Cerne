@@ -201,7 +201,10 @@ pub fn write_file_to_picked_tree(rel_path: &str, content: &str) -> Result<(), St
         .get()
         .ok_or_else(|| "plugin Android não inicializado".to_string())?;
     let resp: OkResp = handle
-        .run_mobile_plugin("writeFileToPickedTree", WriteTreeFileArg { rel_path, content })
+        .run_mobile_plugin(
+            "writeFileToPickedTree",
+            WriteTreeFileArg { rel_path, content },
+        )
         .map_err(|e| format!("falha ao gravar arquivo na pasta Syncthing Android: {e}"))?;
     if resp.ok {
         Ok(())
@@ -235,11 +238,7 @@ pub fn copy_file_to_picked_tree(
     }
 }
 
-pub fn open_external_file(
-    file_path: &str,
-    mime_type: &str,
-    page: u32,
-) -> Result<(), String> {
+pub fn open_external_file(file_path: &str, mime_type: &str, page: u32) -> Result<(), String> {
     let handle = PLUGIN_HANDLE
         .get()
         .ok_or_else(|| "plugin Android não inicializado".to_string())?;
@@ -287,8 +286,8 @@ pub fn render_pdf_page(file_path: &str, page: u32, dpi: u32) -> Result<Vec<u8>, 
     let path = resp
         .path
         .ok_or_else(|| "caminho da página renderizada vazio".to_string())?;
-    let bytes = std::fs::read(&path)
-        .map_err(|_| "falha ao ler imagem renderizada do PDF".to_string())?;
+    let bytes =
+        std::fs::read(&path).map_err(|_| "falha ao ler imagem renderizada do PDF".to_string())?;
     let _ = std::fs::remove_file(&path);
     Ok(bytes)
 }

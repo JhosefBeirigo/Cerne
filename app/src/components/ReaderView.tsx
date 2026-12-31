@@ -8,9 +8,11 @@ import {
   ExternalLink,
   Eye,
   Keyboard,
+  List,
   Lock,
   RotateCw,
   ScrollText,
+  Search,
   Settings2,
   X,
 } from 'lucide-react';
@@ -36,6 +38,7 @@ interface ReaderPrefs {
   lineHeight: number;
   marginX: number;
   layoutMode: 'paged' | 'scroll';
+  epubColumns?: 'auto' | 1 | 2;
 }
 
 const DEFAULT_PREFS: ReaderPrefs = {
@@ -110,6 +113,8 @@ function parsePrefs(raw: string | null): ReaderPrefs {
           lineHeight: clamp(parsed.lineHeight, 1.4, 2.1, DEFAULT_PREFS.lineHeight),
           marginX: clamp(parsed.marginX, 16, 80, DEFAULT_PREFS.marginX),
           layoutMode: parsed.layoutMode === 'scroll' ? 'scroll' : 'paged',
+          epubColumns:
+            parsed.epubColumns === 1 || parsed.epubColumns === 2 ? parsed.epubColumns : 'auto',
         };
       }
     }
@@ -313,7 +318,7 @@ export function ReaderView({
   }, []);
 
   const handleSaveQuote = useCallback(
-    async (quote: string) => {
+    async (quote: string, comment?: string) => {
       if (!isTauriRuntime()) {
         showReaderToast('Salvar citações disponível no app instalado.');
         return;
@@ -339,7 +344,7 @@ export function ReaderView({
           quote: effectiveQuote,
           author: document.author ?? null,
           page: currentPageRef.current > 0 ? currentPageRef.current : null,
-          comment: null,
+          comment: comment?.trim() || null,
         });
         showReaderToast(
           res.created
@@ -498,6 +503,7 @@ export function ReaderView({
     return () => window.clearTimeout(timer);
   }, [bookmarks, bookNote, annotationsLoaded, document.id, document.zone]);
   const [mode, setMode] = useState<'read' | 'edit'>('read');
+  const [splitPreview, setSplitPreview] = useState(false);
   const [fullContent, setFullContent] = useState(document.excerpt);
   const [draft, setDraft] = useState(document.excerpt);
   const [binaryData, setBinaryData] = useState<ArrayBuffer | null>(previewBuffer ?? null);
@@ -1105,8 +1111,8 @@ export function ReaderView({
       {/* Barra superior (overlay flutuante no EPUB estilo Moon+ Reader; barra fina Sumatra no PDF) */}
       <header
         className={`${
-          isEpub ? 'absolute inset-x-0 top-0 z-30 shadow-lg backdrop-blur-md' : 'relative'
-        } flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-all duration-200 sm:gap-3 sm:px-4 ${
+          isEpub ? 'absolute inset-x-0 top-0 z-30 shadow-lg' : 'relative'
+        } flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b px-2 transition-[transform,opacity] duration-200 sm:gap-3 sm:px-4 ${
           chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0'
         }`}
         style={{
@@ -1141,12 +1147,25 @@ export function ReaderView({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {isEditable && (
             <>
               <span className="mr-1 text-[11px]" style={{ color: t.muted }}>
                 {mode === 'edit' ? savedLabel : ''}
               </span>
+              {mode === 'edit' && document.format === 'MD' && (
+                <button
+                  type="button"
+                  onClick={() => setSplitPreview((s) => !s)}
+                  className={`hidden items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition hover:opacity-80 lg:flex ${
+                    splitPreview ? 'bg-accent-soft text-accent' : ''
+                  }`}
+                  style={{ borderColor: t.border }}
+                  title="Alternar prévia lado a lado"
+                >
+                  Split
+                </button>
+              )}
               <button
                 onClick={handleToggleMode}
                 className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-80"
@@ -1166,6 +1185,28 @@ export function ReaderView({
               </button>
             </>
           )}
+          {isEpub && (
+            <>
+              <button
+                onClick={() => epubRef.current?.openToc()}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border transition hover:opacity-80 sm:h-auto sm:w-auto sm:p-1.5"
+                style={{ borderColor: t.border }}
+                title="Sumário de capítulos"
+                aria-label="Sumário de capítulos"
+              >
+                <List className="h-4 w-4" />
+              </button>
+              <button
+                onClick={() => epubRef.current?.openSearch()}
+                className="flex h-9 w-9 items-center justify-center rounded-lg border transition hover:opacity-80 sm:h-auto sm:w-auto sm:p-1.5"
+                style={{ borderColor: t.border }}
+                title="Buscar neste livro"
+                aria-label="Buscar neste livro"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            </>
+          )}
           {!isEditable && (
             <button
               onClick={() =>
@@ -1174,7 +1215,7 @@ export function ReaderView({
                   layoutMode: p.layoutMode === 'scroll' ? 'paged' : 'scroll',
                 }))
               }
-              className="mr-1 flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-80"
+              className="mr-1 hidden items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition hover:opacity-80 sm:flex"
               style={{ borderColor: t.border }}
               title={
                 prefs.layoutMode === 'scroll'
@@ -1185,18 +1226,18 @@ export function ReaderView({
               {prefs.layoutMode === 'scroll' ? (
                 <>
                   <ScrollText className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Rolagem</span>
+                  <span>Rolagem</span>
                 </>
               ) : (
                 <>
                   <BookOpen className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Páginas</span>
+                  <span>Páginas</span>
                 </>
               )}
             </button>
           )}
           <div
-            className="mr-1 flex items-center overflow-hidden rounded-lg border"
+            className="mr-1 hidden items-center overflow-hidden rounded-lg border sm:flex"
             style={{ borderColor: t.border }}
           >
             {document.format === 'PDF' ? (
@@ -1210,7 +1251,7 @@ export function ReaderView({
                   −
                 </button>
                 <span
-                  className="hidden border-x px-1.5 py-1 text-[10px] tabular-nums sm:inline"
+                  className="border-x px-1.5 py-1 text-[10px] tabular-nums"
                   style={{ borderColor: t.border, color: t.muted }}
                 >
                   {Math.round((prefs.maxWidth / 700) * 100)}%
@@ -1244,7 +1285,7 @@ export function ReaderView({
                   A-
                 </button>
                 <span
-                  className="hidden border-x px-1.5 py-1 text-[10px] tabular-nums sm:inline"
+                  className="border-x px-1.5 py-1 text-[10px] tabular-nums"
                   style={{ borderColor: t.border, color: t.muted }}
                 >
                   {prefs.fontSize}
@@ -1263,7 +1304,7 @@ export function ReaderView({
           {!isEditable && document.zone === 'public' && isTauriRuntime() && (
             <button
               onClick={handleOpenExternal}
-              className="rounded-lg border p-1.5 transition hover:opacity-80"
+              className="hidden rounded-lg border p-1.5 transition hover:opacity-80 sm:inline-flex"
               style={{ borderColor: t.border }}
               title="Abrir em visualizador externo (exporta página/.sdr)"
               aria-label="Abrir em visualizador externo"
@@ -1278,7 +1319,7 @@ export function ReaderView({
                 setShortcutsOpen(false);
                 setBookmarksOpen((o) => !o);
               }}
-              className="relative rounded-lg border p-1.5 transition hover:opacity-80"
+              className="relative flex h-9 w-9 items-center justify-center rounded-lg border transition hover:opacity-80 sm:h-auto sm:w-auto sm:p-1.5"
               style={{ borderColor: t.border }}
               title="Marcadores e anotações (B para marcar)"
               aria-label="Marcadores e anotações"
@@ -1313,7 +1354,7 @@ export function ReaderView({
               setShortcutsOpen(false);
               setSettingsOpen((o) => !o);
             }}
-            className="rounded-lg border p-1.5 transition hover:opacity-80"
+            className="flex h-9 w-9 items-center justify-center rounded-lg border transition hover:opacity-80 sm:h-auto sm:w-auto sm:p-1.5"
             style={{ borderColor: t.border }}
             title="Aparência da leitura"
             aria-label="Aparência da leitura"
@@ -1323,17 +1364,23 @@ export function ReaderView({
         </div>
       </header>
 
-      {/* Painel de marcadores e anotações por livro */}
+      {/* Painel de marcadores e anotações por livro (bottom-sheet no mobile, popover no desktop) */}
       {bookmarksOpen && chromeVisible && document.zone === 'public' && (
-        <div
-          className="cerne-pop fixed right-3 z-50 max-h-[70dvh] w-72 max-w-[calc(100vw-1.5rem)] space-y-3 overflow-y-auto rounded-2xl border p-4 text-xs shadow-2xl sm:right-24"
-          style={{
-            backgroundColor: t.panel,
-            borderColor: t.border,
-            color: t.text,
-            top: 'calc(4rem + var(--cerne-cutout-top, env(safe-area-inset-top)))',
-          }}
-        >
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/40 sm:hidden"
+            onClick={() => setBookmarksOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            className="cerne-pop fixed inset-x-0 bottom-0 z-50 max-h-[75dvh] space-y-3 overflow-y-auto rounded-t-2xl border-t p-4 text-xs shadow-2xl sm:inset-x-auto sm:bottom-auto sm:right-24 sm:top-16 sm:max-h-[70dvh] sm:w-72 sm:rounded-2xl sm:border"
+            style={{
+              backgroundColor: t.panel,
+              borderColor: t.border,
+              color: t.text,
+              paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+            }}
+          >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
               Marcadores &amp; Nota
@@ -1402,7 +1449,8 @@ export function ReaderView({
               <div className="mt-1 text-[10px] text-warn">{annotationsSaveErr}</div>
             )}
           </div>
-        </div>
+          </div>
+        </>
       )}
 
       {/* Guia rápido de atalhos (estilo SumatraPDF / KOReader) */}
@@ -1466,17 +1514,23 @@ export function ReaderView({
         </div>
       )}
 
-      {/* Painel de customização independente */}
+      {/* Painel de customização independente (bottom-sheet no mobile, popover no desktop) */}
       {settingsOpen && chromeVisible && (
-        <div
-          className="cerne-pop fixed right-4 z-50 max-h-[70dvh] w-72 space-y-4 overflow-y-auto rounded-2xl border p-4 text-xs shadow-2xl"
-          style={{
-            backgroundColor: t.panel,
-            borderColor: t.border,
-            color: t.text,
-            top: 'calc(4rem + var(--cerne-cutout-top, env(safe-area-inset-top)))',
-          }}
-        >
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/40 sm:hidden"
+            onClick={() => setSettingsOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            className="cerne-pop fixed inset-x-0 bottom-0 z-50 max-h-[78dvh] space-y-4 overflow-y-auto rounded-t-2xl border-t p-4 text-xs shadow-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[70dvh] sm:w-72 sm:rounded-2xl sm:border"
+            style={{
+              backgroundColor: t.panel,
+              borderColor: t.border,
+              color: t.text,
+              paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
+            }}
+          >
           <div>
             <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider" style={{ color: t.muted }}>
               Tema de leitura
@@ -1587,9 +1641,111 @@ export function ReaderView({
                 muted={t.muted}
                 onChange={(v) => setPrefs((p) => ({ ...p, marginX: v }))}
               />
+              {isEpub && (
+                <div>
+                  <div
+                    className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider"
+                    style={{ color: t.muted }}
+                  >
+                    Colunas (telas largas)
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto' },
+                        { id: 1, label: '1 col' },
+                        { id: 2, label: '2 col' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (prefs.epubColumns ?? 'auto') === opt.id;
+                      return (
+                        <button
+                          key={String(opt.id)}
+                          type="button"
+                          onClick={() => setPrefs((p) => ({ ...p, epubColumns: opt.id }))}
+                          className={`rounded-lg border py-1 text-[11px] font-medium transition ${
+                            active ? 'ring-2 ring-accent' : 'opacity-75 hover:opacity-100'
+                          }`}
+                          style={{ borderColor: t.border }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </>
           )}
-        </div>
+          {!isEditable && (
+            <div className="space-y-1.5 border-t pt-3" style={{ borderColor: t.border }}>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrefs((p) => ({
+                      ...p,
+                      layoutMode: p.layoutMode === 'scroll' ? 'paged' : 'scroll',
+                    }))
+                  }
+                  className="flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-medium transition hover:opacity-80"
+                  style={{ borderColor: t.border }}
+                >
+                  {prefs.layoutMode === 'scroll' ? (
+                    <>
+                      <ScrollText className="h-3.5 w-3.5" />
+                      Rolagem
+                    </>
+                  ) : (
+                    <>
+                      <BookOpen className="h-3.5 w-3.5" />
+                      Páginas
+                    </>
+                  )}
+                </button>
+                {document.format === 'PDF' ? (
+                  <button
+                    type="button"
+                    onClick={() => setPdfRotation((r) => (r + 90) % 360)}
+                    className="flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-medium transition hover:opacity-80"
+                    style={{ borderColor: t.border }}
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    Girar ({pdfRotation}°)
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      epubRef.current?.openToc();
+                    }}
+                    className="flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-medium transition hover:opacity-80"
+                    style={{ borderColor: t.border }}
+                  >
+                    <List className="h-3.5 w-3.5" />
+                    Sumário
+                  </button>
+                )}
+              </div>
+              {document.zone === 'public' && isTauriRuntime() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    handleOpenExternal();
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-medium transition hover:opacity-80"
+                  style={{ borderColor: t.border }}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Abrir em visualizador externo
+                </button>
+              )}
+            </div>
+          )}
+          </div>
+        </>
       )}
 
       {/* Área principal de leitura / edição (clique no centro alterna modo foco total) */}
@@ -1632,20 +1788,53 @@ export function ReaderView({
           }}
         >
           {mode === 'edit' && isEditable ? (
-            <textarea
-              autoFocus
-              value={draft}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => setDraft(e.target.value)}
-              className="min-h-[65vh] w-full resize-none bg-transparent outline-none"
-              style={{
-                color: t.text,
-                fontFamily: 'JetBrains Mono, ui-monospace, monospace',
-                fontSize: Math.max(13, prefs.fontSize - 2),
-                lineHeight: prefs.lineHeight,
-              }}
-              placeholder="Escreva sua nota..."
-            />
+            <div className="flex flex-col gap-3">
+              <div
+                className={
+                  splitPreview && document.format === 'MD'
+                    ? 'grid grid-cols-1 gap-6 lg:grid-cols-2'
+                    : ''
+                }
+              >
+                <textarea
+                  autoFocus
+                  value={draft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setDraft(e.target.value)}
+                  className="min-h-[65vh] w-full resize-none bg-transparent outline-none"
+                  style={{
+                    color: t.text,
+                    fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+                    fontSize: Math.max(13, prefs.fontSize - 2),
+                    lineHeight: prefs.lineHeight,
+                  }}
+                  placeholder="Escreva sua nota..."
+                />
+                {splitPreview && document.format === 'MD' && (
+                  <div
+                    className="hidden min-h-[65vh] border-l pl-6 lg:block"
+                    style={{ borderColor: t.border }}
+                  >
+                    <Suspense fallback={null}>
+                      <MarkdownNoteReader
+                        content={draft}
+                        textColor={t.text}
+                        borderColor={t.border}
+                      />
+                    </Suspense>
+                  </div>
+                )}
+              </div>
+              <div
+                className="flex items-center justify-end gap-3 border-t pt-2 text-[11px] tabular-nums"
+                style={{ borderColor: t.border, color: t.muted }}
+              >
+                <span>
+                  {draft.trim() ? draft.trim().split(/\s+/).length : 0} palavras
+                </span>
+                <span>{draft.length} caracteres</span>
+              </div>
+            </div>
           ) : binaryLoading || (document.format === 'EPUB' && !cfiLoaded) ? (
             <div className="py-20 text-center text-xs opacity-65">Carregando documento...</div>
           ) : binaryError ? (
@@ -1670,6 +1859,19 @@ export function ReaderView({
                 onLoadedPages={handleLoadedPdfPages}
                 onVisiblePageChange={handlePdfVisiblePageChange}
                 onFallbackRequestBytes={handlePdfFallbackRequestBytes}
+                onToggleZoom={() =>
+                  setPrefs((p) => ({
+                    ...p,
+                    maxWidth: p.maxWidth >= 1000 ? 720 : 1120,
+                  }))
+                }
+                onSwipePage={(delta) => goToPage(currentPage + delta)}
+                onPinchZoom={(ratio) =>
+                  setPrefs((p) => ({
+                    ...p,
+                    maxWidth: Math.min(1600, Math.max(420, Math.round(p.maxWidth * ratio))),
+                  }))
+                }
               />
             </Suspense>
           ) : document.format === 'EPUB' && binaryData && cfiLoaded ? (
@@ -1686,6 +1888,7 @@ export function ReaderView({
                     : undefined
                 }
                 layoutMode={prefs.layoutMode}
+                columns={prefs.epubColumns ?? 'auto'}
                 bgColor={t.bg}
                 textColor={t.text}
                 fontFamily={getReaderFontCss(prefs.fontFamily)}
@@ -1720,6 +1923,7 @@ export function ReaderView({
                 filename={document.logicalPath || document.title}
                 textColor={t.text}
                 borderColor={t.border}
+                panelColor={t.panel}
               />
             </Suspense>
           ) : (
@@ -1795,8 +1999,8 @@ export function ReaderView({
       {!isEditable && (
         <footer
           className={`${
-            isEpub ? 'absolute inset-x-0 bottom-0 z-30 shadow-lg backdrop-blur-md' : 'relative'
-          } flex h-11 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs transition-all duration-200 sm:h-12 sm:gap-4 sm:px-6 ${
+            isEpub ? 'absolute inset-x-0 bottom-0 z-30 shadow-lg' : 'relative'
+          } flex h-11 shrink-0 items-center justify-between gap-2 border-t px-3 text-xs transition-[transform,opacity] duration-200 sm:h-12 sm:gap-4 sm:px-6 ${
             chromeVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-full opacity-0'
           }`}
           style={{
@@ -1846,7 +2050,7 @@ export function ReaderView({
       <WordLookupPopover
         text={lookupText}
         onClose={() => setLookupText(null)}
-        onSaveQuote={(q) => void handleSaveQuote(q)}
+        onSaveQuote={(q, comment) => void handleSaveQuote(q, comment)}
         onCopy={(txt) => {
           void navigator.clipboard?.writeText(txt).catch(() => {});
           showReaderToast('Texto copiado!');
@@ -1855,7 +2059,7 @@ export function ReaderView({
       />
 
       {readerToast && (
-        <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-xl border border-surface-border bg-surface-card/95 px-4 py-2 text-xs font-medium text-ink-primary shadow-xl backdrop-blur">
+        <div className="pointer-events-none fixed left-1/2 top-16 z-50 -translate-x-1/2 rounded-xl border border-surface-border bg-surface-card/98 px-4 py-2 text-xs font-medium text-ink-primary shadow-xl">
           {readerToast}
         </div>
       )}

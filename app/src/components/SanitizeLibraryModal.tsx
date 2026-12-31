@@ -18,6 +18,8 @@ import {
 } from '../lib/filenameSanitizer';
 import { fetchBookMetadataOnline } from '../lib/metadataEnricher';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
+import { getBrowserLocalStorageSync, getKvSetting, setKvSetting } from '../lib/kvStore';
+import { confirmAction } from './ConfirmDialog';
 
 type SanitizeTab = 'covers' | 'names' | 'duplicates';
 
@@ -32,41 +34,34 @@ export interface SanitizeCoverOptions {
   skipIds?: string[];
 }
 
-const RULES_STORAGE_KEY = 'cerne.sanitize.rules.v1';
-const SKIP_DONE_KEY = 'cerne.sanitize.skipDone.v1';
-const DONE_NAMES_KEY = 'cerne.sanitize.doneNames.v1';
-const DONE_COVERS_KEY = 'cerne.sanitize.doneCovers.v1';
+const RULES_STORAGE_KEY = 'ui.sanitize.rules.v1';
+const SKIP_DONE_KEY = 'ui.sanitize.skipDone.v1';
+const DONE_NAMES_KEY = 'ui.sanitize.doneNames.v1';
+const DONE_COVERS_KEY = 'ui.sanitize.doneCovers.v1';
 
-function loadIdSet(key: string): Set<string> {
+function parseIdSet(raw: string | null): Set<string> {
+  if (!raw) return new Set();
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return new Set();
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set();
+    return Array.isArray(arr)
+      ? new Set(arr.filter((v): v is string => typeof v === 'string'))
+      : new Set();
   } catch {
     return new Set();
   }
 }
 
+function loadIdSet(key: string): Set<string> {
+  return parseIdSet(getBrowserLocalStorageSync(key));
+}
+
 function saveIdSet(key: string, set: Set<string>) {
-  const arr = Array.from(set);
-  try {
-    localStorage.setItem(key, JSON.stringify(arr));
-  } catch {
-    // ignore storage errors
-  }
-  if (isTauriRuntime()) {
-    void invokeCommand('set_setting', { key, value: JSON.stringify(arr) }).catch(() => {});
-  }
+  setKvSetting(key, JSON.stringify(Array.from(set)));
 }
 
 function loadSkipDone(): boolean {
-  try {
-    const raw = localStorage.getItem(SKIP_DONE_KEY);
-    return raw === null ? true : raw === 'true';
-  } catch {
-    return true;
-  }
+  const raw = getBrowserLocalStorageSync(SKIP_DONE_KEY);
+  return raw === null ? true : raw === 'true';
 }
 
 interface DuplicateFileDto {
@@ -119,10 +114,9 @@ function defaultRuleForFormat(fmt: string): SanitizeFormatRule {
   return { enabled: false, online: false };
 }
 
-function loadSavedRules(): Record<string, SanitizeFormatRule> {
+function parseRules(raw: string | null): Record<string, SanitizeFormatRule> {
+  if (!raw) return {};
   try {
-    const raw = localStorage.getItem(RULES_STORAGE_KEY);
-    if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, Partial<SanitizeFormatRule>>;
     const out: Record<string, SanitizeFormatRule> = {};
     for (const [k, v] of Object.entries(parsed)) {
@@ -134,6 +128,10 @@ function loadSavedRules(): Record<string, SanitizeFormatRule> {
   } catch {
     return {};
   }
+}
+
+function loadSavedRules(): Record<string, SanitizeFormatRule> {
+  return parseRules(getBrowserLocalStorageSync(RULES_STORAGE_KEY));
 }
 
 export function SanitizeLibraryModal({
@@ -170,19 +168,31 @@ export function SanitizeLibraryModal({
   const [doneNameIds, setDoneNameIds] = useState<Set<string>>(() => loadIdSet(DONE_NAMES_KEY));
   const [doneCoverIds, setDoneCoverIds] = useState<Set<string>>(() => loadIdSet(DONE_COVERS_KEY));
 
+  // Hidrata regras e histórico de saneamento do SQLite (`app_settings`) no runtime Tauri.
+  useEffect(() => {
+    if (!open || !isTauriRuntime()) return;
+    let cancelled = false;
+    void Promise.all([
+      getKvSetting(RULES_STORAGE_KEY),
+      getKvSetting(SKIP_DONE_KEY),
+      getKvSetting(DONE_NAMES_KEY),
+      getKvSetting(DONE_COVERS_KEY),
+    ]).then(([rawRules, rawSkip, rawNames, rawCovers]) => {
+      if (cancelled) return;
+      if (rawRules) setFormatRules(parseRules(rawRules));
+      if (rawSkip !== null) setSkipSanitized(rawSkip === 'true');
+      if (rawNames) setDoneNameIds(parseIdSet(rawNames));
+      if (rawCovers) setDoneCoverIds(parseIdSet(rawCovers));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const toggleSkipSanitized = () => {
     setSkipSanitized((prev) => {
       const next = !prev;
-      try {
-        localStorage.setItem(SKIP_DONE_KEY, String(next));
-      } catch {
-        // ignore storage errors
-      }
-      if (isTauriRuntime()) {
-        void invokeCommand('set_setting', { key: SKIP_DONE_KEY, value: String(next) }).catch(
-          () => {},
-        );
-      }
+      setKvSetting(SKIP_DONE_KEY, String(next));
       return next;
     });
   };
@@ -231,11 +241,7 @@ export function SanitizeLibraryModal({
 
   const updateRules = (next: Record<string, SanitizeFormatRule>) => {
     setFormatRules(next);
-    try {
-      localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore storage errors
-    }
+    setKvSetting(RULES_STORAGE_KEY, JSON.stringify(next));
   };
 
   const toggleFormatEnabled = (fmt: string) => {
@@ -395,6 +401,15 @@ export function SanitizeLibraryModal({
       setSelectedIds(new Set(renameSuggestions.map((s) => s.id)));
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -612,13 +627,14 @@ export function SanitizeLibraryModal({
       setDupMsg('Nenhum duplicado nas extensões selecionadas para remover.');
       return;
     }
-    if (
-      permanent &&
-      !window.confirm(
-        `Excluir permanentemente ${fileIds.length} cópia(s) duplicada(s)? A cópia original de cada grupo será mantida.`,
-      )
-    ) {
-      return;
+    if (permanent) {
+      const ok = await confirmAction({
+        title: 'Excluir duplicados permanentemente',
+        message: `Excluir permanentemente ${fileIds.length} cópia(s) duplicada(s)? A cópia original de cada grupo será mantida.`,
+        confirmLabel: 'Excluir',
+        destructive: true,
+      });
+      if (!ok) return;
     }
     setDupBusy(true);
     setDupMsg(null);
@@ -664,11 +680,14 @@ export function SanitizeLibraryModal({
 
   return (
     <div
-      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
         className="cerne-pop flex h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:h-[620px] sm:max-h-[90vh] sm:rounded-2xl"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

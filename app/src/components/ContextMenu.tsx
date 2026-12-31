@@ -1,6 +1,7 @@
-import { BookOpen, ExternalLink, FolderInput, Pencil, RotateCcw, Sparkles, Star, Trash2 } from 'lucide-react';
+import { BookOpen, ExternalLink, FolderInput, Info, Pencil, RotateCcw, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { FolderItem, LibraryDocument } from '../lib/cerneApi';
+import { confirmAction } from './ConfirmDialog';
 
 interface ContextMenuProps {
   x: number;
@@ -9,6 +10,7 @@ interface ContextMenuProps {
   folders: FolderItem[];
   onClose: () => void;
   onOpen: (id: string) => void;
+  onOpenReader?: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onRename: (id: string) => void;
   onMove: (docId: string, folderId: string) => void;
@@ -25,6 +27,7 @@ export function ContextMenu({
   folders,
   onClose,
   onOpen,
+  onOpenReader,
   onToggleFavorite,
   onRename,
   onMove,
@@ -56,18 +59,50 @@ export function ContextMenu({
     (f) => f.zone === document.zone && f.id !== document.folder,
   );
 
-  const clampedX = Math.min(x, window.innerWidth - 220);
-  const clampedY = Math.min(y, window.innerHeight - 260);
+  const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+  const clampedX = Math.min(x, window.innerWidth - 224);
+  const clampedY = Math.min(y, window.innerHeight - 300);
 
   const itemCls =
-    'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-primary transition hover:bg-surface-hover';
+    'flex w-full min-h-[44px] sm:min-h-0 items-center gap-2.5 sm:gap-2 rounded-lg px-3 py-2.5 sm:px-2.5 sm:py-1.5 text-left text-sm sm:text-xs text-ink-primary transition hover:bg-surface-hover';
 
   return (
-    <div
-      ref={menuRef}
-      style={{ left: Math.max(8, clampedX), top: Math.max(8, clampedY) }}
-      className="fixed z-50 w-52 rounded-xl border border-surface-border bg-surface-card p-1.5 shadow-2xl"
-    >
+    <>
+      {isMobileViewport && (
+        <div
+          className="cerne-fade-in fixed inset-0 z-40 bg-black/50 sm:hidden"
+          onClick={onClose}
+        />
+      )}
+      <div
+        ref={menuRef}
+        role="menu"
+        style={
+          isMobileViewport
+            ? { paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }
+            : { left: Math.max(8, clampedX), top: Math.max(8, clampedY) }
+        }
+        className={
+          isMobileViewport
+            ? 'cerne-fade-in fixed inset-x-0 bottom-0 z-50 max-h-[80dvh] overflow-y-auto rounded-t-2xl border-t border-surface-border bg-surface-card p-3 shadow-2xl'
+            : 'fixed z-50 w-56 rounded-xl border border-surface-border bg-surface-card p-1.5 shadow-2xl'
+        }
+      >
+        {isMobileViewport && (
+          <div className="mb-2 flex items-center justify-between gap-2 border-b border-surface-border pb-2.5">
+            <span className="truncate text-xs font-semibold text-ink-primary">
+              {document.title}
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
+              aria-label="Fechar menu"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       {document.deletedAt ? (
         <>
           {onRestore && (
@@ -78,26 +113,43 @@ export function ContextMenu({
                 onClose();
               }}
             >
-              <RotateCcw className="h-3.5 w-3.5 text-accent" />
+              <RotateCcw className="h-4 w-4 text-accent sm:h-3.5 sm:w-3.5" />
               Restaurar item
             </button>
           )}
           <div className="my-1 border-t border-surface-border" />
           <button
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-warn transition hover:bg-warn-soft"
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm text-warn transition hover:bg-warn-soft sm:min-h-0 sm:gap-2 sm:px-2.5 sm:py-1.5 sm:text-xs"
             onClick={() => {
-              if (window.confirm(`Excluir "${document.title}" permanentemente?`)) {
-                onDelete(document.id);
-              }
               onClose();
+              void confirmAction({
+                title: 'Excluir permanentemente',
+                message: `Excluir "${document.title}" permanentemente? Esta ação não pode ser desfeita.`,
+                confirmLabel: 'Excluir',
+                destructive: true,
+              }).then((ok) => {
+                if (ok) onDelete(document.id);
+              });
             }}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             Excluir permanentemente
           </button>
         </>
       ) : (
         <>
+          {onOpenReader && (
+            <button
+              className={`${itemCls} font-medium text-accent`}
+              onClick={() => {
+                onOpenReader(document.id);
+                onClose();
+              }}
+            >
+              <BookOpen className="h-4 w-4 text-accent sm:h-3.5 sm:w-3.5" />
+              Abrir no leitor
+            </button>
+          )}
           <button
             className={itemCls}
             onClick={() => {
@@ -105,8 +157,8 @@ export function ContextMenu({
               onClose();
             }}
           >
-            <BookOpen className="h-3.5 w-3.5 text-ink-muted" />
-            Abrir detalhes
+            <Info className="h-4 w-4 text-ink-muted sm:h-3.5 sm:w-3.5" />
+            Ver detalhes
           </button>
           <button
             className={itemCls}
@@ -162,11 +214,11 @@ export function ContextMenu({
                 <FolderInput className="h-3 w-3" />
                 Mover para
               </div>
-              <div className="max-h-40 overflow-y-auto">
+              <div className="max-h-44 overflow-y-auto">
                 {targetFolders.map((folder) => (
                   <button
                     key={folder.id}
-                    className="flex w-full items-center truncate rounded-lg px-3 py-1 text-left text-xs text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+                    className="flex min-h-[44px] w-full items-center truncate rounded-lg px-3 py-2.5 text-left text-sm text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary sm:min-h-0 sm:py-1.5 sm:text-xs"
                     onClick={() => {
                       onMove(document.id, folder.id);
                       onClose();
@@ -181,17 +233,18 @@ export function ContextMenu({
 
           <div className="my-1 border-t border-surface-border" />
           <button
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-warn transition hover:bg-warn-soft"
+            className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm text-warn transition hover:bg-warn-soft sm:min-h-0 sm:gap-2 sm:px-2.5 sm:py-1.5 sm:text-xs"
             onClick={() => {
               onDelete(document.id);
               onClose();
             }}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             Mover para Lixeira
           </button>
         </>
       )}
-    </div>
+      </div>
+    </>
   );
 }

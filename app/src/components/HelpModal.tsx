@@ -58,7 +58,7 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
 
   return (
     <div
-      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -122,7 +122,9 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                   <p>
                     Uma biblioteca pessoal <strong>offline-first</strong> para Linux e Android. Seus
                     livros, PDFs, planilhas e notas ficam no disco local com busca instantânea
-                    (SQLite FTS5) e sincronização opcional na sua própria conta do Google Drive.
+                    (SQLite FTS5) e sincronização opcional via <strong>Syncthing</strong> (PC ↔ Android),{' '}
+                    <strong>WebDAV</strong>, <strong>S3</strong> ou sua própria conta do{' '}
+                    <strong>Google Drive</strong>.
                   </p>
                 </section>
 
@@ -137,12 +139,11 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                 </section>
 
                 <section className="space-y-1.5">
-                  <h3 className="font-semibold text-ink-primary">Capas &amp; Duplicados</h3>
+                  <h3 className="font-semibold text-ink-primary">Sanitizar &amp; Duplicados</h3>
                   <p>
-                    Clique em <strong>Capas</strong> no topo para extrair capas de PDFs e EPUBs em
-                    segundo plano. Para liberar espaço removendo cópias exatamente iguais (por hash{' '}
-                    <code>SHA-256</code>), acesse{' '}
-                    <strong>Configurações → Dados &amp; Índice → Arquivos duplicados</strong>.
+                    Clique em <strong>Sanitizar</strong> no topo para extrair capas de PDFs e EPUBs em
+                    segundo plano, limpar nomes de livros e liberar espaço removendo cópias exatamente
+                    iguais (por hash <code>SHA-256</code>).
                   </p>
                 </section>
 

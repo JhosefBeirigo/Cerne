@@ -1,9 +1,20 @@
 import { Undo2, X } from 'lucide-react';
+import { memo, useEffect, useRef, useState } from 'react';
 
 export interface ToastMessage {
   id: number;
   text: string;
   onUndo?: () => void;
+}
+
+type ToastListener = (msg: ToastMessage | null) => void;
+const listeners = new Set<ToastListener>();
+let toastSeq = 0;
+
+/** Emite um toast sem causar re-render do componente `App` inteiro. */
+export function emitToast(text: string, onUndo?: () => void): void {
+  const msg: ToastMessage = { id: ++toastSeq, text, onUndo };
+  for (const fn of listeners) fn(msg);
 }
 
 interface ToastProps {
@@ -43,3 +54,34 @@ export function Toast({ toast, onDismiss }: ToastProps) {
     </div>
   );
 }
+
+export const ToastHost = memo(function ToastHost() {
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onMsg: ToastListener = (msg) => {
+      setToast(msg);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      if (msg) {
+        timerRef.current = window.setTimeout(() => {
+          setToast((cur) => (cur?.id === msg.id ? null : cur));
+          timerRef.current = null;
+        }, 4500);
+      }
+    };
+    listeners.add(onMsg);
+    return () => {
+      listeners.delete(onMsg);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  return <Toast toast={toast} onDismiss={() => setToast(null)} />;
+});

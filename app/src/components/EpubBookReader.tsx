@@ -20,6 +20,8 @@ export interface EpubBookHandle {
   goToChapter: (index: number) => void;
   goToPercent: (percent: number) => void;
   getSelectionText: () => string;
+  openToc: () => void;
+  openSearch: () => void;
 }
 
 export interface EpubBookReaderProps {
@@ -27,6 +29,7 @@ export interface EpubBookReaderProps {
   initialCfi?: string | null;
   initialChapterIndex?: number;
   layoutMode?: 'paged' | 'scroll';
+  columns?: 'auto' | 1 | 2;
   bgColor: string;
   textColor: string;
   fontFamily: string;
@@ -142,6 +145,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     initialCfi,
     initialChapterIndex,
     layoutMode = 'paged',
+    columns = 'auto',
     bgColor,
     textColor,
     fontFamily,
@@ -163,6 +167,8 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   onToggleChromeRef.current = onToggleChrome;
   const layoutModeRef = useRef(layoutMode);
   layoutModeRef.current = layoutMode;
+  const columnsRef = useRef(columns);
+  columnsRef.current = columns;
   const initialCfiRef = useRef(initialCfi);
   initialCfiRef.current = initialCfi;
   const initialChapterIndexRef = useRef(initialChapterIndex);
@@ -187,6 +193,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchDone, setSearchDone] = useState(false);
   const searchRunRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setClock(formatClock()), 30_000);
@@ -306,6 +313,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
         } catch {
           return '';
         }
+      },
+      openToc: () => {
+        setTocOpen(true);
+      },
+      openSearch: () => {
+        setTocOpen(true);
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+        }, 60);
       },
     }),
     [handlePrev, handleNext],
@@ -592,7 +608,13 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
           renderer.setAttribute('gap', '4%');
           renderer.setAttribute('margin', `${Math.max(8, Math.min(80, marginX))}px`);
           renderer.setAttribute('max-inline-size', `${Math.max(480, maxWidth)}px`);
-          renderer.setAttribute('max-column-count', window.innerWidth >= 1100 ? '2' : '1');
+          const colCount =
+            columnsRef.current === 'auto'
+              ? window.innerWidth >= 1100
+                ? '2'
+                : '1'
+              : String(columnsRef.current);
+          renderer.setAttribute('max-column-count', colCount);
           renderer.setStyles?.(buildStyles(stylesRef.current));
         }
 
@@ -667,13 +689,15 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
     };
   }, [data]);
 
-  // Atualiza modo (paginado vs rolagem) ao vivo.
+  // Atualiza modo (paginado vs rolagem) e número de colunas ao vivo.
   useEffect(() => {
     const renderer = viewRef.current?.renderer;
     if (!renderer) return;
     renderer.setAttribute('flow', layoutMode === 'scroll' ? 'scrolled' : 'paginated');
-    renderer.setAttribute('max-column-count', window.innerWidth >= 1100 ? '2' : '1');
-  }, [layoutMode]);
+    const colCount =
+      columns === 'auto' ? (window.innerWidth >= 1100 ? '2' : '1') : String(columns);
+    renderer.setAttribute('max-column-count', colCount);
+  }, [layoutMode, columns]);
 
   // Atualiza tema, fonte, tamanho, margem e espaçamento ao vivo.
   useEffect(() => {
@@ -746,13 +770,13 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
 
       {/* Linha de status minimalista estilo Moon+ Reader / Cool Reader */}
       <div
-        className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-current/10 px-3 text-[11px] opacity-75"
+        className="flex h-8 shrink-0 items-center justify-between gap-2 border-t border-current/10 px-3 text-[11px] opacity-80"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={() => setTocOpen(true)}
-          className="flex min-w-0 max-w-[52%] items-center gap-1.5 rounded px-1 py-0.5 text-left transition hover:bg-current/10 hover:opacity-100"
+          className="flex min-w-0 max-w-[55%] items-center gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-current/10 hover:opacity-100"
           title="Abrir sumário de capítulos"
         >
           <List className="h-3.5 w-3.5 shrink-0" />
@@ -767,7 +791,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
       {/* Gaveta de Sumário em tela cheia (nunca é cortada pelo container) */}
       {tocOpen && (
         <div
-          className="cerne-fade-in fixed inset-0 z-[70] flex bg-black/50 backdrop-blur-[1px]"
+          className="cerne-fade-in fixed inset-0 z-[70] flex bg-black/55"
           onClick={(e) => {
             e.stopPropagation();
             setTocOpen(false);
@@ -802,6 +826,7 @@ const EpubBookReader = forwardRef<EpubBookHandle, EpubBookReaderProps>(function 
               <div className="relative flex flex-1 items-center">
                 <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 opacity-50" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}

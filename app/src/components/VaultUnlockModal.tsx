@@ -2,6 +2,7 @@ import { KeyRound, Lock, ShieldAlert, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { isValidRecoveryKeyFormat, normalizeRecoveryKey } from '../lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
+import { confirmAction } from './ConfirmDialog';
 
 interface VaultUnlockModalProps {
   open: boolean;
@@ -58,9 +59,12 @@ export function VaultUnlockModal({
       } catch (err) {
         const msg = typeof err === 'string' ? err : 'Falha ao destrancar o Cofre.';
         if (tab === 'password' && msg.startsWith('ARGON2_CONFIRMATION_REQUIRED:')) {
-          const confirmed = window.confirm(
-            'Este Cofre usa parâmetros Argon2id altos (mais uso de memória/CPU). Deseja continuar com o desbloqueio?',
-          );
+          const confirmed = await confirmAction({
+            title: 'Parâmetros Argon2id altos',
+            message:
+              'Este Cofre usa parâmetros Argon2id altos (mais uso de memória/CPU). Deseja continuar com o desbloqueio?',
+            confirmLabel: 'Continuar',
+          });
           if (confirmed) {
             try {
               await invokeCommand<void>('vault_unlock_password', {
@@ -96,7 +100,7 @@ export function VaultUnlockModal({
       role="dialog"
       aria-modal="true"
       aria-label="Destrancar Cofre E2EE"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
     >
       <div className="w-full max-w-md rounded-2xl border border-surface-border bg-surface-card p-6 shadow-2xl">
         <div className="flex items-start justify-between gap-4">

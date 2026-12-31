@@ -25,8 +25,16 @@ import {
 } from '../lib/cerneApi';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import { READER_FONTS, getReaderFontCss, normalizeReaderFontId } from '../lib/readerFonts';
-import { STACK_PRESET_OPTIONS, type StackPresetId } from '../lib/sidebarStacks';
+import { STACK_PRESET_OPTIONS } from '../lib/sidebarStacks';
+import {
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type CoverSize,
+  type SyncProviderId,
+} from '../lib/appSettings';
+export { DEFAULT_SETTINGS, type AppSettings, type CoverSize, type SyncProviderId };
 import { SyncProgressCard, type SyncProgressEvent } from './SyncProgressCard';
+import { confirmAction } from './ConfirmDialog';
 
 interface ProviderStatusDto {
   connected: boolean;
@@ -76,44 +84,6 @@ interface GDriveStatusDto {
   root_folder_id: string | null;
   builtin_oauth_configured?: boolean;
 }
-
-export type SyncProviderId = 'local' | 'webdav' | 'syncthing' | 's3' | 'gdrive';
-
-export type CoverSize = 'compact' | 'normal' | 'large';
-
-export interface AppSettings {
-  defaultView: 'grid' | 'list';
-  coverSize?: CoverSize;
-  showContinueShelf: boolean;
-  syncReadingProgress: boolean;
-  syncIntervalMinutes: number;
-  autoSyncOnOpen?: boolean;
-  syncProvider?: SyncProviderId;
-  maxIndexMb: number;
-  indexedFormats: DocFormat[];
-  ocrEnabled: boolean;
-  uiFontFamily: string;
-  uiFontSize: number;
-  stacksPreset: StackPresetId;
-  onboardingDone: boolean;
-}
-
-export const DEFAULT_SETTINGS: AppSettings = {
-  defaultView: 'grid',
-  coverSize: 'normal',
-  showContinueShelf: true,
-  syncReadingProgress: true,
-  syncIntervalMinutes: 15,
-  autoSyncOnOpen: true,
-  syncProvider: 'local',
-  maxIndexMb: 2,
-  indexedFormats: ['PDF', 'EPUB', 'DOCX', 'MD', 'TXT'],
-  ocrEnabled: false,
-  uiFontFamily: 'noto-sans',
-  uiFontSize: 16,
-  stacksPreset: 'detailed',
-  onboardingDone: false,
-};
 
 type SettingsTab = 'appearance' | 'sync' | 'indexing' | 'vault' | 'about';
 
@@ -313,6 +283,15 @@ export function SettingsModal({
       cancelled = true;
     };
   }, [open, tab, selectedProvider]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -727,13 +706,14 @@ export function SettingsModal({
     if (!dupGroups || dupGroups.length === 0) return;
     const ids = dupGroups.flatMap((g) => g.duplicates.map((d) => d.id));
     if (ids.length === 0) return;
-    if (
-      permanent &&
-      !window.confirm(
-        `Excluir permanentemente ${ids.length} cópia(s) duplicada(s)? A cópia original de cada grupo será mantida.`,
-      )
-    ) {
-      return;
+    if (permanent) {
+      const ok = await confirmAction({
+        title: 'Excluir duplicados permanentemente',
+        message: `Excluir permanentemente ${ids.length} cópia(s) duplicada(s)? A cópia original de cada grupo será mantida.`,
+        confirmLabel: 'Excluir',
+        destructive: true,
+      });
+      if (!ok) return;
     }
     setDupBusy(true);
     setDupMsg(null);
@@ -770,11 +750,14 @@ export function SettingsModal({
 
   return (
     <div
-      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      className="cerne-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
         className="cerne-pop flex h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-surface-border bg-surface-card shadow-2xl sm:h-[540px] sm:max-h-[88vh] sm:flex-row sm:rounded-2xl"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabeçalho mobile + abas horizontais roláveis; sidebar vertical no desktop */}
@@ -1857,10 +1840,12 @@ export function SettingsModal({
                 </div>
 
                 <ToggleRow
-                  title="OCR para PDFs escaneados (futuro)"
-                  description="Tesseract OCR opcional — desligado por padrão (Fase 5)."
-                  checked={settings.ocrEnabled}
-                  onChange={(v) => onUpdateSettings({ ...settings, ocrEnabled: v })}
+                  title="OCR para PDFs escaneados"
+                  badge="Em breve"
+                  description="Tesseract OCR opcional para PDFs de imagem — em desenvolvimento."
+                  checked={false}
+                  disabled
+                  onChange={() => {}}
                 />
               </>
             )}
@@ -2016,27 +2001,53 @@ export function SettingsModal({
 
 function ToggleRow({
   title,
+  badge,
   description,
   checked,
+  disabled = false,
   onChange,
 }: {
   title: string;
+  badge?: string;
   description: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-4 border-t border-surface-border pt-4">
+    <div
+      className={`flex items-center justify-between gap-4 border-t border-surface-border pt-4 ${
+        disabled ? 'opacity-60' : ''
+      }`}
+    >
       <div>
-        <div className="font-medium text-ink-primary">{title}</div>
+        <div className="flex items-center gap-1.5 font-medium text-ink-primary">
+          <span>{title}</span>
+          {badge && (
+            <span className="rounded bg-surface-panel px-1.5 py-0.5 text-[10px] font-semibold text-ink-muted">
+              {badge}
+            </span>
+          )}
+        </div>
         <div className="text-[11px] text-ink-muted">{description}</div>
       </div>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 accent-accent"
-      />
-    </label>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={title}
+        disabled={disabled}
+        onClick={() => !disabled && onChange(!checked)}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+          checked ? 'bg-accent' : 'bg-surface-border'
+        } ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+      >
+        <span
+          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+            checked ? 'translate-x-6' : 'translate-x-1'
+          }`}
+        />
+      </button>
+    </div>
   );
 }

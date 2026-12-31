@@ -10,9 +10,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { formatBytes, type LibraryDocument } from '../lib/cerneApi';
-import { getCachedCover, loadCoverLazy } from '../lib/coverCache';
+import { getCachedCover, getCoverProtocolUrl, loadCoverLazy, resizeCoverDataUrl } from '../lib/coverCache';
 import { invokeCommand, isTauriRuntime } from '../lib/tauriBridge';
 import {
   extractSmartDocSummary,
@@ -32,7 +32,7 @@ interface DetailPanelProps {
   onRestore: (id: string) => void;
 }
 
-export function DetailPanel({
+export const DetailPanel = memo(function DetailPanel({
   document,
   onClose,
   onOpenReader,
@@ -163,7 +163,11 @@ export function DetailPanel({
       setLazyCover(null);
       return;
     }
-    const hit = getCachedCover(document.id);
+    if (isTauriRuntime()) {
+      setLazyCover(getCoverProtocolUrl(document.id, document.coverVersion));
+      return;
+    }
+    const hit = getCachedCover(document.id, document.coverVersion);
     if (hit !== undefined) {
       setLazyCover(hit);
       return;
@@ -175,7 +179,7 @@ export function DetailPanel({
     return () => {
       cancelled = true;
     };
-  }, [document.id, document.coverUrl, document.hasCover]);
+  }, [document.id, document.coverUrl, document.hasCover, document.coverVersion]);
 
   const effectiveCover = document.coverUrl ?? lazyCover;
 
@@ -190,7 +194,9 @@ export function DetailPanel({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-        onUpdateCover(document.id, reader.result);
+        void resizeCoverDataUrl(reader.result).then((resized) => {
+          onUpdateCover(document.id, resized);
+        });
       }
     };
     reader.readAsDataURL(file);
@@ -200,11 +206,17 @@ export function DetailPanel({
   return (
     <>
       <div
-        className="cerne-fade-in fixed inset-0 z-20 bg-black/40 backdrop-blur-[1px] lg:hidden"
+        className="cerne-fade-in fixed inset-0 z-20 bg-black/45 lg:hidden"
         onClick={onClose}
         aria-hidden="true"
       />
-      <aside className="cerne-slide-in-right fixed inset-y-0 right-0 z-30 flex h-full w-[86vw] max-w-[340px] shrink-0 flex-col border-l border-surface-border bg-surface-panel shadow-2xl lg:static lg:z-auto lg:w-80 lg:max-w-none lg:animate-none lg:shadow-none">
+      <aside
+        className="cerne-slide-in-right fixed inset-y-0 right-0 z-30 flex h-full w-[86vw] max-w-[340px] shrink-0 flex-col border-l border-surface-border bg-surface-panel shadow-2xl lg:static lg:z-auto lg:w-80 lg:max-w-none lg:animate-none lg:shadow-none"
+        style={{
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
+      >
       <div className="flex items-center justify-between border-b border-surface-border px-3.5 py-2.5 sm:px-4 sm:py-3">
         <span className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
           Detalhes
@@ -248,7 +260,7 @@ export function DetailPanel({
         </div>
 
         {/* Ações de capa */}
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <input
             ref={fileRef}
             type="file"
@@ -258,7 +270,7 @@ export function DetailPanel({
           />
           <button
             onClick={() => fileRef.current?.click()}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+            className="flex min-w-[110px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-surface-border bg-surface-card px-2 py-1.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
           >
             <ImagePlus className="h-3.5 w-3.5" />
             Definir capa
@@ -517,4 +529,4 @@ export function DetailPanel({
     </aside>
     </>
   );
-}
+});

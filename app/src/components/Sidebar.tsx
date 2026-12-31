@@ -20,7 +20,7 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import cerneIcon from '../assets/cerne-icon.png';
 import {
   THEMES,
@@ -35,6 +35,7 @@ import {
   getStackGroups,
   type StackPresetId,
 } from '../lib/sidebarStacks';
+import { confirmAction } from './ConfirmDialog';
 
 export type NavFilter =
   | { kind: 'all' }
@@ -68,6 +69,7 @@ interface SidebarProps {
   stacksPreset: StackPresetId;
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  desktopCollapsed?: boolean;
 }
 
 interface FolderTreeNode {
@@ -137,7 +139,7 @@ function buildFolderTree(
   return roots;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   folders,
   documents,
   activeFilter,
@@ -158,6 +160,7 @@ export function Sidebar({
   stacksPreset,
   mobileOpen = false,
   onCloseMobile,
+  desktopCollapsed = false,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
@@ -308,27 +311,34 @@ export function Sidebar({
             </button>
 
             {folder && (
-              <div className="hidden shrink-0 items-center group-focus-within:flex group-hover:flex">
+              <div className="flex shrink-0 items-center md:hidden md:group-focus-within:flex md:group-hover:flex">
                 <button
                   onClick={() => {
                     setEditingId(folder.id);
                     setEditingName(folder.name);
                   }}
-                  className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
+                  className="rounded p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink-primary md:p-1"
                   title="Renomear"
+                  aria-label={`Renomear pasta ${folder.name}`}
                 >
-                  <Pencil className="h-3 w-3" />
+                  <Pencil className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </button>
                 <button
                   onClick={() => {
-                    if (window.confirm(`Excluir a pasta "${folder.name}"?`)) {
-                      onDeleteFolder(folder.id);
-                    }
+                    void confirmAction({
+                      title: 'Excluir pasta',
+                      message: `Excluir a pasta "${folder.name}"? Os arquivos dentro dela serão movidos para a lixeira.`,
+                      confirmLabel: 'Excluir',
+                      destructive: true,
+                    }).then((ok) => {
+                      if (ok) onDeleteFolder(folder.id);
+                    });
                   }}
-                  className="rounded p-1 text-ink-muted hover:bg-warn-soft hover:text-warn"
+                  className="rounded p-1.5 text-ink-muted hover:bg-warn-soft hover:text-warn md:p-1"
                   title="Excluir"
+                  aria-label={`Excluir pasta ${folder.name}`}
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </button>
               </div>
             )}
@@ -352,15 +362,19 @@ export function Sidebar({
     <>
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[1px] md:hidden"
+          className="fixed inset-0 z-30 bg-black/50 md:hidden"
           onClick={onCloseMobile}
           aria-hidden="true"
         />
       )}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex h-full w-64 max-w-[82vw] shrink-0 flex-col border-r border-surface-border bg-surface-panel shadow-2xl transition-transform duration-200 md:static md:z-auto md:w-60 md:max-w-none md:translate-x-0 md:shadow-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-64 max-w-[82vw] shrink-0 flex-col border-r border-surface-border bg-surface-panel shadow-2xl transition-transform duration-200 md:static md:z-auto md:max-w-none md:translate-x-0 md:shadow-none ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        } ${desktopCollapsed ? 'md:hidden' : 'md:w-60'}`}
+        style={{
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
       >
       {/* Brand */}
       <div className="flex items-center justify-between px-4 py-4">
@@ -678,4 +692,4 @@ export function Sidebar({
     </aside>
     </>
   );
-}
+});

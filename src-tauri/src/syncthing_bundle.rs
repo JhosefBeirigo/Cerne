@@ -77,6 +77,8 @@ pub struct BundleBook {
     pub extension: String,
     pub mime_type: String,
     pub size_bytes: i64,
+    #[serde(default)]
+    pub created_time_ms: Option<i64>,
     pub local_mtime_ms: Option<i64>,
     #[serde(default)]
     pub reading_percent: f64,
@@ -126,6 +128,8 @@ pub struct SyncthingBundleReportDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncthingProgressSyncDto {
     pub progress_updated: usize,
+    pub metadata_updated: usize,
+    pub covers_updated: usize,
     pub pushed_entries: usize,
 }
 
@@ -281,6 +285,11 @@ fn read_manifest_as_reading_state(dir: &Path) -> Option<DeviceReadingState> {
             updated_at_ms: b.reading_updated_at_ms.unwrap_or(1).max(1),
             cfi: b.cfi,
             notes_json: b.notes_json,
+            filename_updated_at_ms: None,
+            folder_name: None,
+            meta_json: None,
+            meta_updated_at_ms: None,
+            cover_updated_at_ms: None,
         })
         .collect();
     Some(DeviceReadingState {
@@ -309,6 +318,67 @@ fn atomic_copy_file(src: &Path, dst: &Path) -> bool {
         return false;
     }
     true
+}
+
+/// Sincroniza capas atualizadas bidirecionalmente entre `data_dir/covers/` e `<bundle>/covers/`.
+/// Retorna quantas capas locais foram atualizadas a partir de outros dispositivos.
+fn sync_updated_covers_with_bundle(
+    data_dir: &Path,
+    bundle_dir: &Path,
+    db: &mut storage_db::StorageDb,
+    covers_to_pull: &[(String, String, i64)],
+    local_entries: &[ReadingProgressEntry],
+) -> usize {
+    let mut pulled = 0usize;
+    for (local_id, remote_id, remote_ts) in covers_to_pull {
+        if !is_safe_entity_id(local_id) || !is_safe_entity_id(remote_id) {
+            continue;
+        }
+        let src = bundle_dir.join(format!("covers/{remote_id}.cover"));
+        if !src.is_file() {
+            continue;
+        }
+        if let Ok(dst) = safe_cover_file_path(data_dir, local_id) {
+            if atomic_copy_file(&src, &dst) {
+                reading_sync::set_setting_ts(
+                    db,
+                    &format!("{}{local_id}", reading_sync::SETTING_COVER_TS_PREFIX),
+                    *remote_ts,
+                );
+                pulled += 1;
+            }
+        }
+    }
+
+    for entry in local_entries {
+        if entry.cover_updated_at_ms.unwrap_or(0) <= 0 || !is_safe_entity_id(&entry.file_id) {
+            continue;
+        }
+        let Ok(src) = safe_cover_file_path(data_dir, &entry.file_id) else {
+            continue;
+        };
+        if !src.is_file() {
+            continue;
+        }
+        let rel = format!("covers/{}.cover", entry.file_id);
+        let dst = bundle_dir.join(&rel);
+        let copied = copy_if_newer(&src, &dst);
+        #[cfg(target_os = "android")]
+        if copied
+            && bundle_dir
+                .to_string_lossy()
+                .contains("/cache/syncthing_bundle")
+        {
+            let _ = crate::android_bridge::copy_file_to_picked_tree(
+                &src.to_string_lossy(),
+                &rel,
+                "application/octet-stream",
+            );
+        }
+        let _ = copied;
+    }
+
+    pulled
 }
 
 fn copy_if_newer(src: &Path, dst: &Path) -> bool {
@@ -343,7 +413,9 @@ fn sync_vault_with_bundle(data_dir: &Path, bundle_dir: &Path) {
     let bundle_header = bundle_vault.join("vault_header.bin");
     let bundle_state = bundle_vault.join("vault_state.enc");
     #[cfg(target_os = "android")]
-    let is_saf_mirror = bundle_dir.to_string_lossy().contains("/cache/syncthing_bundle");
+    let is_saf_mirror = bundle_dir
+        .to_string_lossy()
+        .contains("/cache/syncthing_bundle");
 
     if !local_header.is_file() && !bundle_header.is_file() {
         return;
@@ -597,7 +669,8 @@ pub async fn syncthing_export_bundle(
         let mut imported_missing_books = 0usize;
         if let Ok(raw) = fs::read(dir.join(MANIFEST_FILENAME)) {
             if raw.len() as u64 <= MAX_MANIFEST_BYTES {
-                if let Ok(existing_manifest) = serde_json::from_slice::<SyncthingBundleManifest>(&raw)
+                if let Ok(existing_manifest) =
+                    serde_json::from_slice::<SyncthingBundleManifest>(&raw)
                 {
                     if existing_manifest.format == BUNDLE_FORMAT {
                         let ts = now_ms();
@@ -605,8 +678,10 @@ pub async fn syncthing_export_bundle(
                         let mut folder_by_name: HashMap<String, (String, String)> = HashMap::new();
                         if let Ok(mut db) = state.db.lock() {
                             for existing in db.list_user_folders().unwrap_or_default() {
-                                folder_by_name
-                                    .insert(existing.name.to_lowercase(), (existing.id, existing.name));
+                                folder_by_name.insert(
+                                    existing.name.to_lowercase(),
+                                    (existing.id, existing.name),
+                                );
                             }
                             for bf in &existing_manifest.folders {
                                 if !is_safe_entity_id(&bf.id) || bf.name.trim().is_empty() {
@@ -711,8 +786,8 @@ pub async fn syncthing_export_bundle(
             }
         }
 
-        // Antes de exportar, mescla progresso de leitura mais recente vindo de outros dispositivos
-        // (ex.: Android) em `progress/*.json` e `cerne-sync.json` para nunca regredir leitura.
+        // Antes de exportar, mescla progresso, nomes sanitizados, metadados e capas mais recentes
+        // vindos de outros dispositivos (ex.: Android) em `progress/*.json` e `cerne-sync.json`.
         let mut incoming_states = read_progress_states_from_dir(&dir);
         if let Some(manifest_state) = read_manifest_as_reading_state(&dir) {
             incoming_states.push(manifest_state);
@@ -722,10 +797,29 @@ pub async fn syncthing_export_bundle(
                 .db
                 .lock()
                 .map_err(|_| "erro de lock no banco".to_string())?;
-            reading_sync::merge_remote_reading_states(&mut db, &incoming_states).unwrap_or(0)
+            let summary =
+                reading_sync::merge_remote_reading_states_detailed(&mut db, &incoming_states)
+                    .unwrap_or_default();
+            let covers_pulled = sync_updated_covers_with_bundle(
+                &data_dir,
+                &dir,
+                &mut db,
+                &summary.covers_to_pull,
+                &[],
+            );
+            summary.progress_updated + summary.metadata_updated + covers_pulled
         };
 
-        let (folders, files, favorites, meta_map, cfi_map, notes_map, local_reading_state) = {
+        let (
+            folders,
+            files,
+            favorites,
+            meta_map,
+            cfi_map,
+            notes_map,
+            rename_ts_map,
+            local_reading_state,
+        ) = {
             let mut db = state
                 .db
                 .lock()
@@ -744,6 +838,7 @@ pub async fn syncthing_export_bundle(
             let mut meta_map = HashMap::new();
             let mut cfi_map = HashMap::new();
             let mut notes_map = HashMap::new();
+            let mut rename_ts_map = HashMap::new();
             for f in &files {
                 let key = format!("meta.{}", f.id);
                 if let Ok(Some(val)) = db.get_setting(&key) {
@@ -762,6 +857,13 @@ pub async fn syncthing_export_bundle(
                         notes_map.insert(f.id.clone(), notes);
                     }
                 }
+                let rts = reading_sync::get_setting_ts(
+                    &db,
+                    &format!("{}{}", reading_sync::SETTING_RENAME_TS_PREFIX, f.id),
+                );
+                if rts > 0 {
+                    rename_ts_map.insert(f.id.clone(), rts);
+                }
             }
             let local_reading_state = reading_sync::build_local_reading_state(&mut db).ok();
             (
@@ -771,6 +873,7 @@ pub async fn syncthing_export_bundle(
                 meta_map,
                 cfi_map,
                 notes_map,
+                rename_ts_map,
                 local_reading_state,
             )
         };
@@ -877,7 +980,15 @@ pub async fn syncthing_export_bundle(
                 extension: f.extension.clone(),
                 mime_type: f.mime_type.clone(),
                 size_bytes: f.size_bytes,
-                local_mtime_ms: f.local_mtime_ms,
+                created_time_ms: f.created_time_ms.or(f.local_mtime_ms),
+                local_mtime_ms: Some(
+                    rename_ts_map
+                        .get(&f.id)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(f.local_mtime_ms.unwrap_or(0)),
+                )
+                .filter(|&t| t > 0),
                 reading_percent: f.reading_percent,
                 position_ref: f.reading_position_ref.clone(),
                 reading_updated_at_ms: f.reading_updated_at_ms,
@@ -924,10 +1035,8 @@ pub async fn syncthing_export_bundle(
         #[cfg(target_os = "android")]
         if dir.to_string_lossy().contains("/cache/syncthing_bundle") {
             if let Ok(json_str) = std::str::from_utf8(&encoded) {
-                let _ = crate::android_bridge::write_file_to_picked_tree(
-                    MANIFEST_FILENAME,
-                    json_str,
-                );
+                let _ =
+                    crate::android_bridge::write_file_to_picked_tree(MANIFEST_FILENAME, json_str);
             }
         }
         if let Some(ref reading_state) = local_reading_state {
@@ -1064,9 +1173,11 @@ pub async fn syncthing_import_bundle(
         }
 
         let ts = now_ms();
-        // Garante pastas no banco (mapeia folder_id do manifesto -> folder_id local por nome).
+        // Garante pastas no banco (mapeia folder_id do manifesto -> folder_id local por nome)
+        // e carrega snapshot dos arquivos locais para aplicar LWW sem sobrescrever nomes sanitizados.
         let mut folder_map: HashMap<String, (String, String)> = HashMap::new();
         let mut folder_by_name: HashMap<String, (String, String)> = HashMap::new();
+        let mut local_files_by_id: HashMap<String, (String, Option<String>, i64)> = HashMap::new();
         {
             let mut db = state
                 .db
@@ -1074,6 +1185,14 @@ pub async fn syncthing_import_bundle(
                 .map_err(|_| "erro de lock no banco".to_string())?;
             for existing in db.list_user_folders().unwrap_or_default() {
                 folder_by_name.insert(existing.name.to_lowercase(), (existing.id, existing.name));
+            }
+            for f in db.list_active_files().unwrap_or_default() {
+                let rename_ts = reading_sync::get_setting_ts(
+                    &db,
+                    &format!("{}{}", reading_sync::SETTING_RENAME_TS_PREFIX, f.id),
+                );
+                let eff_ts = rename_ts.max(f.local_mtime_ms.unwrap_or(0));
+                local_files_by_id.insert(f.id, (f.filename, f.parent_folder_id, eff_ts));
             }
             for bf in &manifest.folders {
                 if !is_safe_entity_id(&bf.id) || bf.name.trim().is_empty() {
@@ -1139,13 +1258,18 @@ pub async fn syncthing_import_bundle(
                 }
             };
 
-            // Copia a capa já pronta do pacote (sem re-extrair nem baixar de novo).
+            // Copia a capa já pronta do pacote sem sobrescrever uma capa local mais recente.
             if let Some(cover_rel) = &book.cover_file {
                 if is_safe_bundle_rel(cover_rel, "covers/") {
                     let src_cover = dir.join(cover_rel);
                     if src_cover.is_file() {
                         if let Ok(dst_cover) = safe_cover_file_path(&data_dir, &book.id) {
-                            if copy_file_if_changed(&src_cover, &dst_cover).is_ok() {
+                            let should_copy = if dst_cover.is_file() {
+                                copy_if_newer(&src_cover, &dst_cover)
+                            } else {
+                                copy_file_if_changed(&src_cover, &dst_cover).unwrap_or(false)
+                            };
+                            if should_copy {
                                 covers_imported += 1;
                             }
                         }
@@ -1206,15 +1330,37 @@ pub async fn syncthing_import_bundle(
                         mime_type: &book.mime_type,
                         size_bytes,
                         sha256: &final_sha,
-                        now_ms: book.local_mtime_ms.unwrap_or(ts),
+                        now_ms: book.created_time_ms.or(book.local_mtime_ms).unwrap_or(ts),
                         body_text: None,
                     };
                     db.insert_local_file(&new_file).is_ok()
                 } else {
-                    // Mantém nome sanitizado e pasta sincronizados mesmo se o arquivo já existia.
-                    let _ = db.rename_file(&book.id, &book.filename, ts);
-                    if let Some((fid, _)) = &resolved_folder {
-                        let _ = db.move_file_to_folder(&book.id, fid);
+                    // LWW: só aplica nome/pasta do manifesto se o manifesto for estritamente mais
+                    // recente que a última renomeação/sanitização local (nunca perde sanitizações).
+                    let remote_ts = book.local_mtime_ms.unwrap_or(0);
+                    let local_info = local_files_by_id.get(&book.id);
+                    let local_eff_ts = local_info.map(|(_, _, t)| *t).unwrap_or(0);
+                    let local_name = local_info.map(|(n, _, _)| n.as_str()).unwrap_or("");
+                    let local_folder = local_info.and_then(|(_, fid, _)| fid.as_deref());
+                    if remote_ts > local_eff_ts {
+                        if book.filename != local_name
+                            && db.rename_file(&book.id, &book.filename, remote_ts).is_ok()
+                        {
+                            reading_sync::set_setting_ts(
+                                &mut db,
+                                &format!("{}{}", reading_sync::SETTING_RENAME_TS_PREFIX, book.id),
+                                remote_ts,
+                            );
+                        }
+                        if let Some((fid, _)) = &resolved_folder {
+                            if local_folder != Some(fid.as_str()) {
+                                let _ = db.move_file_to_folder(&book.id, fid);
+                            }
+                        }
+                    } else if local_folder.is_none() {
+                        if let Some((fid, _)) = &resolved_folder {
+                            let _ = db.move_file_to_folder(&book.id, fid);
+                        }
                     }
                     true
                 }
@@ -1245,10 +1391,20 @@ pub async fn syncthing_import_bundle(
                 }
                 if let Some(meta_json) = &book.meta_json {
                     if !meta_json.trim().is_empty() {
-                        if db
-                            .set_setting(&format!("meta.{}", book.id), meta_json)
-                            .is_ok()
+                        let meta_key = format!("meta.{}", book.id);
+                        let meta_ts_key =
+                            format!("{}{}", reading_sync::SETTING_META_TS_PREFIX, book.id);
+                        let has_local_meta = db
+                            .get_setting(&meta_key)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|s| !s.trim().is_empty());
+                        let local_meta_ts = reading_sync::get_setting_ts(&db, &meta_ts_key);
+                        let remote_meta_ts = book.local_mtime_ms.unwrap_or(1).max(1);
+                        if (!has_local_meta || remote_meta_ts > local_meta_ts)
+                            && db.set_setting(&meta_key, meta_json).is_ok()
                         {
+                            reading_sync::set_setting_ts(&mut db, &meta_ts_key, remote_meta_ts);
                             metadata_imported += 1;
                         }
                     }
@@ -1278,17 +1434,19 @@ pub async fn syncthing_import_bundle(
             );
         }
 
-        // Mescla progresso de todos os dispositivos em `progress/*.json` (LWW) e grava o estado
-        // deste dispositivo de volta na pasta compartilhada (bidirecional, sem conflito).
+        // Mescla progresso, nomes sanitizados, pastas e metadados de todos os dispositivos em
+        // `progress/*.json` (LWW) e grava o estado deste dispositivo de volta na pasta compartilhada.
         let remote_progress_states = read_progress_states_from_dir(&dir);
         let local_reading_state = {
             let mut db = state
                 .db
                 .lock()
                 .map_err(|_| "erro de lock no banco".to_string())?;
-            progress_updated +=
-                reading_sync::merge_remote_reading_states(&mut db, &remote_progress_states)
-                    .unwrap_or(0);
+            let summary =
+                reading_sync::merge_remote_reading_states_detailed(&mut db, &remote_progress_states)
+                    .unwrap_or_default();
+            progress_updated += summary.progress_updated;
+            metadata_imported += summary.metadata_updated;
             let mut merged: HashSet<String> = db
                 .get_setting(SETTING_FAVORITES)
                 .ok()
@@ -1303,7 +1461,19 @@ pub async fn syncthing_import_bundle(
             }
             let dir_str = dir.to_string_lossy().into_owned();
             let _ = db.set_setting(SETTING_BUNDLE_DIR, &dir_str);
-            reading_sync::build_local_reading_state(&mut db).ok()
+            let local = reading_sync::build_local_reading_state(&mut db).ok();
+            let local_entries = local
+                .as_ref()
+                .map(|s| s.entries.as_slice())
+                .unwrap_or(&[]);
+            covers_imported += sync_updated_covers_with_bundle(
+                &data_dir,
+                &dir,
+                &mut db,
+                &summary.covers_to_pull,
+                local_entries,
+            );
+            local
         };
         if let Some(ref reading_state) = local_reading_state {
             let _ = write_device_progress_file(&dir, reading_state);
@@ -1362,6 +1532,8 @@ pub async fn syncthing_sync_progress(
     let Some(saved_dir) = saved_dir else {
         return Ok(SyncthingProgressSyncDto {
             progress_updated: 0,
+            metadata_updated: 0,
+            covers_updated: 0,
             pushed_entries: 0,
         });
     };
@@ -1371,6 +1543,8 @@ pub async fn syncthing_sync_progress(
         let Ok(_sync_guard) = SYNCTHING_SYNC_LOCK.try_lock() else {
             return Ok(SyncthingProgressSyncDto {
                 progress_updated: 0,
+                metadata_updated: 0,
+                covers_updated: 0,
                 pushed_entries: 0,
             });
         };
@@ -1387,28 +1561,45 @@ pub async fn syncthing_sync_progress(
         if !resolved_dir.is_dir() {
             return Ok(SyncthingProgressSyncDto {
                 progress_updated: 0,
+                metadata_updated: 0,
+                covers_updated: 0,
                 pushed_entries: 0,
             });
         }
         let state = app.state::<AppState>();
+        let data_dir = state.data_dir.clone();
         let mut incoming = read_progress_states_from_dir(&resolved_dir);
         if let Some(manifest_state) = read_manifest_as_reading_state(&resolved_dir) {
             incoming.push(manifest_state);
         }
-        let (progress_updated, local_state) = {
+        let (progress_updated, metadata_updated, covers_updated, local_state) = {
             let mut db = state
                 .db
                 .lock()
                 .map_err(|_| "erro de lock no banco".to_string())?;
-            let updated =
-                reading_sync::merge_remote_reading_states(&mut db, &incoming).unwrap_or(0);
+            let summary = reading_sync::merge_remote_reading_states_detailed(&mut db, &incoming)
+                .unwrap_or_default();
             let local = reading_sync::build_local_reading_state(&mut db)?;
-            (updated, local)
+            let covers_pulled = sync_updated_covers_with_bundle(
+                &data_dir,
+                &resolved_dir,
+                &mut db,
+                &summary.covers_to_pull,
+                &local.entries,
+            );
+            (
+                summary.progress_updated,
+                summary.metadata_updated,
+                covers_pulled,
+                local,
+            )
         };
         let pushed_entries = local_state.entries.len();
         write_device_progress_file(&resolved_dir, &local_state)?;
         Ok(SyncthingProgressSyncDto {
             progress_updated,
+            metadata_updated,
+            covers_updated,
             pushed_entries,
         })
     })

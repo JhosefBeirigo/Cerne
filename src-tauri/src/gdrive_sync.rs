@@ -732,8 +732,7 @@ pub async fn gdrive_sync_now(
                     own_drive_id = Some(child.id.clone());
                     continue;
                 }
-                if let Ok(bytes) =
-                    client.download_bytes_bounded(&child.id, MAX_READING_STATE_BYTES)
+                if let Ok(bytes) = client.download_bytes_bounded(&child.id, MAX_READING_STATE_BYTES)
                 {
                     if let Some(parsed) = reading_sync::parse_reading_state_bytes(&bytes) {
                         remote_reading_states.push(parsed);

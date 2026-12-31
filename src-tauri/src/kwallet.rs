@@ -34,6 +34,7 @@ const MAX_SECRET_BYTES: usize = 64 * 1024; // 64 KiB
 pub enum KeyringBackend {
     KWallet,
     SecretService,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     AndroidKeystore,
     Unavailable,
 }

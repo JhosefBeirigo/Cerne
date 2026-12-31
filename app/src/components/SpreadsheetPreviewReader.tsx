@@ -5,6 +5,7 @@ interface SpreadsheetPreviewReaderProps {
   filename?: string;
   textColor: string;
   borderColor: string;
+  panelColor?: string;
 }
 
 const MAX_PREVIEW_ROWS = 100;
@@ -56,6 +57,7 @@ export default function SpreadsheetPreviewReader({
   filename,
   textColor,
   borderColor,
+  panelColor,
 }: SpreadsheetPreviewReaderProps) {
   const [sheets, setSheets] = useState<SheetSummary[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -191,10 +193,13 @@ export default function SpreadsheetPreviewReader({
           Aba vazia.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border" style={{ borderColor }}>
+        <div className="max-h-[70vh] overflow-auto rounded-xl border" style={{ borderColor }}>
           <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr style={{ backgroundColor: 'rgba(128,128,128,0.09)' }}>
+            <thead
+              className="sticky top-0 z-10"
+              style={{ backgroundColor: panelColor ?? 'var(--panel)' }}
+            >
+              <tr>
                 {summary.headers.map((h, i) => (
                   <th
                     key={i}

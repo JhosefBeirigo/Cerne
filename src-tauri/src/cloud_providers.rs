@@ -903,11 +903,9 @@ pub async fn s3_sync_now(app: AppHandle) -> Result<CloudSyncReportDto, String> {
                 if let Ok(bytes) = resp.bytes() {
                     if let Some(remote_state) = reading_sync::parse_reading_state_bytes(&bytes) {
                         if let Ok(mut db) = state.db.lock() {
-                            progress_updated = reading_sync::merge_remote_reading_states(
-                                &mut db,
-                                &[remote_state],
-                            )
-                            .unwrap_or(0);
+                            progress_updated =
+                                reading_sync::merge_remote_reading_states(&mut db, &[remote_state])
+                                    .unwrap_or(0);
                         }
                     }
                 }

@@ -9,39 +9,45 @@ import {
   LayoutGrid,
   List,
   Menu,
+  Plus,
   RefreshCw,
   Search,
   Settings,
   Sparkles,
+  Star,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AutoOrganizeModal } from './components/AutoOrganizeModal';
-import { CommandPalette } from './components/CommandPalette';
-import { ConflictModal, type ConflictResolution } from './components/ConflictModal';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { ConflictResolution } from './components/ConflictModal';
+import { ConfirmHost, confirmAction } from './components/ConfirmDialog';
 import { ContextMenu } from './components/ContextMenu';
 import { DetailPanel } from './components/DetailPanel';
 import { DocumentList } from './components/DocumentList';
-import { FolderManagerView } from './components/FolderManagerView';
-import { NewNoteModal } from './components/NewNoteModal';
-import { ReaderView } from './components/ReaderView';
-import {
-  SanitizeLibraryModal,
-  type SanitizeCoverOptions,
-} from './components/SanitizeLibraryModal';
+import type { SanitizeCoverOptions } from './components/SanitizeLibraryModal';
 import { SyncProgressCard, type SyncProgressEvent } from './components/SyncProgressCard';
-import {
-  DEFAULT_SETTINGS,
-  SettingsModal,
-  type AppSettings,
-} from './components/SettingsModal';
 import { Sidebar, type NavFilter } from './components/Sidebar';
-import { Toast, type ToastMessage } from './components/Toast';
-import { VaultSetupModal } from './components/VaultSetupModal';
-import { VaultUnlockModal } from './components/VaultUnlockModal';
+import { ToastHost, emitToast } from './components/Toast';
 import { DEFAULT_AUTO_RULES, type AutoRule, type MoveSuggestion } from './lib/autoOrganize';
 import { fetchBookMetadataOnline, fetchCoverAsDataUrl } from './lib/metadataEnricher';
+import {
+  loadSavedSettings,
+  loadSavedTheme,
+  parseSettings,
+  parseTheme,
+  type AppSettings,
+} from './lib/appSettings';
+import { getBrowserLocalStorageSync, getKvSetting, setKvSetting } from './lib/kvStore';
 import {
   ALL_FORMATS,
   INITIAL_DOCUMENTS,
@@ -56,10 +62,45 @@ import {
 import { invokeCommand, isTauriRuntime, listenEvent } from './lib/tauriBridge';
 import { getReaderFontCss, normalizeReaderFontId } from './lib/readerFonts';
 import { extractEpubCover, extractPdfCover } from './lib/coverExtractor';
-import { setCachedCover } from './lib/coverCache';
+import { getCoverProtocolUrl, resizeCoverDataUrl, setCachedCover } from './lib/coverCache';
 import { getStackGroups, matchesStackFilter } from './lib/sidebarStacks';
-import { OnboardingModal } from './components/OnboardingModal';
-import { HelpModal } from './components/HelpModal';
+
+const AutoOrganizeModal = lazy(() =>
+  import('./components/AutoOrganizeModal').then((m) => ({ default: m.AutoOrganizeModal })),
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const ConflictModal = lazy(() =>
+  import('./components/ConflictModal').then((m) => ({ default: m.ConflictModal })),
+);
+const FolderManagerView = lazy(() =>
+  import('./components/FolderManagerView').then((m) => ({ default: m.FolderManagerView })),
+);
+const HelpModal = lazy(() =>
+  import('./components/HelpModal').then((m) => ({ default: m.HelpModal })),
+);
+const NewNoteModal = lazy(() =>
+  import('./components/NewNoteModal').then((m) => ({ default: m.NewNoteModal })),
+);
+const OnboardingModal = lazy(() =>
+  import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+);
+const ReaderView = lazy(() =>
+  import('./components/ReaderView').then((m) => ({ default: m.ReaderView })),
+);
+const SanitizeLibraryModal = lazy(() =>
+  import('./components/SanitizeLibraryModal').then((m) => ({ default: m.SanitizeLibraryModal })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const VaultSetupModal = lazy(() =>
+  import('./components/VaultSetupModal').then((m) => ({ default: m.VaultSetupModal })),
+);
+const VaultUnlockModal = lazy(() =>
+  import('./components/VaultUnlockModal').then((m) => ({ default: m.VaultUnlockModal })),
+);
 
 type SortBy = 'recent' | 'title' | 'progress';
 
@@ -73,6 +114,7 @@ interface BackendLibrarySnapshot {
     folder: string;
     format: DocFormat;
     size_bytes: number;
+    created_at_ms?: number;
     updated_at_ms?: number;
     reading_updated_at_ms?: number | null;
     reading_percent: number;
@@ -82,16 +124,16 @@ interface BackendLibrarySnapshot {
     excerpt: string;
     cover_url?: string | null;
     has_cover?: boolean;
+    cover_version?: number | null;
     deleted_at?: string | null;
   }[];
 }
 
-const RECENT_OPENED_STORAGE_KEY = 'cerne.recentOpened.v1';
+const RECENT_OPENED_STORAGE_KEY = 'ui.recentOpened.v1';
 
-function loadRecentOpenedMap(): Record<string, number> {
+function parseRecentOpenedMap(raw: string | null): Record<string, number> {
+  if (!raw) return {};
   try {
-    const raw = localStorage.getItem(RECENT_OPENED_STORAGE_KEY);
-    if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const out: Record<string, number> = {};
     if (parsed && typeof parsed === 'object') {
@@ -105,6 +147,10 @@ function loadRecentOpenedMap(): Record<string, number> {
   } catch {
     return {};
   }
+}
+
+function loadRecentOpenedMap(): Record<string, number> {
+  return parseRecentOpenedMap(getBrowserLocalStorageSync(RECENT_OPENED_STORAGE_KEY));
 }
 
 function formatUpdatedAt(ms?: number, fallback = 'Local'): string {
@@ -130,112 +176,42 @@ function formatUpdatedAt(ms?: number, fallback = 'Local'): string {
   return d.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
 }
 
-function parseTheme(saved: string | null): ThemeId {
-  if (
-    saved &&
-    [
-      'cerne-dark',
-      'cerne-light',
-      'lis',
-      'dracula',
-      'catppuccin-mocha',
-      'nord',
-      'gruvbox-dark',
-      'solarized-light',
-    ].includes(saved)
-  ) {
-    return saved as ThemeId;
-  }
-  return 'cerne-dark';
-}
-
-function loadSavedTheme(): ThemeId {
-  if (isTauriRuntime()) return 'cerne-dark';
-  try {
-    return parseTheme(localStorage.getItem('cerne-theme'));
-  } catch {
-    return 'cerne-dark';
-  }
-}
-
-function parseSettings(raw: string | null): AppSettings {
-  try {
-    if (raw) {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object') {
-        const indexedFormats = Array.isArray(parsed.indexedFormats)
-          ? parsed.indexedFormats.filter(
-              (f): f is DocFormat =>
-                typeof f === 'string' && ALL_FORMATS.includes(f as DocFormat),
-            )
-          : DEFAULT_SETTINGS.indexedFormats;
-        return {
-          defaultView: parsed.defaultView === 'list' ? 'list' : 'grid',
-          coverSize:
-            parsed.coverSize === 'compact' || parsed.coverSize === 'large'
-              ? parsed.coverSize
-              : 'normal',
-          showContinueShelf:
-            typeof parsed.showContinueShelf === 'boolean'
-              ? parsed.showContinueShelf
-              : DEFAULT_SETTINGS.showContinueShelf,
-          syncReadingProgress:
-            typeof parsed.syncReadingProgress === 'boolean'
-              ? parsed.syncReadingProgress
-              : DEFAULT_SETTINGS.syncReadingProgress,
-          syncIntervalMinutes:
-            typeof parsed.syncIntervalMinutes === 'number' &&
-            Number.isFinite(parsed.syncIntervalMinutes)
-              ? parsed.syncIntervalMinutes
-              : DEFAULT_SETTINGS.syncIntervalMinutes,
-          maxIndexMb:
-            typeof parsed.maxIndexMb === 'number' && Number.isFinite(parsed.maxIndexMb)
-              ? parsed.maxIndexMb
-              : DEFAULT_SETTINGS.maxIndexMb,
-          indexedFormats,
-          ocrEnabled:
-            typeof parsed.ocrEnabled === 'boolean'
-              ? parsed.ocrEnabled
-              : DEFAULT_SETTINGS.ocrEnabled,
-          uiFontFamily: normalizeReaderFontId(parsed.uiFontFamily ?? DEFAULT_SETTINGS.uiFontFamily),
-          uiFontSize:
-            typeof parsed.uiFontSize === 'number' && Number.isFinite(parsed.uiFontSize)
-              ? Math.min(24, Math.max(12, parsed.uiFontSize))
-              : DEFAULT_SETTINGS.uiFontSize,
-          stacksPreset:
-            parsed.stacksPreset === 'minimal' ||
-            parsed.stacksPreset === 'reading' ||
-            parsed.stacksPreset === 'detailed'
-              ? parsed.stacksPreset
-              : DEFAULT_SETTINGS.stacksPreset,
-          syncProvider:
-            parsed.syncProvider === 'webdav' ||
-            parsed.syncProvider === 'syncthing' ||
-            parsed.syncProvider === 's3' ||
-            parsed.syncProvider === 'gdrive' ||
-            parsed.syncProvider === 'local'
-              ? parsed.syncProvider
-              : DEFAULT_SETTINGS.syncProvider,
-          onboardingDone:
-            typeof parsed.onboardingDone === 'boolean'
-              ? parsed.onboardingDone
-              : DEFAULT_SETTINGS.onboardingDone,
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_SETTINGS;
-}
-
-function loadSavedSettings(): AppSettings {
-  if (isTauriRuntime()) return DEFAULT_SETTINGS;
-  try {
-    return parseSettings(localStorage.getItem('cerne-settings'));
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
+function mapBackendDoc(
+  d: BackendLibrarySnapshot['documents'][number],
+  favorite: boolean,
+  recentOpenedMs = 0,
+): LibraryDocument {
+  const createdMs = d.created_at_ms ?? d.updated_at_ms ?? 0;
+  const updatedMs = d.updated_at_ms ?? createdMs;
+  const displayMs = Math.max(
+    recentOpenedMs,
+    d.reading_updated_at_ms ?? 0,
+    createdMs,
+    updatedMs,
+  );
+  return {
+    id: d.id,
+    zone: d.zone,
+    title: d.title,
+    logicalPath: d.logical_path,
+    folder: d.folder,
+    format: d.format,
+    sizeBytes: d.size_bytes,
+    updatedAt: formatUpdatedAt(displayMs, 'Local'),
+    createdAtMs: createdMs || undefined,
+    updatedAtMs: updatedMs || undefined,
+    readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
+    readingPercent: Math.round(d.reading_percent),
+    currentPage: d.current_page ?? undefined,
+    totalPages: d.total_pages ?? undefined,
+    downloaded: d.downloaded,
+    favorite,
+    excerpt: d.excerpt,
+    coverUrl: d.cover_url ?? undefined,
+    hasCover: Boolean(d.has_cover || d.cover_url),
+    coverVersion: d.cover_version ?? undefined,
+    deletedAt: d.deleted_at ?? undefined,
+  };
 }
 
 function formatFromFilename(name: string): DocFormat {
@@ -255,6 +231,11 @@ export function App() {
   const [documents, setDocuments] = useState<LibraryDocument[]>(() =>
     isTauriRuntime() ? [] : INITIAL_DOCUMENTS,
   );
+  const documentsRef = useRef(documents);
+  documentsRef.current = documents;
+  const syncProviderRef = useRef(settings.syncProvider);
+  syncProviderRef.current = settings.syncProvider;
+  const openingDocIdRef = useRef<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<NavFilter>({ kind: 'all' });
   const [formatFilter, setFormatFilter] = useState<DocFormat | 'ALL'>('ALL');
   const [sortBy, setSortBy] = useState<SortBy>('recent');
@@ -265,14 +246,63 @@ export function App() {
     const ts = Date.now();
     setRecentOpenedMap((prev) => {
       const next = { ...prev, [docId]: ts };
-      try {
-        localStorage.setItem(RECENT_OPENED_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage errors
-      }
+      setKvSetting(RECENT_OPENED_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
-    setReaderDocId(docId);
+
+    const target = documentsRef.current.find((d) => d.id === docId);
+    const shouldPullSyncthing =
+      isTauriRuntime() &&
+      (syncProviderRef.current ?? 'local') === 'syncthing' &&
+      target?.zone === 'public';
+
+    if (!shouldPullSyncthing) {
+      setReaderDocId(docId);
+      return;
+    }
+
+    if (openingDocIdRef.current === docId) return;
+    openingDocIdRef.current = docId;
+
+    void Promise.race([
+      invokeCommand<{
+        progress_updated: number;
+        metadata_updated?: number;
+        covers_updated?: number;
+      }>('syncthing_sync_progress').catch(() => null),
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1_200)),
+    ])
+      .then(async (res) => {
+        if (
+          res &&
+          (res.progress_updated > 0 ||
+            (res.metadata_updated ?? 0) > 0 ||
+            (res.covers_updated ?? 0) > 0)
+        ) {
+          const snap = await invokeCommand<BackendLibrarySnapshot>('list_library').catch(
+            () => null,
+          );
+          if (snap) {
+            setFolders((prev) => [
+              ...snap.folders,
+              ...prev.filter((f) => f.zone === 'vault'),
+            ]);
+            setDocuments((prev) => {
+              const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+              return [
+                ...snap.documents.map((d) => mapBackendDoc(d, favMap.get(d.id) ?? false)),
+                ...prev.filter((d) => d.zone === 'vault'),
+              ];
+            });
+          }
+        }
+      })
+      .finally(() => {
+        if (openingDocIdRef.current === docId) {
+          openingDocIdRef.current = null;
+        }
+        setReaderDocId(docId);
+      });
   }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [ftsMatchIds, setFtsMatchIds] = useState<Set<string> | null>(null);
@@ -292,6 +322,18 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileAddOpen, setMobileAddOpen] = useState(false);
+  const mobileFileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!mobileAddOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileAddOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileAddOpen]);
   const [continueOpen, setContinueOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   );
@@ -313,7 +355,6 @@ export function App() {
   const [syncProgress, setSyncProgress] = useState<SyncProgressEvent | null>(null);
   const syncProgressTimerRef = useRef<number | null>(null);
   const coverCancelRef = useRef(false);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -329,27 +370,9 @@ export function App() {
   const [settingsHydrated, setSettingsHydrated] = useState<boolean>(() => !isTauriRuntime());
   const searchRef = useRef<HTMLInputElement>(null);
   const previewBuffersRef = useRef<Map<string, ArrayBuffer>>(new Map());
-  const toastSeqRef = useRef(0);
-  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((text: string, onUndo?: () => void) => {
-    const id = ++toastSeqRef.current;
-    setToast({ id, text, onUndo });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast((cur) => (cur?.id === id ? null : cur));
-      toastTimerRef.current = null;
-    }, 4500);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
+    emitToast(text, onUndo);
   }, []);
 
   // Ouve eventos de progresso em tempo real da importação nativa de pasta.
@@ -410,14 +433,21 @@ export function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const [snap, vStatus, savedTheme, savedSettings, savedFavs] = await Promise.all([
+        const [snap, vStatus, savedTheme, savedSettings, savedFavs, savedRecent] = await Promise.all([
           invokeCommand<BackendLibrarySnapshot>('list_library'),
           invokeCommand<{ has_header: boolean; unlocked: boolean }>('vault_status'),
           invokeCommand<string | null>('get_setting', { key: 'ui.theme' }).catch(() => null),
           invokeCommand<string | null>('get_setting', { key: 'ui.settings' }).catch(() => null),
           invokeCommand<string | null>('get_setting', { key: 'ui.favorites' }).catch(() => null),
+          invokeCommand<string | null>('get_setting', { key: RECENT_OPENED_STORAGE_KEY }).catch(
+            () => null,
+          ),
         ]);
         if (cancelled) return;
+        const hydratedRecent = parseRecentOpenedMap(savedRecent);
+        if (Object.keys(hydratedRecent).length > 0) {
+          setRecentOpenedMap(hydratedRecent);
+        }
         let favIds = new Set<string>();
         if (savedFavs) {
           try {
@@ -431,30 +461,7 @@ export function App() {
         }
         setFolders(snap.folders);
         setDocuments(
-          snap.documents.map((d) => ({
-            id: d.id,
-            zone: d.zone,
-            title: d.title,
-            logicalPath: d.logical_path,
-            folder: d.folder,
-            format: d.format,
-            sizeBytes: d.size_bytes,
-            updatedAt: formatUpdatedAt(
-              d.reading_updated_at_ms || d.updated_at_ms || 0,
-              'Local',
-            ),
-            updatedAtMs: d.updated_at_ms ?? 0,
-            readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
-            readingPercent: Math.round(d.reading_percent),
-            currentPage: d.current_page ?? undefined,
-            totalPages: d.total_pages ?? undefined,
-            downloaded: d.downloaded,
-            favorite: favIds.has(d.id),
-            excerpt: d.excerpt,
-            coverUrl: d.cover_url ?? undefined,
-            hasCover: Boolean(d.has_cover || d.cover_url),
-            deletedAt: d.deleted_at ?? undefined,
-          })),
+          snap.documents.map((d) => mapBackendDoc(d, favIds.has(d.id), hydratedRecent[d.id] ?? 0)),
         );
         setHasVaultHeader(vStatus.has_header);
         setVaultUnlocked(vStatus.unlocked);
@@ -561,30 +568,7 @@ export function App() {
           setDocuments((prev) => {
             const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
             return [
-              ...snap.documents.map((d) => ({
-                id: d.id,
-                zone: d.zone,
-                title: d.title,
-                logicalPath: d.logical_path,
-                folder: d.folder,
-                format: d.format,
-                sizeBytes: d.size_bytes,
-                updatedAt: formatUpdatedAt(
-                  d.reading_updated_at_ms || d.updated_at_ms || 0,
-                  'Local',
-                ),
-                updatedAtMs: d.updated_at_ms ?? 0,
-                readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
-                readingPercent: Math.round(d.reading_percent),
-                currentPage: d.current_page ?? undefined,
-                totalPages: d.total_pages ?? undefined,
-                downloaded: d.downloaded,
-                favorite: favMap.get(d.id) ?? false,
-                excerpt: d.excerpt,
-                coverUrl: d.cover_url ?? undefined,
-                hasCover: Boolean(d.has_cover || d.cover_url),
-                deletedAt: d.deleted_at ?? undefined,
-              })),
+              ...snap.documents.map((d) => mapBackendDoc(d, favMap.get(d.id) ?? false)),
               ...prev.filter((d) => d.zone === 'vault'),
             ];
           });
@@ -671,9 +655,18 @@ export function App() {
       if (Date.now() - lastRunMs >= 8_000) {
         runSyncthingSync(false);
       } else {
-        void invokeCommand<{ progress_updated: number }>('syncthing_sync_progress')
+        void invokeCommand<{
+          progress_updated: number;
+          metadata_updated?: number;
+          covers_updated?: number;
+        }>('syncthing_sync_progress')
           .then((r) => {
-            if (!cancelled && r.progress_updated > 0) {
+            if (
+              !cancelled &&
+              (r.progress_updated > 0 ||
+                (r.metadata_updated ?? 0) > 0 ||
+                (r.covers_updated ?? 0) > 0)
+            ) {
               applyLibrarySnapshot();
             }
           })
@@ -731,25 +724,7 @@ export function App() {
                     setDocuments((prev) => {
                       const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
                       return [
-                        ...snap.documents.map((d) => ({
-                          id: d.id,
-                          zone: d.zone,
-                          title: d.title,
-                          logicalPath: d.logical_path,
-                          folder: d.folder,
-                          format: d.format,
-                          sizeBytes: d.size_bytes,
-                          updatedAt: 'Agora',
-                          readingPercent: Math.round(d.reading_percent),
-                          currentPage: d.current_page ?? undefined,
-                          totalPages: d.total_pages ?? undefined,
-                          downloaded: d.downloaded,
-                          favorite: favMap.get(d.id) ?? false,
-                          excerpt: d.excerpt,
-                          coverUrl: d.cover_url ?? undefined,
-                          hasCover: Boolean(d.has_cover || d.cover_url),
-                          deletedAt: d.deleted_at ?? undefined,
-                        })),
+                        ...snap.documents.map((d) => mapBackendDoc(d, favMap.get(d.id) ?? false)),
                         ...prev.filter((d) => d.zone === 'vault'),
                       ];
                     });
@@ -911,8 +886,10 @@ export function App() {
     [documents],
   );
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const filteredDocuments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     const list = documents.filter((doc) => {
       if (doc.zone === 'vault' && !vaultUnlocked) return false;
 
@@ -970,18 +947,18 @@ export function App() {
     if (activeFilter.kind !== 'recent' && sortBy === 'progress') {
       return [...list].sort((a, b) => b.readingPercent - a.readingPercent);
     }
-    // Prioriza sempre livros efetivamente abertos/lidos (`recentOpenedMap` ou `readingUpdatedAtMs`),
-    // pois a importação em lote via Syncthing atribui o mesmo `local_mtime_ms` a todos os arquivos.
-    const lastReadOrOpen = (d: LibraryDocument) =>
-      Math.max(recentOpenedMap[d.id] ?? 0, d.readingUpdatedAtMs ?? 0);
+    // Ordena "Mais recentes" pela atividade real mais recente: abertura/leitura OU data de
+    // importação (`createdAtMs`), sem deixar renomeações/sanitizações em lote bagunçarem a ordem.
+    const recentActivityTs = (d: LibraryDocument) =>
+      Math.max(
+        recentOpenedMap[d.id] ?? 0,
+        d.readingUpdatedAtMs ?? 0,
+        d.createdAtMs ?? 0,
+      );
     return [...list].sort((a, b) => {
-      const aRead = lastReadOrOpen(a);
-      const bRead = lastReadOrOpen(b);
-      if (aRead > 0 || bRead > 0) {
-        if (aRead === 0) return 1;
-        if (bRead === 0) return -1;
-        if (bRead !== aRead) return bRead - aRead;
-      }
+      const aTs = recentActivityTs(a);
+      const bTs = recentActivityTs(b);
+      if (bTs !== aTs) return bTs - aTs;
       const mtimeDiff = (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0);
       if (mtimeDiff !== 0) return mtimeDiff;
       return a.title.localeCompare(b.title, 'pt-BR');
@@ -991,7 +968,7 @@ export function App() {
     activeFilter,
     formatFilter,
     sortBy,
-    searchQuery,
+    deferredSearchQuery,
     vaultUnlocked,
     ftsMatchIds,
     folders,
@@ -1251,7 +1228,10 @@ export function App() {
     };
     if (isTauriRuntime() && target.zone === 'public') {
       void invokeCommand('move_document', { fileId: docId, targetFolderId: folderId })
-        .then(applyMove)
+        .then(() => {
+          applyMove();
+          scheduleSyncthingProgressPush(false);
+        })
         .catch(() => showToast('Não foi possível mover o arquivo no banco'));
       return;
     }
@@ -1271,6 +1251,7 @@ export function App() {
           setDocuments((prev) =>
             prev.map((d) => (d.id === docId ? { ...d, title: next, logicalPath: newRel } : d)),
           );
+          scheduleSyncthingProgressPush(false);
           if (!directTitle) showToast(`Renomeado para "${next}"`);
         })
         .catch(() => showToast('Não foi possível renomear o documento'));
@@ -1356,34 +1337,41 @@ export function App() {
       (d) => d.deletedAt && (d.zone === 'public' || vaultUnlocked),
     );
     if (trashedDocs.length === 0) return;
-    if (!window.confirm(`Esvaziar ${trashedDocs.length} itens da Lixeira permanentemente?`)) return;
-    if (isTauriRuntime()) {
-      const publicTrashed = trashedDocs.filter((d) => d.zone === 'public');
-      void Promise.allSettled(
-        publicTrashed.map((doc) =>
-          invokeCommand('delete_document', { fileId: doc.id }).then(() => doc.id),
-        ),
-      ).then((results) => {
-        const deletedIds = new Set<string>();
-        let failed = 0;
-        for (const r of results) {
-          if (r.status === 'fulfilled') deletedIds.add(r.value);
-          else failed++;
-        }
-        setDocuments((prev) => prev.filter((d) => !deletedIds.has(d.id)));
-        setSelectedId(null);
-        showToast(
-          failed > 0
-            ? `${deletedIds.size} removidos; ${failed} falharam`
-            : 'Lixeira esvaziada',
-        );
-      });
-      return;
-    }
-    const idSet = new Set(trashedDocs.map((d) => d.id));
-    setDocuments((prev) => prev.filter((d) => !idSet.has(d.id)));
-    setSelectedId(null);
-    showToast('Lixeira esvaziada');
+    void confirmAction({
+      title: 'Esvaziar lixeira',
+      message: `Esvaziar ${trashedDocs.length} item(ns) da Lixeira permanentemente? Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Esvaziar',
+      destructive: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      if (isTauriRuntime()) {
+        const publicTrashed = trashedDocs.filter((d) => d.zone === 'public');
+        void Promise.allSettled(
+          publicTrashed.map((doc) =>
+            invokeCommand('delete_document', { fileId: doc.id }).then(() => doc.id),
+          ),
+        ).then((results) => {
+          const deletedIds = new Set<string>();
+          let failed = 0;
+          for (const r of results) {
+            if (r.status === 'fulfilled') deletedIds.add(r.value);
+            else failed++;
+          }
+          setDocuments((prev) => prev.filter((d) => !deletedIds.has(d.id)));
+          setSelectedId(null);
+          showToast(
+            failed > 0
+              ? `${deletedIds.size} removidos; ${failed} falharam`
+              : 'Lixeira esvaziada',
+          );
+        });
+        return;
+      }
+      const idSet = new Set(trashedDocs.map((d) => d.id));
+      setDocuments((prev) => prev.filter((d) => !idSet.has(d.id)));
+      setSelectedId(null);
+      showToast('Lixeira esvaziada');
+    });
   };
 
   const handleResolveConflict = (docId: string, resolution: ConflictResolution) => {
@@ -1519,6 +1507,7 @@ export function App() {
                 folderId: targetFolder.id,
               },
             );
+            const importedNow = created.created_at_ms ?? created.updated_at_ms ?? Date.now();
             added.push({
               id: created.id,
               zone: created.zone,
@@ -1528,7 +1517,8 @@ export function App() {
               format: created.format,
               sizeBytes: created.size_bytes,
               updatedAt: 'Agora',
-              updatedAtMs: created.updated_at_ms ?? Date.now(),
+              createdAtMs: importedNow,
+              updatedAtMs: created.updated_at_ms ?? importedNow,
               readingPercent: 0,
               downloaded: true,
               excerpt: created.excerpt,
@@ -1541,17 +1531,24 @@ export function App() {
                   (created.format === 'PDF' ? extractPdfCover(buf) : extractEpubCover(buf)).then(
                     (coverUrl) => {
                       if (!coverUrl) return;
-                      void invokeCommand('save_cover', {
-                        fileId: created.id,
-                        coverDataUrl: coverUrl,
-                      })
-                        .then(() => {
-                          setCachedCover(created.id, coverUrl);
-                          setDocuments((prev) =>
-                            prev.map((d) => (d.id === created.id ? { ...d, hasCover: true } : d)),
-                          );
+                      void resizeCoverDataUrl(coverUrl).then((compactCover) =>
+                        invokeCommand('save_cover', {
+                          fileId: created.id,
+                          coverDataUrl: compactCover,
                         })
-                        .catch(() => {});
+                          .then(() => {
+                            const coverVersion = Date.now();
+                            setCachedCover(created.id, compactCover);
+                            setDocuments((prev) =>
+                              prev.map((d) =>
+                                d.id === created.id
+                                  ? { ...d, hasCover: true, coverVersion }
+                                  : d,
+                              ),
+                            );
+                          })
+                          .catch(() => {}),
+                      );
                     },
                   ),
                 )
@@ -1683,6 +1680,7 @@ export function App() {
           })
           .catch(() => {});
       }
+      const importedNow = Date.now();
       return {
         id,
         zone: targetFolder.zone,
@@ -1692,6 +1690,8 @@ export function App() {
         format,
         sizeBytes: file.size,
         updatedAt: 'Agora',
+        createdAtMs: importedNow,
+        updatedAtMs: importedNow,
         readingPercent: 0,
         downloaded: true,
         excerpt: `Arquivo importado localmente (${file.name}).`,
@@ -1722,6 +1722,7 @@ export function App() {
             folderId: payload.folderId,
           },
         );
+        const createdNow = created.created_at_ms ?? created.updated_at_ms ?? Date.now();
         const newDoc: LibraryDocument = {
           id: created.id,
           zone: created.zone,
@@ -1731,6 +1732,8 @@ export function App() {
           format: created.format,
           sizeBytes: created.size_bytes,
           updatedAt: 'Agora',
+          createdAtMs: createdNow,
+          updatedAtMs: created.updated_at_ms ?? createdNow,
           readingPercent: 0,
           downloaded: true,
           excerpt: payload.content,
@@ -1868,10 +1871,12 @@ export function App() {
           if (meta?.coverUrl) {
             const dataUrl = await fetchCoverAsDataUrl(meta.coverUrl).catch(() => null);
             if (dataUrl && !coverCancelRef.current) {
-              coverUrl = dataUrl;
-              await invokeCommand('save_cover', { fileId: doc.id, coverDataUrl: dataUrl }).catch(
-                () => {},
-              );
+              const compactCover = await resizeCoverDataUrl(dataUrl);
+              coverUrl = compactCover;
+              await invokeCommand('save_cover', {
+                fileId: doc.id,
+                coverDataUrl: compactCover,
+              }).catch(() => {});
             }
           }
         }
@@ -1894,27 +1899,28 @@ export function App() {
           coverUrl =
             doc.format === 'PDF' ? await extractPdfCover(buf) : await extractEpubCover(buf);
           if (coverUrl && !coverCancelRef.current) {
-            await invokeCommand('save_cover', { fileId: doc.id, coverDataUrl: coverUrl }).catch(
-              () => {},
-            );
+            const compactCover = await resizeCoverDataUrl(coverUrl);
+            coverUrl = compactCover;
+            await invokeCommand('save_cover', {
+              fileId: doc.id,
+              coverDataUrl: compactCover,
+            }).catch(() => {});
           }
         }
         if (coverUrl && !coverCancelRef.current) {
+          const coverVersion = Date.now();
           setCachedCover(doc.id, coverUrl);
           setDocuments((prev) =>
-            prev.map((d) => (d.id === doc.id ? { ...d, hasCover: true } : d)),
+            prev.map((d) =>
+              d.id === doc.id ? { ...d, hasCover: true, coverVersion } : d,
+            ),
           );
           try {
-            const raw = localStorage.getItem('cerne.sanitize.doneCovers.v1');
+            const raw = await getKvSetting('ui.sanitize.doneCovers.v1');
             const arr = raw ? (JSON.parse(raw) as unknown[]) : [];
             const s = new Set(arr.filter((v): v is string => typeof v === 'string'));
             s.add(doc.id);
-            const serialized = JSON.stringify(Array.from(s));
-            localStorage.setItem('cerne.sanitize.doneCovers.v1', serialized);
-            void invokeCommand('set_setting', {
-              key: 'cerne.sanitize.doneCovers.v1',
-              value: serialized,
-            }).catch(() => {});
+            setKvSetting('ui.sanitize.doneCovers.v1', JSON.stringify(Array.from(s)));
           } catch {
             // ignore storage errors
           }
@@ -2081,30 +2087,37 @@ export function App() {
 
   const handleUpdateCover = (id: string, coverUrl: string) => {
     const doc = documents.find((d) => d.id === id);
-    const applyCover = () => {
-      setCachedCover(id, coverUrl || null);
+    const applyCover = (finalUrl: string) => {
+      const coverVersion = finalUrl ? Date.now() : undefined;
+      setCachedCover(id, finalUrl || null);
       setDocuments((prev) =>
         prev.map((d) =>
           d.id === id
-            ? { ...d, coverUrl: coverUrl || undefined, hasCover: Boolean(coverUrl) }
+            ? {
+                ...d,
+                coverUrl: isTauriRuntime() ? undefined : finalUrl || undefined,
+                hasCover: Boolean(finalUrl),
+                coverVersion,
+              }
             : d,
         ),
       );
-      showToast(coverUrl ? 'Capa atualizada' : 'Capa removida');
+      showToast(finalUrl ? 'Capa atualizada' : 'Capa removida');
     };
     if (isTauriRuntime() && doc?.zone === 'public') {
-      void invokeCommand('save_cover', { fileId: id, coverDataUrl: coverUrl })
-        .then(applyCover)
+      void (coverUrl ? resizeCoverDataUrl(coverUrl) : Promise.resolve(''))
+        .then((compactCover) =>
+          invokeCommand('save_cover', { fileId: id, coverDataUrl: compactCover }).then(() => {
+            applyCover(compactCover);
+            scheduleSyncthingProgressPush(false);
+          }),
+        )
         .catch(() => showToast('Não foi possível salvar a capa'));
       return;
     }
-    applyCover();
+    applyCover(coverUrl);
   };
 
-  const documentsRef = useRef(documents);
-  documentsRef.current = documents;
-  const syncProviderRef = useRef(settings.syncProvider);
-  syncProviderRef.current = settings.syncProvider;
   const syncInFlightRef = useRef(false);
   const syncthingAutoSyncedRef = useRef(false);
   const progressTimersRef = useRef<Map<string, number>>(new Map());
@@ -2283,30 +2296,7 @@ export function App() {
           setDocuments((prev) => {
             const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
             return [
-              ...snap.documents.map((d) => ({
-                id: d.id,
-                zone: d.zone,
-                title: d.title,
-                logicalPath: d.logical_path,
-                folder: d.folder,
-                format: d.format,
-                sizeBytes: d.size_bytes,
-                updatedAt: formatUpdatedAt(
-                  d.reading_updated_at_ms || d.updated_at_ms || 0,
-                  'Local',
-                ),
-                updatedAtMs: d.updated_at_ms ?? 0,
-                readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
-                readingPercent: Math.round(d.reading_percent),
-                currentPage: d.current_page ?? undefined,
-                totalPages: d.total_pages ?? undefined,
-                downloaded: d.downloaded,
-                favorite: favMap.get(d.id) ?? false,
-                excerpt: d.excerpt,
-                coverUrl: d.cover_url ?? undefined,
-                hasCover: Boolean(d.has_cover || d.cover_url),
-                deletedAt: d.deleted_at ?? undefined,
-              })),
+              ...snap.documents.map((d) => mapBackendDoc(d, favMap.get(d.id) ?? false)),
               ...prev.filter((d) => d.zone === 'vault'),
             ];
           });
@@ -2459,6 +2449,217 @@ export function App() {
       });
   };
 
+  const handlersRef = useRef({
+    handleOpenVaultAction,
+    handleLockVault,
+    handleCreateFolder,
+    handleRenameFolder,
+    handleDeleteFolder,
+    handleMoveDocument,
+    handleToggleSync,
+    handleToggleFavorite,
+    handleUpdateCover,
+    handleDeleteDocument,
+    handleRestoreDocument,
+  });
+  handlersRef.current = {
+    handleOpenVaultAction,
+    handleLockVault,
+    handleCreateFolder,
+    handleRenameFolder,
+    handleDeleteFolder,
+    handleMoveDocument,
+    handleToggleSync,
+    handleToggleFavorite,
+    handleUpdateCover,
+    handleDeleteDocument,
+    handleRestoreDocument,
+  };
+
+  const stableOpenVaultAction = useCallback(() => handlersRef.current.handleOpenVaultAction(), []);
+  const stableLockVault = useCallback(() => handlersRef.current.handleLockVault(), []);
+  const stableCreateFolder = useCallback(
+    (zone: Zone) => handlersRef.current.handleCreateFolder(zone),
+    [],
+  );
+  const stableRenameFolder = useCallback(
+    (id: string, name: string) => handlersRef.current.handleRenameFolder(id, name),
+    [],
+  );
+  const stableDeleteFolder = useCallback(
+    (id: string) => handlersRef.current.handleDeleteFolder(id),
+    [],
+  );
+  const stableMoveDocument = useCallback(
+    (docId: string, folderId: string) => handlersRef.current.handleMoveDocument(docId, folderId),
+    [],
+  );
+  const stableToggleSync = useCallback(() => handlersRef.current.handleToggleSync(), []);
+  const stableToggleFavorite = useCallback(
+    (id: string) => handlersRef.current.handleToggleFavorite(id),
+    [],
+  );
+  const stableUpdateCover = useCallback(
+    (id: string, coverUrl: string) => handlersRef.current.handleUpdateCover(id, coverUrl),
+    [],
+  );
+  const stableDeleteDocument = useCallback(
+    (id: string) => handlersRef.current.handleDeleteDocument(id),
+    [],
+  );
+  const stableRestoreDocument = useCallback(
+    (id: string) => handlersRef.current.handleRestoreDocument(id),
+    [],
+  );
+
+  const handleSelectSidebarFilter = useCallback((filter: NavFilter) => {
+    setActiveFilter(filter);
+    setMobileNavOpen(false);
+  }, []);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleOpenHelp = useCallback(() => setHelpOpen(true), []);
+  const handleCloseMobileNav = useCallback(() => setMobileNavOpen(false), []);
+  const handleDocumentContextMenu = useCallback(
+    (e: React.MouseEvent, doc: LibraryDocument) =>
+      setContextMenu({ x: e.clientX, y: e.clientY, doc }),
+    [],
+  );
+  const handleCloseDetailPanel = useCallback(() => setSelectedId(null), []);
+  const handleOpenConflict = useCallback((id: string) => setConflictDocId(id), []);
+
+  // Atalhos de teclado da Biblioteca no desktop (/, Ctrl+F, Ctrl+N, Ctrl+\, setas, Enter, Delete).
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        readerDocId ||
+        paletteOpen ||
+        settingsOpen ||
+        sanitizeOpen ||
+        autoOrgOpen ||
+        newNoteOpen ||
+        helpOpen ||
+        onboardingOpen ||
+        vaultModalOpen ||
+        vaultSetupOpen ||
+        conflictDocId ||
+        contextMenu ||
+        Boolean(document.querySelector('[role="alertdialog"], [role="dialog"], [role="menu"]'))
+      ) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      const inInteractiveControl =
+        target && (target.tagName === 'BUTTON' || target.tagName === 'A');
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        setSidebarCollapsed((c) => !c);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setNewNoteOpen(true);
+        return;
+      }
+      if (inInput) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (inInteractiveControl || filteredDocuments.length === 0) return;
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const idx = selectedId ? filteredDocuments.findIndex((d) => d.id === selectedId) : -1;
+        const next = filteredDocuments[Math.min(filteredDocuments.length - 1, idx + 1)];
+        if (next) setSelectedId(next.id);
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const idx = selectedId ? filteredDocuments.findIndex((d) => d.id === selectedId) : 0;
+        const prev = filteredDocuments[Math.max(0, idx - 1)];
+        if (prev) setSelectedId(prev.id);
+      } else if (e.key === 'Enter' && selectedId) {
+        const doc = filteredDocuments.find((d) => d.id === selectedId);
+        if (doc && !doc.deletedAt) {
+          e.preventDefault();
+          openDocumentInReader(doc.id);
+        }
+      } else if (e.key === 'Delete' && selectedId) {
+        const doc = filteredDocuments.find((d) => d.id === selectedId);
+        if (doc && !doc.deletedAt) {
+          e.preventDefault();
+          handlersRef.current.handleDeleteDocument(doc.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    readerDocId,
+    paletteOpen,
+    settingsOpen,
+    sanitizeOpen,
+    autoOrgOpen,
+    newNoteOpen,
+    helpOpen,
+    onboardingOpen,
+    vaultModalOpen,
+    vaultSetupOpen,
+    conflictDocId,
+    contextMenu,
+    filteredDocuments,
+    selectedId,
+    openDocumentInReader,
+  ]);
+
+  const handleImportFolderDialog = useCallback(() => {
+    void invokeCommand<{
+      folder_id: string;
+      folder_name: string;
+      imported_count: number;
+      skipped_count: number;
+    } | null>('import_folder_dialog')
+      .then(async (report) => {
+        if (!report) return;
+        const snap = await invokeCommand<BackendLibrarySnapshot>('list_library');
+        setFolders((prev) => [...snap.folders, ...prev.filter((f) => f.zone === 'vault')]);
+        setDocuments((prev) => {
+          const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
+          return [
+            ...snap.documents.map((d) =>
+              mapBackendDoc(d, favMap.get(d.id) ?? false, recentOpenedMap[d.id] ?? 0),
+            ),
+            ...prev.filter((d) => d.zone === 'vault'),
+          ];
+        });
+        setImportProgress(null);
+        setActiveFilter({ kind: 'folder', folderId: report.folder_id });
+        showToast(
+          report.skipped_count > 0
+            ? `Pasta "${report.folder_name}": ${report.imported_count} importado(s), ${report.skipped_count} ignorado(s)`
+            : `Pasta "${report.folder_name}": ${report.imported_count} arquivo(s) importado(s)`,
+        );
+      })
+      .catch((err) => {
+        setImportProgress(null);
+        showToast(typeof err === 'string' ? err : 'Falha ao importar pasta');
+      });
+  }, [recentOpenedMap, showToast]);
+
   const defaultNoteFolder = activeFilter.kind === 'folder' ? activeFilter.folderId : 'notas';
   const showContinueShelf =
     settings.showContinueShelf &&
@@ -2487,7 +2688,7 @@ export function App() {
       }}
     >
       {fileDropActive && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm">
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/50">
           <div className="rounded-2xl border-2 border-dashed border-accent bg-surface-card px-10 py-8 text-center shadow-2xl">
             <Upload className="mx-auto mb-2 h-8 w-8 text-accent" />
             <p className="text-sm font-semibold text-ink-primary">Solte para importar no Cerne</p>
@@ -2500,38 +2701,47 @@ export function App() {
         folders={folders}
         documents={documents}
         activeFilter={activeFilter}
-        onSelectFilter={(filter) => {
-          setActiveFilter(filter);
-          setMobileNavOpen(false);
-        }}
+        onSelectFilter={handleSelectSidebarFilter}
         vaultUnlocked={vaultUnlocked}
-        onOpenVaultModal={handleOpenVaultAction}
-        onLockVault={handleLockVault}
-        onCreateFolder={handleCreateFolder}
-        onRenameFolder={handleRenameFolder}
-        onDeleteFolder={handleDeleteFolder}
-        onDropDocumentOnFolder={handleMoveDocument}
+        onOpenVaultModal={stableOpenVaultAction}
+        onLockVault={stableLockVault}
+        onCreateFolder={stableCreateFolder}
+        onRenameFolder={stableRenameFolder}
+        onDeleteFolder={stableDeleteFolder}
+        onDropDocumentOnFolder={stableMoveDocument}
         syncState={syncState}
-        onToggleSync={handleToggleSync}
+        onToggleSync={stableToggleSync}
         theme={theme}
         onChangeTheme={setTheme}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenHelp={() => setHelpOpen(true)}
+        onOpenSettings={handleOpenSettings}
+        onOpenHelp={handleOpenHelp}
         stacksPreset={settings.stacksPreset ?? 'detailed'}
         mobileOpen={mobileNavOpen}
-        onCloseMobile={() => setMobileNavOpen(false)}
+        onCloseMobile={handleCloseMobileNav}
+        desktopCollapsed={sidebarCollapsed}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {/* Top bar minimalista translúcida */}
-        <header className="flex h-14 shrink-0 items-center justify-between gap-1.5 bg-surface-bg/85 px-2.5 pt-1 backdrop-blur-md sm:gap-3 sm:px-6">
+        {/* Top bar sólida (sem backdrop-blur para manter 60fps no WebKitGTK/Android WebView) */}
+        <header
+          className="relative flex min-h-[3.5rem] shrink-0 items-center justify-between gap-1.5 bg-surface-bg/98 px-2.5 pb-1 pt-1 sm:gap-3 sm:px-6"
+          style={{ paddingTop: 'max(0.25rem, env(safe-area-inset-top))' }}
+        >
           <button
             onClick={() => setMobileNavOpen(true)}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary md:hidden"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary md:hidden"
             aria-label="Abrir menu"
             title="Menu"
           >
             <Menu className="h-5 w-5" />
+          </button>
+          <button
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary md:flex"
+            aria-label={sidebarCollapsed ? 'Mostrar barra lateral' : 'Recolher barra lateral'}
+            title={sidebarCollapsed ? 'Mostrar barra lateral (Ctrl+\\)' : 'Recolher barra lateral (Ctrl+\\)'}
+          >
+            <Menu className="h-4 w-4" />
           </button>
           <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-surface-panel/70 px-3 py-1.5 transition focus-within:ring-1 focus-within:ring-accent/50">
             <Search className="h-4 w-4 shrink-0 text-ink-muted" />
@@ -2539,9 +2749,29 @@ export function App() {
               ref={searchRef}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery('');
+                }
+              }}
               placeholder="Buscar..."
               className="w-full bg-transparent text-sm text-ink-primary outline-none placeholder:text-ink-muted"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  searchRef.current?.focus();
+                }}
+                className="rounded p-0.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary"
+                aria-label="Limpar busca"
+                title="Limpar busca (Esc)"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               onClick={() => setPaletteOpen(true)}
               className="hidden rounded px-1.5 py-0.5 text-[10px] text-ink-muted transition hover:bg-surface-hover hover:text-ink-primary sm:inline"
@@ -2551,7 +2781,106 @@ export function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          {/* Ações mobile compactas: Sincronizar + menu rápido "+" (evita ícones apertados sem rótulo) */}
+          <div className="flex shrink-0 items-center gap-1 md:hidden">
+            <button
+              type="button"
+              onClick={handleToggleSync}
+              className="flex h-10 w-10 items-center justify-center rounded-lg text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
+              aria-label="Sincronizar biblioteca"
+              title="Sincronizar"
+            >
+              {syncState === 'offline' ? (
+                <CloudOff className="h-4 w-4" />
+              ) : (
+                <RefreshCw
+                  className={`h-4 w-4 text-accent ${syncState === 'syncing' ? 'animate-spin' : ''}`}
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileAddOpen((o) => !o)}
+              aria-expanded={mobileAddOpen}
+              aria-haspopup="menu"
+              className="flex h-10 w-10 items-center justify-center rounded-lg bg-accent text-accent-ink transition hover:opacity-90"
+              aria-label="Adicionar ou importar"
+              title="Adicionar / Importar"
+            >
+              <Plus className="h-5 w-5" />
+            </button>
+            <input
+              ref={mobileFileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.epub,.docx,.odt,.xlsx,.ods,.xls,.html,.xhtml,.htm,.md,.txt"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleImportFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {mobileAddOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30 md:hidden"
+                onClick={() => setMobileAddOpen(false)}
+              />
+              <div className="cerne-pop absolute right-2.5 top-14 z-40 w-52 overflow-hidden rounded-xl border border-surface-border bg-surface-card p-1.5 text-xs shadow-2xl md:hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAddOpen(false);
+                    mobileFileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left font-medium text-ink-primary transition hover:bg-surface-hover"
+                >
+                  <Upload className="h-4 w-4 text-accent" />
+                  Importar arquivo
+                </button>
+                {isTauriRuntime() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileAddOpen(false);
+                      handleImportFolderDialog();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-ink-primary transition hover:bg-surface-hover"
+                  >
+                    <FolderUp className="h-4 w-4 text-ink-secondary" />
+                    Importar pasta
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAddOpen(false);
+                    setNewNoteOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-ink-primary transition hover:bg-surface-hover"
+                >
+                  <FilePlus2 className="h-4 w-4 text-ink-secondary" />
+                  Nova nota
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileAddOpen(false);
+                    setAutoOrgOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-ink-primary transition hover:bg-surface-hover"
+                >
+                  <Sparkles className="h-4 w-4 text-ink-secondary" />
+                  Auto-organizar
+                </button>
+              </div>
+            </>
+          )}
+
+          {/* Ações desktop */}
+          <div className="hidden items-center gap-1.5 md:flex">
             <button
               onClick={() => setNewNoteOpen(true)}
               className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
@@ -2580,58 +2909,7 @@ export function App() {
             </button>
             {isTauriRuntime() ? (
               <button
-                onClick={() => {
-                  void invokeCommand<{
-                    folder_id: string;
-                    folder_name: string;
-                    imported_count: number;
-                    skipped_count: number;
-                  } | null>('import_folder_dialog')
-                    .then(async (report) => {
-                      if (!report) return;
-                      const snap = await invokeCommand<BackendLibrarySnapshot>('list_library');
-                      setFolders((prev) => [
-                        ...snap.folders,
-                        ...prev.filter((f) => f.zone === 'vault'),
-                      ]);
-                      setDocuments((prev) => {
-                        const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
-                        return [
-                          ...snap.documents.map((d) => ({
-                            id: d.id,
-                            zone: d.zone,
-                            title: d.title,
-                            logicalPath: d.logical_path,
-                            folder: d.folder,
-                            format: d.format,
-                            sizeBytes: d.size_bytes,
-                            updatedAt: 'Agora',
-                            readingPercent: d.reading_percent,
-                            currentPage: d.current_page ?? undefined,
-                            totalPages: d.total_pages ?? undefined,
-                            downloaded: d.downloaded,
-                            favorite: favMap.get(d.id) ?? false,
-                            excerpt: d.excerpt,
-                            coverUrl: d.cover_url ?? undefined,
-                            hasCover: Boolean(d.has_cover || d.cover_url),
-                            deletedAt: d.deleted_at ?? undefined,
-                          })),
-                          ...prev.filter((d) => d.zone === 'vault'),
-                        ];
-                      });
-                      setImportProgress(null);
-                      setActiveFilter({ kind: 'folder', folderId: report.folder_id });
-                      showToast(
-                        report.skipped_count > 0
-                          ? `Pasta "${report.folder_name}": ${report.imported_count} importado(s), ${report.skipped_count} ignorado(s)`
-                          : `Pasta "${report.folder_name}": ${report.imported_count} arquivo(s) importado(s)`,
-                      );
-                    })
-                    .catch((err) => {
-                      setImportProgress(null);
-                      showToast(typeof err === 'string' ? err : 'Falha ao importar pasta');
-                    });
-                }}
+                onClick={handleImportFolderDialog}
                 className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-surface-border px-2.5 py-1.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink-primary"
                 title="Importar pasta com todos os arquivos dentro"
               >
@@ -2701,17 +2979,21 @@ export function App() {
           </div>
         </header>
 
-        {/* Subheader: título + filtros compactos + ordenação + lista/grade */}
+        {/* Subheader: título + contagem + filtros compactos + ordenação + lista/grade */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-surface-border/70 px-3 py-2.5 sm:gap-3 sm:px-6">
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <h1 className="text-sm font-semibold text-ink-primary">{heading}</h1>
+            <span className="text-[11px] tabular-nums text-ink-muted">
+              {filteredDocuments.length}{' '}
+              {filteredDocuments.length === 1 ? 'item' : 'itens'}
+            </span>
             {activeFilter.kind !== 'trash' && (
               <>
                 <select
                   value={formatFilter}
                   onChange={(e) => setFormatFilter(e.target.value as DocFormat | 'ALL')}
                   aria-label="Filtrar por tipo de arquivo"
-                  className="rounded-md border border-surface-border bg-surface-card px-2 py-1 text-xs text-ink-primary outline-none transition hover:bg-surface-hover"
+                  className="min-h-[36px] rounded-md border border-surface-border bg-surface-card px-2 py-1 text-xs text-ink-primary outline-none transition hover:bg-surface-hover sm:min-h-0"
                 >
                   <option value="ALL">Todos os tipos</option>
                   {ALL_FORMATS.map((fmt) => (
@@ -2724,12 +3006,24 @@ export function App() {
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortBy)}
                   aria-label="Ordenar itens"
-                  className="rounded-md border border-surface-border bg-surface-card px-2 py-1 text-xs text-ink-primary outline-none transition hover:bg-surface-hover"
+                  className="min-h-[36px] rounded-md border border-surface-border bg-surface-card px-2 py-1 text-xs text-ink-primary outline-none transition hover:bg-surface-hover sm:min-h-0"
                 >
                   <option value="recent">Mais recentes</option>
                   <option value="title">A–Z</option>
                   <option value="progress">Progresso</option>
                 </select>
+                {(formatFilter !== 'ALL' || searchQuery.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormatFilter('ALL');
+                      setSearchQuery('');
+                    }}
+                    className="rounded-md px-2 py-1 text-[11px] font-medium text-accent transition hover:bg-accent-soft/60"
+                  >
+                    Limpar filtros
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -2745,57 +3039,46 @@ export function App() {
               </button>
             )}
             <button
-              onClick={handleToggleSync}
-              className="mr-1 hidden items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-ink-muted transition hover:bg-surface-hover lg:flex"
-              title="Sincronização de arquivos e páginas"
-            >
-              {syncState === 'offline' ? (
-                <CloudOff className="h-3.5 w-3.5" />
-              ) : (
-                <RefreshCw
-                  className={`h-3.5 w-3.5 text-accent ${syncState === 'syncing' ? 'animate-spin' : ''}`}
-                />
-              )}
-            </button>
-            <button
               onClick={() => setViewMode('list')}
-              className={`rounded-md p-1.5 transition ${
+              className={`flex h-9 w-9 items-center justify-center rounded-md transition sm:h-auto sm:w-auto sm:p-1.5 ${
                 effectiveViewMode === 'list'
                   ? 'bg-surface-hover text-ink-primary'
                   : 'text-ink-muted hover:text-ink-primary'
               }`}
               aria-label="Visualização em lista"
             >
-              <List className="h-3.5 w-3.5" />
+              <List className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             </button>
             <button
               onClick={() => setViewMode('grid')}
-              className={`rounded-md p-1.5 transition ${
+              className={`flex h-9 w-9 items-center justify-center rounded-md transition sm:h-auto sm:w-auto sm:p-1.5 ${
                 effectiveViewMode === 'grid'
                   ? 'bg-surface-hover text-ink-primary'
                   : 'text-ink-muted hover:text-ink-primary'
               }`}
               aria-label="Visualização em grade com capas"
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
+              <LayoutGrid className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
             </button>
           </div>
         </div>
 
         {/* Content */}
         {activeFilter.kind === 'folders' ? (
-          <FolderManagerView
-            folders={folders}
-            documents={documents}
-            onCreateFolder={handleCreateFolder}
-            onRenameFolder={handleRenameFolder}
-            onDeleteFolder={handleDeleteFolder}
-            onMoveDocument={handleMoveDocument}
-            onOpenAutoOrganize={() => setAutoOrgOpen(true)}
-            onOpenDocument={(docId) => openDocumentInReader(docId)}
-          />
+          <Suspense fallback={null}>
+            <FolderManagerView
+              folders={folders}
+              documents={documents}
+              onCreateFolder={handleCreateFolder}
+              onRenameFolder={handleRenameFolder}
+              onDeleteFolder={handleDeleteFolder}
+              onMoveDocument={handleMoveDocument}
+              onOpenAutoOrganize={() => setAutoOrgOpen(true)}
+              onOpenDocument={(docId) => openDocumentInReader(docId)}
+            />
+          </Suspense>
         ) : (
-        <div className="flex-1 overflow-y-auto">
+        <div className="relative flex-1 overflow-y-auto" data-cerne-scroll-container="true">
           {showContinueShelf && (
             <section className="border-b border-surface-border/60 px-6 py-4">
               <button
@@ -2810,18 +3093,24 @@ export function App() {
                 Continuar lendo
               </button>
               {continueOpen && (
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {continueReadingDocs.map((doc) => (
+                <div className="mt-3 flex snap-x gap-3 overflow-x-auto pb-1 sm:grid sm:grid-cols-3 sm:overflow-visible sm:pb-0">
+                  {continueReadingDocs.map((doc) => {
+                    const shelfCover =
+                      doc.coverUrl ??
+                      (doc.hasCover ? getCoverProtocolUrl(doc.id, doc.coverVersion) : null);
+                    return (
                     <button
                       key={doc.id}
                       onClick={() => openDocumentInReader(doc.id)}
-                      className="group flex items-center gap-3 rounded-xl border border-surface-border/80 bg-surface-card p-3 text-left transition hover:border-accent/50 hover:bg-surface-hover/50"
+                      className="group flex w-[78vw] max-w-[280px] shrink-0 snap-start items-center gap-3 rounded-xl border border-surface-border/80 bg-surface-card p-3 text-left transition hover:border-accent/50 hover:bg-surface-hover/50 sm:w-auto sm:max-w-none"
                     >
                       <div className="flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-surface-border bg-surface-panel text-[9px] font-semibold text-ink-muted shadow-sm">
-                        {doc.coverUrl ? (
+                        {shelfCover ? (
                           <img
-                            src={doc.coverUrl}
+                            src={shelfCover}
                             alt=""
+                            loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-cover"
                           />
                         ) : (
@@ -2839,16 +3128,24 @@ export function App() {
                         </div>
                         <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-border">
                           <div
-                            className="h-full rounded-full bg-accent transition-all duration-300"
+                            className="h-full rounded-full bg-accent transition-[width] duration-300"
                             style={{ width: `${doc.readingPercent}%` }}
                           />
                         </div>
-                        <div className="mt-1.5 text-[10px] font-medium text-accent opacity-85 group-hover:opacity-100">
-                          Retomar leitura →
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-medium text-accent opacity-85 group-hover:opacity-100">
+                            Retomar leitura →
+                          </span>
+                          {doc.currentPage && doc.totalPages && (
+                            <span className="shrink-0 tabular-nums text-ink-muted">
+                              {doc.format === 'EPUB' ? 'cap.' : 'pág.'} {doc.currentPage}/{doc.totalPages}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -2858,18 +3155,35 @@ export function App() {
             documents={filteredDocuments}
             selectedId={selectedId}
             onSelect={setSelectedId}
-            onContextMenu={(e, doc) => setContextMenu({ x: e.clientX, y: e.clientY, doc })}
+            onOpen={openDocumentInReader}
+            onContextMenu={handleDocumentContextMenu}
             viewMode={effectiveViewMode}
             coverSize={settings.coverSize ?? 'normal'}
-            resetKey={`${JSON.stringify(activeFilter)}|${formatFilter}|${sortBy}|${searchQuery}`}
+            resetKey={`${JSON.stringify(activeFilter)}|${formatFilter}|${sortBy}|${deferredSearchQuery}`}
+            emptyContext={
+              deferredSearchQuery.trim()
+                ? {
+                    kind: 'search',
+                    query: deferredSearchQuery.trim(),
+                    onClear: () => setSearchQuery(''),
+                  }
+                : formatFilter !== 'ALL'
+                  ? { kind: 'filter', onClear: () => setFormatFilter('ALL') }
+                  : activeFilter.kind === 'favorites'
+                    ? { kind: 'favorites' }
+                    : activeFilter.kind === 'trash'
+                      ? { kind: 'trash' }
+                      : { kind: 'default' }
+            }
           />
         </div>
         )}
 
-        {/* Barra de navegação inferior no mobile (uso confortável com 1 mão) */}
+        {/* Barra de navegação inferior no mobile (uso confortável com 1 mão + safe-area Android) */}
         <nav
           aria-label="Navegação rápida mobile"
-          className="flex h-14 shrink-0 items-center justify-around border-t border-surface-border bg-surface-panel/90 px-2 backdrop-blur-md md:hidden"
+          className="flex min-h-[3.5rem] shrink-0 items-center justify-around border-t border-surface-border bg-surface-panel/98 px-2 pt-1 md:hidden"
+          style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom))' }}
         >
           <button
             onClick={() => setActiveFilter({ kind: 'all' })}
@@ -2881,14 +3195,16 @@ export function App() {
             Biblioteca
           </button>
           <button
-            onClick={() => {
-              setPaletteOpen(false);
-              searchRef.current?.focus();
-            }}
-            className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1 text-[10px] font-medium text-ink-muted transition hover:text-ink-primary"
+            onClick={() => setActiveFilter({ kind: 'favorites' })}
+            className={`flex flex-col items-center gap-0.5 rounded-lg px-3 py-1 text-[10px] font-medium transition ${
+              activeFilter.kind === 'favorites' ? 'text-accent' : 'text-ink-muted hover:text-ink-primary'
+            }`}
           >
-            <Search className="h-4 w-4" />
-            Buscar
+            <Star
+              className="h-4 w-4"
+              fill={activeFilter.kind === 'favorites' ? 'currentColor' : 'none'}
+            />
+            Favoritos
           </button>
           <button
             onClick={() => setSanitizeOpen(true)}
@@ -2910,18 +3226,19 @@ export function App() {
       {selectedDoc && (
         <DetailPanel
           document={selectedDoc}
-          onClose={() => setSelectedId(null)}
-          onOpenReader={(id) => openDocumentInReader(id)}
-          onOpenConflict={(id) => setConflictDocId(id)}
-          onToggleFavorite={handleToggleFavorite}
-          onUpdateCover={handleUpdateCover}
-          onDelete={handleDeleteDocument}
-          onRestore={handleRestoreDocument}
+          onClose={handleCloseDetailPanel}
+          onOpenReader={openDocumentInReader}
+          onOpenConflict={handleOpenConflict}
+          onToggleFavorite={stableToggleFavorite}
+          onUpdateCover={stableUpdateCover}
+          onDelete={stableDeleteDocument}
+          onRestore={stableRestoreDocument}
         />
       )}
 
       {readerDoc && (
-        <ReaderView
+        <Suspense fallback={null}>
+          <ReaderView
           key={readerDoc.id}
           document={readerDoc}
           previewBuffer={previewBuffersRef.current.get(readerDoc.id) ?? null}
@@ -2942,30 +3259,9 @@ export function App() {
                 setDocuments((prev) => {
                   const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
                   return [
-                    ...snap.documents.map((d) => ({
-                      id: d.id,
-                      zone: d.zone,
-                      title: d.title,
-                      logicalPath: d.logical_path,
-                      folder: d.folder,
-                      format: d.format,
-                      sizeBytes: d.size_bytes,
-                      updatedAt: formatUpdatedAt(
-                        recentOpenedMap[d.id] || d.reading_updated_at_ms || d.updated_at_ms || 0,
-                        'Local',
-                      ),
-                      updatedAtMs: d.updated_at_ms ?? 0,
-                      readingUpdatedAtMs: d.reading_updated_at_ms ?? undefined,
-                      readingPercent: Math.round(d.reading_percent),
-                      currentPage: d.current_page ?? undefined,
-                      totalPages: d.total_pages ?? undefined,
-                      downloaded: d.downloaded,
-                      favorite: favMap.get(d.id) ?? false,
-                      excerpt: d.excerpt,
-                      coverUrl: d.cover_url ?? undefined,
-                      hasCover: Boolean(d.has_cover || d.cover_url),
-                      deletedAt: d.deleted_at ?? undefined,
-                    })),
+                    ...snap.documents.map((d) =>
+                      mapBackendDoc(d, favMap.get(d.id) ?? false, recentOpenedMap[d.id] ?? 0),
+                    ),
                     ...prev.filter((d) => d.zone === 'vault'),
                   ];
                 });
@@ -2973,6 +3269,7 @@ export function App() {
               .catch(() => {});
           }}
         />
+        </Suspense>
       )}
 
       {contextMenu && (
@@ -2983,6 +3280,7 @@ export function App() {
           folders={folders}
           onClose={() => setContextMenu(null)}
           onOpen={setSelectedId}
+          onOpenReader={openDocumentInReader}
           onToggleFavorite={handleToggleFavorite}
           onRename={handleRenameDocument}
           onMove={handleMoveDocument}
@@ -2992,9 +3290,6 @@ export function App() {
             showToast(`Buscando capa e nome online de "${doc.title}"…`);
             void (async () => {
               try {
-                const { fetchBookMetadataOnline, fetchCoverAsDataUrl } = await import(
-                  './lib/metadataEnricher'
-                );
                 const { cleanBookTitle, formatBookDisplayName } = await import(
                   './lib/filenameSanitizer'
                 );
@@ -3053,14 +3348,18 @@ export function App() {
         />
       )}
 
-      <ConflictModal
-        document={conflictDoc}
-        onClose={() => setConflictDocId(null)}
-        onResolve={handleResolveConflict}
-      />
+      <Suspense fallback={null}>
+      {conflictDoc && (
+        <ConflictModal
+          document={conflictDoc}
+          onClose={() => setConflictDocId(null)}
+          onResolve={handleResolveConflict}
+        />
+      )}
 
-      <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {helpOpen && <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />}
 
+      {onboardingOpen && (
       <OnboardingModal
         open={onboardingOpen}
         theme={theme}
@@ -3087,12 +3386,15 @@ export function App() {
           setOnboardingOpen(false);
         }}
       />
+      )}
 
+      {paletteOpen && (
       <CommandPalette
         open={paletteOpen}
         documents={documents.filter((d) => !d.deletedAt)}
         vaultUnlocked={vaultUnlocked}
         onClose={() => setPaletteOpen(false)}
+        onOpenDoc={openDocumentInReader}
         onSelectDoc={(id) => {
           const target = documents.find((d) => d.id === id);
           if (target) {
@@ -3115,7 +3417,9 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onChangeTheme={setTheme}
       />
+      )}
 
+      {settingsOpen && (
       <SettingsModal
         open={settingsOpen}
         theme={theme}
@@ -3144,6 +3448,7 @@ export function App() {
         onOpenOnboarding={() => setOnboardingOpen(true)}
         onLibraryChanged={() => {
           if (!isTauriRuntime()) return;
+          scheduleSyncthingProgressPush(false);
           void invokeCommand<BackendLibrarySnapshot>('list_library')
             .then((snap) => {
               setFolders((prev) => [
@@ -3153,25 +3458,9 @@ export function App() {
               setDocuments((prev) => {
                 const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
                 return [
-                  ...snap.documents.map((d) => ({
-                    id: d.id,
-                    zone: d.zone,
-                    title: d.title,
-                    logicalPath: d.logical_path,
-                    folder: d.folder,
-                    format: d.format,
-                    sizeBytes: d.size_bytes,
-                    updatedAt: 'Agora',
-                    readingPercent: d.reading_percent,
-                    currentPage: d.current_page ?? undefined,
-                    totalPages: d.total_pages ?? undefined,
-                    downloaded: d.downloaded,
-                    favorite: favMap.get(d.id) ?? false,
-                    excerpt: d.excerpt,
-                    coverUrl: d.cover_url ?? undefined,
-                    hasCover: Boolean(d.has_cover || d.cover_url),
-                    deletedAt: d.deleted_at ?? undefined,
-                  })),
+                  ...snap.documents.map((d) =>
+                    mapBackendDoc(d, favMap.get(d.id) ?? false, recentOpenedMap[d.id] ?? 0),
+                  ),
                   ...prev.filter((d) => d.zone === 'vault'),
                 ];
               });
@@ -3179,7 +3468,9 @@ export function App() {
             .catch(() => {});
         }}
       />
+      )}
 
+      {vaultModalOpen && (
       <VaultUnlockModal
         open={vaultModalOpen}
         hasVaultHeader={hasVaultHeader}
@@ -3199,7 +3490,9 @@ export function App() {
         }}
         onOpenSetup={() => setVaultSetupOpen(true)}
       />
+      )}
 
+      {vaultSetupOpen && (
       <VaultSetupModal
         open={vaultSetupOpen}
         onClose={() => setVaultSetupOpen(false)}
@@ -3213,7 +3506,9 @@ export function App() {
           showToast('Cofre E2EE criado e destrancado');
         }}
       />
+      )}
 
+      {newNoteOpen && (
       <NewNoteModal
         open={newNoteOpen}
         folders={folders}
@@ -3222,7 +3517,9 @@ export function App() {
         onClose={() => setNewNoteOpen(false)}
         onCreate={handleCreateNote}
       />
+      )}
 
+      {autoOrgOpen && (
       <AutoOrganizeModal
         open={autoOrgOpen}
         documents={documents.filter((d) => !d.deletedAt)}
@@ -3235,7 +3532,9 @@ export function App() {
         onUndo={handleUndoOrganize}
         onClose={() => setAutoOrgOpen(false)}
       />
+      )}
 
+      {sanitizeOpen && (
       <SanitizeLibraryModal
         open={sanitizeOpen}
         documents={documents}
@@ -3249,6 +3548,7 @@ export function App() {
         showToast={showToast}
         onLibraryChanged={() => {
           if (!isTauriRuntime()) return;
+          scheduleSyncthingProgressPush(false);
           void invokeCommand<BackendLibrarySnapshot>('list_library')
             .then((snap) => {
               setFolders((prev) => [
@@ -3258,25 +3558,9 @@ export function App() {
               setDocuments((prev) => {
                 const favMap = new Map(prev.map((p) => [p.id, Boolean(p.favorite)]));
                 return [
-                  ...snap.documents.map((d) => ({
-                    id: d.id,
-                    zone: d.zone,
-                    title: d.title,
-                    logicalPath: d.logical_path,
-                    folder: d.folder,
-                    format: d.format,
-                    sizeBytes: d.size_bytes,
-                    updatedAt: 'Agora',
-                    readingPercent: d.reading_percent,
-                    currentPage: d.current_page ?? undefined,
-                    totalPages: d.total_pages ?? undefined,
-                    downloaded: d.downloaded,
-                    favorite: favMap.get(d.id) ?? false,
-                    excerpt: d.excerpt,
-                    coverUrl: d.cover_url ?? undefined,
-                    hasCover: Boolean(d.has_cover || d.cover_url),
-                    deletedAt: d.deleted_at ?? undefined,
-                  })),
+                  ...snap.documents.map((d) =>
+                    mapBackendDoc(d, favMap.get(d.id) ?? false, recentOpenedMap[d.id] ?? 0),
+                  ),
                   ...prev.filter((d) => d.zone === 'vault'),
                 ];
               });
@@ -3284,15 +3568,23 @@ export function App() {
             .catch(() => {});
         }}
       />
+      )}
+      </Suspense>
 
       {syncProgress && !settingsOpen && !readerDoc && (
-        <div className="pointer-events-none fixed bottom-2.5 right-3 z-30 max-w-[220px]">
+        <div
+          className="pointer-events-none fixed bottom-16 right-3 z-30 max-w-[220px] md:bottom-3"
+          style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+        >
           <SyncProgressCard progress={syncProgress} compact />
         </div>
       )}
 
       {coverProgress && (
-        <div className="fixed bottom-4 left-3 right-3 z-40 flex flex-col gap-1.5 rounded-xl border border-surface-border bg-surface-card p-3 text-xs shadow-xl sm:left-6 sm:right-auto sm:w-72">
+        <div
+          className="fixed bottom-16 left-3 right-3 z-40 flex flex-col gap-1.5 rounded-xl border border-surface-border bg-surface-card p-3 text-xs shadow-xl md:bottom-4 md:left-6 md:right-auto md:w-72"
+          style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-ink-primary">
               Buscando capas em 2º plano…
@@ -3308,7 +3600,7 @@ export function App() {
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-panel">
             <div
-              className="h-full rounded-full bg-accent transition-all duration-150"
+              className="h-full rounded-full bg-accent transition-[width] duration-150"
               style={{
                 width: `${Math.round((coverProgress.current / Math.max(1, coverProgress.total)) * 100)}%`,
               }}
@@ -3322,7 +3614,10 @@ export function App() {
       )}
 
       {importProgress && (
-        <div className="fixed bottom-16 left-3 right-3 z-50 rounded-xl border border-surface-border bg-surface-card p-4 shadow-2xl sm:left-auto sm:right-6 sm:w-80">
+        <div
+          className="fixed bottom-16 left-3 right-3 z-50 rounded-xl border border-surface-border bg-surface-card p-4 shadow-2xl sm:left-auto sm:right-6 sm:w-80"
+          style={{ marginBottom: 'env(safe-area-inset-bottom)' }}
+        >
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <span className="truncate font-semibold text-ink-primary">
               Importando &ldquo;{importProgress.folder_name}&rdquo;
@@ -3337,7 +3632,7 @@ export function App() {
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-surface-panel">
             <div
-              className="h-full rounded-full bg-accent transition-all duration-150"
+              className="h-full rounded-full bg-accent transition-[width] duration-150"
               style={{
                 width: `${
                   importProgress.total > 0
@@ -3356,7 +3651,8 @@ export function App() {
         </div>
       )}
 
-      <Toast toast={toast} onDismiss={() => setToast(null)} />
+      <ToastHost />
+      <ConfirmHost />
     </div>
   );
 }

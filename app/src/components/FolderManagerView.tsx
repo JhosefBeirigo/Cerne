@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { FolderItem, LibraryDocument } from '../lib/cerneApi';
+import { confirmAction } from './ConfirmDialog';
 
 interface FolderManagerViewProps {
   folders: FolderItem[];
@@ -251,28 +252,37 @@ export function FolderManagerView({
             </button>
 
             {folder && (
-              <div className="hidden shrink-0 items-center group-hover:flex">
+              <div className="flex shrink-0 items-center md:hidden md:group-hover:flex">
                 <button
                   onClick={() => {
                     setEditingId(folder.id);
                     setEditingName(folder.name);
                   }}
-                  className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink-primary"
+                  className="rounded p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink-primary md:p-1"
                   title="Renomear"
+                  aria-label={`Renomear pasta ${folder.name}`}
                 >
-                  <Pencil className="h-3 w-3" />
+                  <Pencil className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </button>
                 <button
                   onClick={() => {
-                    if (window.confirm(`Excluir a pasta "${folder.name}"?`)) {
-                      onDeleteFolder(folder.id);
-                      if (selectedFolderId === folder.id) setSelectedFolderId('ALL');
-                    }
+                    void confirmAction({
+                      title: 'Excluir pasta',
+                      message: `Excluir a pasta "${folder.name}"? Os arquivos dentro dela serão movidos para a lixeira.`,
+                      confirmLabel: 'Excluir',
+                      destructive: true,
+                    }).then((ok) => {
+                      if (ok) {
+                        onDeleteFolder(folder.id);
+                        if (selectedFolderId === folder.id) setSelectedFolderId('ALL');
+                      }
+                    });
                   }}
-                  className="rounded p-1 text-ink-muted hover:bg-warn-soft hover:text-warn"
+                  className="rounded p-1.5 text-ink-muted hover:bg-warn-soft hover:text-warn md:p-1"
                   title="Excluir"
+                  aria-label={`Excluir pasta ${folder.name}`}
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="h-3.5 w-3.5 md:h-3 md:w-3" />
                 </button>
               </div>
             )}
@@ -297,7 +307,7 @@ export function FolderManagerView({
           </h2>
           <p className="text-[11px] text-ink-muted">
             Arraste arquivos para as pastas ou selecione vários para mover em lote. Use{' '}
-            Use <strong>Auto-organizar</strong> para classificar automaticamente nas Pilhas.
+            <strong>Auto-organizar</strong> para classificar automaticamente nas Pilhas.
           </p>
         </div>
         <div className="flex items-center gap-2">

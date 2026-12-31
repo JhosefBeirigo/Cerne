@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Cerne",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "identifier": "org.cerne.library",
   "build": {
     "frontendDist": "../app/dist",
@@ -23,7 +23,7 @@
     ],
     "security": {
       "freezePrototype": true,
-      "csp": "default-src 'self'; img-src 'self' data: blob: https://covers.openlibrary.org https://books.google.com https://books.googleusercontent.com; style-src 'self' 'unsafe-inline' blob:; script-src 'self'; worker-src 'self' blob:; font-src 'self' blob: data:; media-src 'self' blob: data:; frame-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost blob: https://openlibrary.org https://covers.openlibrary.org https://books.google.com https://books.googleusercontent.com https://www.googleapis.com https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';"
+      "csp": "default-src 'self'; img-src 'self' cerne-cover: http://cerne-cover.localhost https://cerne-cover.localhost data: blob: https://covers.openlibrary.org https://books.google.com https://books.googleusercontent.com; style-src 'self' 'unsafe-inline' blob:; script-src 'self'; worker-src 'self' blob:; font-src 'self' blob: data:; media-src 'self' blob: data:; frame-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost blob: https://openlibrary.org https://covers.openlibrary.org https://books.google.com https://books.googleusercontent.com https://www.googleapis.com https://api.github.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';"
     }
   },
   "bundle": {
